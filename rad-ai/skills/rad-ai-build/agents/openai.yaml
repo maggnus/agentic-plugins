@@ -1,7 +1,7 @@
 interface:
-  display_name: "RAD implementation"
-  short_description: "Implement a bounded outcome and report observed evidence"
-  default_prompt: "Use $rad-ai:rad-ai-build to implement this outcome against its RAD contract."
+  display_name: "RAD Implementation"
+  short_description: "Delegated bounded implementation with workspace safety and observed evidence"
+  default_prompt: "Use $rad-ai:rad-ai-build to implement this contracted RAD outcome and return a reproducible revision with evidence."
 
 policy:
-  allow_implicit_invocation: true
+  allow_implicit_invocation: false

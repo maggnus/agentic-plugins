@@ -1,0 +1,12 @@
+{
+  "stage": "W1",
+  "id": "T2",
+  "state": "active",
+  "decisions": [
+    {
+      "id": "D1",
+      "state": "open",
+      "requires_human": true
+    }
+  ]
+}

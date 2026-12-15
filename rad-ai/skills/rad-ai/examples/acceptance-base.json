@@ -1,0 +1,14 @@
+{
+  "stage": "W1",
+  "items": [
+    {
+      "id": "A1",
+      "behavior": "Rejected CSV batches leave the existing store unchanged",
+      "steps": [
+        "Run python3 -m inbox invalid.csv --store store.json",
+        "Observe exit status 2 with diagnostic and unchanged store.json"
+      ],
+      "passes": false
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "stage": "W1",
+  "id": "T1",
+  "state": "cancelled",
+  "cancelled_by": "superseded",
+  "attempts": 2,
+  "budget_spent": 40
+}

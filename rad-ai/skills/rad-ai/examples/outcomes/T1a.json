@@ -1,0 +1,11 @@
+{
+  "stage": "W1",
+  "id": "T1a",
+  "root_id": "T1",
+  "supersedes": "T1",
+  "prior_attempts": 2,
+  "attempts": 1,
+  "prior_budget_spent": 40,
+  "budget_spent": 15,
+  "state": "done"
+}

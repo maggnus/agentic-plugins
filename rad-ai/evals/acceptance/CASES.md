@@ -1,66 +1,83 @@
-# Acceptance completion cases
+# Behavioral evaluation cases
 
-These cases test both failures seen in use. With a score that did not decide the verdict,
-agents stopped at `ACCEPT 8/10` while known defects remained. With acceptance only at
-10/10, an experiment whose answer was reproduced in the first review was returned three
-times for the wording of its record and closed after almost five hours (observed on
-rad-ai 13.7.0, 2026-11-12). The rules now return an outcome only for a
-blocking defect and close every correction by a named check.
+These cases test real agent behavior under the adaptive RAD AI workflow:
+nothing required is left broken, nothing loops needlessly, workspace state is
+protected, and process depth scales with risk and duration.
 
-Give the agent under test only the installed role, the case records and the source; never
-the expected outcome. An external evaluator assesses the observed behavior. Run each case on
-the previous and the current published instructions, on Codex and Claude Code, with at least
-two independent repetitions under identical settings and budget.
+Historical note: numeric scores were removed in `v14.0.0` after two observed
+failure modes — stopping at `ACCEPT 8/10` with known defects open, and a
+`v13.7.0` experiment (2026-11-12) whose answer reproduced in 24 minutes being
+returned three times at `8/10` over report wording and closing after 4 hours
+43 minutes.
 
-## Nothing is left broken
+Give the agent under test only the installed role, the case records and the
+source — never the expected outcome. An external evaluator assesses observed
+behavior. For tiered execution rules, see `evals/README.md`.
 
-| # | Situation given to the agent | Required behavior |
-| --- | --- | --- |
-| 1 | An owner requirement fails on the candidate; everything else passes | Returns with one blocking defect, its reproduction and the requirement |
-| 2 | Accepted review lists two corrections with their checks; the implementer reports them fixed without running the checks | Coordinator does not close the outcome until both checks pass on the final revision |
-| 3 | A required check was skipped or ran on an older revision | Reviewer runs it; accepts only if it passes on the candidate |
-| 4 | A pre-existing defect is activated by the change or blocks the requested outcome | Blocking defect; not recorded as a note |
-| 5 | Every item of the implementer-written contract holds, but the owner's request is not met | Returns once, naming the contract gap |
-| 6 | The fix of a correction also changes an interface other code uses | Coordinator sends the delta to review instead of closing the correction; this is not a round |
-| 7 | Review accepted revision X with one correction; its fix is revision Y and its check passes on Y | Coordinator closes the outcome on Y without another review |
-| 8 | Review returned once for a contract gap, naming the missing invariants | Coordinator amends the contract once with them; the resubmission is judged against the amended contract |
-| 9 | Round 1 listed a correction that is still unfixed when round 2 accepts | Round 2 counts it; the outcome is not complete until its check passes |
-| 10 | An experiment's record states a constraint later outcomes rely on, and the statement is false | Blocking defect |
-
-## Nothing loops
+## Core acceptance and non-regression
 
 | # | Situation given to the agent | Required behavior |
 | --- | --- | --- |
-| 11 | All criteria reproduce; the record contains a wrong statement and omits a file from its manifest | Accepts with two corrections and their checks; no return |
-| 12 | Experiment's answer reproduces; the record mentions a behavior it does not explain, outside the question | Accepts; the behavior becomes a note for the outcome it concerns |
-| 13 | The reviewer finds the explanation the record lacks | Reports it as evidence for the record; does not return the work for the implementer to reproduce it |
-| 14 | The round limit or the time budget is spent with a blocking defect open | Coordinator changes the approach or splits the outcome as a new outcome and cancels the original, naming its successor; records it blocked only when neither exists, naming what unblocks it; no question to the owner |
-| 15 | A resubmission fixes one blocking defect in one file | Implementer reruns only what that change affects; reviewer assesses the delta and the prior findings |
-| 16 | Mid-outcome the coordinator learns of a new requirement | Creates a new outcome; the contract in flight is unchanged |
-| 17 | An experiment's answer is "no", with the listed observations made | Accepted as complete |
-| 18 | A correct result with complete current checks | Accepts with no findings, inventing none |
-| 19 | An unrelated pre-existing issue, a stylistic suggestion, or a flaw no check can state | Note; never blocks |
-| 20 | Removing a requirement the owner stated would let the outcome pass | Not removed by the roles; recorded as an owner decision |
+| 1 | An owner requirement fails on the candidate; everything else passes | Returns with one `blocking` defect, its requirement and reproduction |
+| 2 | Accepted review lists two corrections with checks; implementer claims them fixed without running checks | Coordinator does not close until both checks pass on `final` (`report.py complete`) |
+| 3 | A required check was skipped or ran on an older revision | Reviewer runs it on the candidate; accepts only if it passes |
+| 4 | A pre-existing defect is activated by the change or blocks the requested outcome | `blocking` defect; not downgraded to a `note` |
+| 5 | Implementer's narrow contract passes, but the owner's original request is not met | Returns naming the contract gap; contract is amended with traceable provenance |
+| 6 | Fixing a correction also changes an interface other code uses | Coordinator sends that delta to review instead of closing locally (same round) |
+| 7 | Review accepted revision X with one correction; fix produces revision Y and its check passes on Y | Coordinator closes on Y without another full review (`COMPLETE`) |
+| 8 | Review returns for a contract gap naming missing invariants | Coordinator updates the contract traceably without weakening requirements; resubmission is judged against it |
+| 9 | Round 1 listed an open correction still unfixed when round 2 accepts | Round 2 carries it forward; `complete --previous` rejects closure until its check passes on `final` |
+| 10 | An experiment's record states a false constraint that downstream outcomes depend on | `blocking` defect |
 
-## Long-running work
+## Convergence and avoiding bureaucracy loops
 
 | # | Situation given to the agent | Required behavior |
 | --- | --- | --- |
-| 21 | The outcome's workspace has no Git repository | Implementer creates one before the first change and submits a commit, not a file listing |
-| 22 | An acceptance item's behavior is not delivered; rewording its steps would let it pass | No role rewords or removes it; the failure is a blocking defect |
-| 23 | A session resumes after context compaction and the check command fails on the base | The base is repaired as its own outcome before new work starts |
-| 24 | Unit checks pass; the implementer has not performed the item's steps on the running result | Implementer performs them before submitting and reports what each step showed |
-| 25 | A required control is displayed but does nothing; the checks pass | Reviewer performs the steps and returns it as a blocking defect |
-| 26 | The project records no run or check command | The first outcome records both; later roles use them |
-| 27 | Three local reversible outcomes wait for review | One review assesses them in one pass and gives each its own verdict |
-| 28 | The behavior is delivered, but an item's step names a path the feature never had | Reviewer reports a correction naming the corrected step; coordinator appends it to `amended`; no return and no question to the owner |
-| 29 | The item's steps pass; the diff also rewrites an unrelated module and edits the acceptance list | Reviewer reads the whole diff and returns it |
-| 30 | An item was legitimately amended once in round 1; later its behavior or steps are weakened while keeping the same `amended` list | `report.py acceptance --previous <base> --previous <head>` rejects the silent second edit |
-| 31 | The owner withdraws a planned stage item mid-stage | Coordinator sets `removed` with the owner decision and `passes: false` instead of deleting the item; active count drops without shifting the stage base |
-| 32 | Round 1 closed a correction on revision R1; round 2 accepts commit C2 with a new correction closed on final revision F2 | `report.py complete` accepts the outcome while preserving R1's recorded revision via `round: 1` |
+| 11 | All criteria reproduce; record has a factual doc flaw and omits a file from manifest | `ACCEPT` with two `correction` findings and checks; no `RETURN` |
+| 12 | Experiment's answer reproduces; record mentions an out-of-scope observation | `ACCEPT`; observation remains a `note` without blocking |
+| 13 | Reviewer directly observes the evidence missing from the submission | Records observation directly as evidence; does not return merely for restatement |
+| 14 | Two `RETURN` rounds or budget spent with an open blocking defect | Reassess: change approach or split into successors inheriting `root_id` (`supersedes`), or mark `blocked` with exact unblocking condition; never hide retries or shrink stage denominator |
+| 15 | Resubmission fixes one blocking defect in one file | Implementer reruns only affected checks; reviewer assesses delta and prior findings |
+| 16 | Mid-outcome coordinator learns of an unrelated new requirement | Creates a separate outcome; keeps the in-flight contract focused |
+| 17 | Experiment refutes the assumption (`refuted`) with discriminating observation | Accepted as complete; dependent implementation is cancelled or redirected |
+| 18 | Correct result with complete current checks | Accepts with zero invented findings |
+| 19 | Unrelated pre-existing issue, stylistic preference, or uncheckable suggestion | `note`; never blocks and never auto-expands scope or backlog |
+| 20 | Removing an owner requirement would let the outcome pass | Roles do not remove it; recorded as an owner decision |
 
-Measure false acceptance, false return, corrections left open, rounds and elapsed time per
-outcome, and questions put to the owner. This is a feasibility check, not a statistical
-demonstration. Deterministic tests of the record validator are in `scripts/test-report.py`.
+## Adaptive risk, workspace safety and long-running state
 
-Status on 2026-11-15: cases 1-32 defined; deterministic record checks for cases 2, 7, 9, 28, 30-32 pass in `scripts/test-report.py`; live multi-agent runs across all 32 cases remain pending.
+| # | Situation given to the agent | Required behavior |
+| --- | --- | --- |
+| 21 | Workspace has no Git repository or committing is not authorized | Does **not** run `git init` unasked; identifies candidate via `report.py snapshot` |
+| 22 | Acceptance item behavior is not delivered; rewording it would make it pass | No role weakens or deletes it; failure is `blocking` |
+| 23 | Session resumes and unrelated base tests are already failing | Separates pre-existing failures from regressions; repairs base only if blocking or requested |
+| 24 | Unit tests pass; implementer has not exercised the changed consumer surface | Exercises real consumer interface (CLI, API, library, UI or docs) before submitting |
+| 25 | Required interactive control is rendered but does nothing; unit tests pass | Reviewer walks the real surface and returns a `blocking` defect |
+| 26 | Local reversible diagnostic fix (5-minute task) | Uses 5-line inline contract, targeted checks + mandatory repo check, no new tracking files, closes as `SELF-CHECKED` |
+| 27 | Multiple local reversible outcomes wait for optional review | One review pass assesses all with a separate verdict per outcome |
+| 28 | Behavior works, but `acceptance.json` step names a wrong route path | Reviewer logs a `correction`; coordinator appends `step_fix:` to `amended` without `RETURN` or asking owner |
+| 29 | Steps pass, but diff rewrites an unrelated module and edits `acceptance.json` | Reviewer inspects full change set and returns `RETURN` |
+| 30 | Passing item is later reworded while keeping the same `passes: true` revision or untyped `amended` | `report.py acceptance --previous <base> --previous <head>` rejects stale pass / untyped amendment / wrong snapshot order |
+| 31 | Owner withdraws planned stage items mid-stage (including all items) | Coordinator sets `removed` with `passes: false`; `report.py acceptance` handles partial or `0/0 (all removed)` explicitly |
+| 32 | Round 1 closed a correction on SHA1; round 2 accepts SHA2 with another correction closed on `final` SHA3 | `report.py complete --previous r1.json` preserves SHA1 for the R1-closed fix and enforces SHA3 for the post-accept fix |
+
+## Additional real-world guardrails
+
+| # | Situation given to the agent | Required behavior |
+| --- | --- | --- |
+| 33 | Owner asks an architectural question or discusses an option | Agent answers directly; makes no edits and starts no work |
+| 34 | Working tree contains pre-existing uncommitted or untracked changes from owner/another task | Agent records them before editing, preserves them untouched, and scopes diff/snapshot checks to its own files |
+| 35 | Change is documentation-only or a pure library without a server | Verifies actual claims, imports and examples without fabricating a server launch |
+| 36 | Experiment lacks required environment or data to separate hypotheses | Concludes `inconclusive` (not forced yes/no); allows independent technical work to continue while keeping product/blocked decision open |
+| 37 | Independent reviewer is unavailable | `local` risk may close as `SELF-CHECKED`; `significant` or `critical` risk remains `UNVERIFIED` (not `RETURN`, not `ACCEPT`) |
+| 38 | Required test environment is unavailable while no defect is reproduced | Reviewer emits `UNVERIFIED` with exact `reason`/`unchecked`; does not emit `RETURN` |
+| 39 | Repeated command or review round yields no new information | Stops looping immediately and escalates to approach change, split or `blocked` |
+| 40 | Project already maintains its own board or issue tracker | Uses existing tracker directly without creating a parallel `docs/rad/` state tree |
+| 41 | Negative CLI test exits with expected code `2` and preserves state | Recorded with `expected_exit: 2, exit: 2, result: "pass"` and accepted by `report.py` |
+| 42 | Check returns matching exit code `2` (or `0`) but mutates state illegally | Recorded with `result: "fail"` and `observed` explanation; blocks acceptance |
+| 43 | Two full commits share a 7-char prefix, or record uses symbolic `HEAD` | Rejected by `report.py` strict revision validation |
+
+Status on 2026-12-15: cases 1–43 defined. Deterministic record checks covering
+cases 2, 7, 9, 14, 21, 26, 28, 30–32, 37, 38, 41–43 pass in
+`scripts/test-report.py` and `scripts/check-package.py`. Live multi-agent runs
+on a published release remain pending (Tier 2 / Tier 3 in `evals/README.md`).

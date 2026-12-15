@@ -1,0 +1,54 @@
+{
+  "outcome": "T1",
+  "stage": "W1",
+  "verdict": "RETURN",
+  "round": 1,
+  "risk": "significant",
+  "reviewer": "independent",
+  "commit": "1111111111111111111111111111111111111111",
+  "required_criteria": ["A1"],
+  "findings": [
+    {
+      "id": "F1",
+      "kind": "blocking",
+      "state": "open",
+      "round": 1,
+      "requirement": "owner: rejected CSV batches leave the existing store unchanged",
+      "reproduction": "python3 -m inbox invalid_later.csv --store store.json exits 2 but writes row 1"
+    },
+    {
+      "id": "F2",
+      "kind": "correction",
+      "state": "open",
+      "round": 1,
+      "check": "grep -F 'exit 2' docs/cli.md"
+    }
+  ],
+  "checks": [
+    {
+      "id": "C1",
+      "command": "python3 -m unittest -v",
+      "expected_exit": 0,
+      "exit": 0,
+      "result": "pass",
+      "revision": "1111111111111111111111111111111111111111"
+    },
+    {
+      "id": "C2",
+      "covers": ["A1"],
+      "command": "python3 -m inbox invalid_later.csv --store store.json",
+      "expected_exit": 2,
+      "exit": 2,
+      "observed": "Exited 2 but store.json was created with partial row a=1",
+      "result": "fail",
+      "revision": "1111111111111111111111111111111111111111"
+    }
+  ],
+  "unchecked": [
+    {
+      "condition": "Concurrent writers and abrupt power loss",
+      "required": false,
+      "contract_ref": "contract:out-of-scope-durability"
+    }
+  ]
+}

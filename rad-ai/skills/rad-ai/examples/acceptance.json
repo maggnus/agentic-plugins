@@ -1,0 +1,18 @@
+{
+  "stage": "W1",
+  "items": [
+    {
+      "id": "A1",
+      "behavior": "Rejected CSV batches leave the existing store unchanged",
+      "steps": [
+        "Run python3 -m inbox invalid_later.csv --store store.json",
+        "Observe exit status 2 with diagnostic and unchanged store.json"
+      ],
+      "amended": [
+        "step_fix: R1 fixture file is named invalid_later.csv"
+      ],
+      "passes": true,
+      "revision": "2222222222222222222222222222222222222222"
+    }
+  ]
+}

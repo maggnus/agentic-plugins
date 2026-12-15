@@ -1,0 +1,65 @@
+{
+  "outcome": "T1",
+  "stage": "W1",
+  "verdict": "ACCEPT",
+  "round": 2,
+  "risk": "significant",
+  "reviewer": "independent",
+  "commit": "2222222222222222222222222222222222222222",
+  "final": "3333333333333333333333333333333333333333",
+  "required_criteria": ["A1"],
+  "findings": [
+    {
+      "id": "F1",
+      "kind": "blocking",
+      "state": "resolved",
+      "round": 1,
+      "requirement": "owner: rejected CSV batches leave the existing store unchanged",
+      "reproduction": "python3 -m inbox invalid_later.csv --store store.json exits 2 but writes row 1"
+    },
+    {
+      "id": "F2",
+      "kind": "correction",
+      "state": "resolved",
+      "round": 1,
+      "closed_round": 2,
+      "check": "grep -F 'exit 2' docs/cli.md",
+      "result": "pass",
+      "revision": "3333333333333333333333333333333333333333"
+    },
+    {
+      "id": "F3",
+      "kind": "note",
+      "state": "open",
+      "round": 2
+    }
+  ],
+  "checks": [
+    {
+      "id": "C1",
+      "covers": ["A1"],
+      "command": "python3 -m unittest -v",
+      "expected_exit": 0,
+      "exit": 0,
+      "result": "pass",
+      "revision": "2222222222222222222222222222222222222222"
+    },
+    {
+      "id": "C2",
+      "covers": ["A1"],
+      "command": "python3 -m inbox invalid_later.csv --store store.json",
+      "expected_exit": 2,
+      "exit": 2,
+      "observed": "Diagnostic emitted and store remained untouched",
+      "result": "pass",
+      "revision": "2222222222222222222222222222222222222222"
+    }
+  ],
+  "unchecked": [
+    {
+      "condition": "Concurrent writers and abrupt power loss",
+      "required": false,
+      "contract_ref": "contract:out-of-scope-durability"
+    }
+  ]
+}

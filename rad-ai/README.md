@@ -1,149 +1,148 @@
 # `rad-ai`
 
-An experimental, self-contained adaptation of Rapid Application Development for AI agents.
-A bounded cycle frames the user outcome, investigates consequential uncertainty, implements
-and integrates changes, accepts behavior and architecture against evidence, and obtains feedback.
-The optimization target is elapsed time to an accepted outcome subject to explicit quality constraints.
+An experimental, self-contained adaptation of Rapid Application Development for
+AI agents. It helps an agent choose the nearest verifiable outcome, surface
+wrong assumptions early through decision-oriented experiments, implement
+minimally, and accept changes proportionally to risk.
 
-The method is independent of model provider and execution service. The main skill can frame,
-implement and integrate directly, and the implementation role separates context when delegation
-is available and authorized. Acceptance always comes from a separate review context (a subagent,
-another session or agent, or the owner); without one the outcome remains `UNVERIFIED`. Both
-Codex and Claude Code provide subagents; the rules use no platform-specific hooks. All operational
-instructions and resources are English and contained in this package.
+The method is independent of model provider, external services and platform
+hooks. Both Codex and Claude Code share the same `skills/` directory. Existing
+project records (`brief`, boards, issue trackers) take precedence without
+duplication.
 
-## Instruction limits
+## Adaptive workflow (risk × duration)
 
-- Rules are concise and structured so that a loaded skill leaves context to the work; length is
-  not capped by word count.
-- Each operational Markdown file stays within 500 lines, because agents weigh the first
-  500 lines most; decisive rules come first.
-- Operational references stay inside `skills/`; research documents are not automatically loaded,
-  and package checks verify both file containment and heading fragments.
+Process depth scales along two independent axes:
 
-Package checks reject violations. The main instruction retains the complete decision process;
-references supply the project layout, record formats, finding definitions, reporting rules and
-broad-dependency investigation.
+1. **Consequence of error (`local`, `significant`, `critical`):**
+   - `local` (localized, obvious, reversible, no material uncertainty): targeted
+     checks plus deliberate self-review produce `SELF-CHECKED`; no second review
+     context is needed.
+   - `significant` (user-visible behavior, shared module, multiple consumers)
+     and `critical` (auth, permissions, money, privacy, data loss, irreversible
+     effects): independent review in a separate context (`ACCEPT`) is mandatory,
+     and `critical` additionally requires discriminating evidence (checks seen
+     failing when invariants break) plus compatibility/recovery verification.
+     Without required observation or independent review, the outcome stays
+     `UNVERIFIED`.
+2. **Duration and existing tooling (three storage modes):**
+   - **One-off task:** no new tracking files — just a five-line inline contract
+     (`Outcome`, `Must hold`, `Out of scope`, `Risk`, `Proof`).
+   - **Project with its own tracker:** use its existing documents and board.
+   - **Long-running work with no tracker:** minimal `docs/rad/` (`PROJECT.md`
+     only if multi-stage, `acceptance.json`, and `outcomes/<id>.json`). No
+     separate `stage.json` is required.
 
-## Records for long-running work
+Workspace safety rules protect existing changes: never assume uncommitted edits
+belong to the current outcome, never run `git init` unasked, and separate
+pre-existing base failures from new regressions.
 
-Work that spans many sessions keeps its state in the repository, not in an agent's context.
-Existing project records take precedence; when a repository has none, `rad-ai` uses `docs/rad/`
-(`PROJECT.md` for product claim, explicit refusals, invariants, decisions with rejected
-alternatives and ordered stages `W1..Wn`, plus `<stage>/stage.json`, `<stage>/acceptance.json`
-and `<stage>/outcomes/`):
+## Experiments, verdicts and findings
 
-- **Acceptance list.** `acceptance.json` lists the stage's observable behaviors, each with
-  the steps a user performs and `passes`, false until a review has seen the steps pass. Written
-  before implementation, items are never deleted from the list: new items may be appended, a
-  misdescribed step to an already-delivered behavior or an owner-approved behavior change appends
-  a record to `amended` (`["R1 F4: ..."]`), and an owner-withdrawn item sets `removed` (`"D9: ..."`)
-  with `passes: false`. A blocking defect is first of all an active item whose steps fail.
-- **Project commands.** `run` starts the result ready for use, `check` runs every required check,
-  and `smoke` runs a fast base sanity check (`smoke` equals `check` when `check` is fast).
-- **Git.** Every candidate is a commit; a workspace without a repository gets one first.
-- **Session start.** At every start, resume or context compaction the coordinator reads the
-  project frame, stage records, `acceptance.json`, `git log` and `git status`, runs `smoke` (or
-  `check` when fast) and walks one passing item unless already verified on clean `HEAD`; a broken
-  base is repaired as its own outcome first. The implementer verifies base sanity before editing
-  and runs the full `check` command before submitting.
-- **User's-eye check.** The implementer performs each item's steps on the running result
-  before submitting; the reviewer performs them again.
+- **Experiments ([experiments.md](skills/rad-ai/references/experiments.md)):**
+  run only when the result changes the next decision. Possible outcomes are
+  `confirmed`, `refuted` (which cleanly cancels unneeded work), and
+  `inconclusive` (missing data is never forced into yes/no).
+- **Verdicts (no numeric scores):**
+  - `RETURN Rn (blocking b, corrections c)` — a blocking defect is reproduced
+    (also listing any `unchecked` conditions).
+  - `UNVERIFIED Rn` — no blocking defect is proven, but a mandatory check or
+    required independent reviewer is unavailable.
+  - `SELF-CHECKED Rn (blocking 0, corrections c)` — local-risk change verified
+    by its author.
+  - `ACCEPT Rn (blocking 0, corrections c)` — independently verified with zero
+    open blocking defects and passing required checks on the exact revision.
+- **Finding kinds:** only `blocking` defects return an outcome; `correction`
+  flaws close by a named deterministic `check` on `final` without another full
+  review; `note` items remain observations and never block or auto-expand scope.
+- **Iteration ceiling without loophole:** two `RETURN` rounds trigger
+  reassessment (change approach, split, or mark `blocked`). Technical successors
+  inherit `root_id` via `supersedes` so cancelling an attempt never shrinks the
+  stage denominator or resets accumulated budget.
 
-## Review and stage reports
+## Stateless record validator (`report.py`)
 
-Text reviews begin with `ACCEPT R2 (blocking 0, corrections 3)` or
-`RETURN R1 (blocking 2, corrections 1)`. `R2` identifies the outcome's second review
-round; rounds advance on corrected resubmission and survive repeated reads, restarts and
-reviewer changes. The counts are of open findings; there is no score.
-
-- A **blocking defect** violates, in what the outcome delivers, an owner requirement, a
-  project rule, a named invariant or criterion, or a critical consequence. Only it returns
-  an outcome for another round.
-- A **correction** is any other flaw in scope that a check can confirm fixed. The review
-  names that check; the flaw is fixed, the check passes, and it is closed without another
-  review.
-- A **note** becomes a task where it belongs or is declined with a reason; it never blocks.
-
-An outcome is complete when a separate review has accepted it and every correction across all
-rounds is closed; acceptance carries to a final revision that differs only by those fixes.
-Experiments are accepted on their answer. The contract sets a time budget and a round
-limit, two by default; the roles decide what happens at the limit without asking the
-owner, who decides only changes to the owner's requirements, critical consequences without
-evidence and irreversible actions. Unavailable assessment uses `UNVERIFIED R2`.
-
-Every progress report recalculates the current stage from reconciled source records:
-
-```text
-W5 (57%) ✅ 20 📋 11 ⚙️ 3 ⛔ 1 🙋 1
-```
-
-`W5` is an example stage index; the line carries the index alone, never a word
-naming the stage. `⛔ K` appears before `🙋` only when K tasks are blocked; `🙋` is always last. `✅` counts completed tasks and `📋` tasks waiting to start; the four task counts
-(`✅`, `📋`, `⚙️`, `⛔`) add up to the distinct noncancelled stage tasks, and
-the percentage is completed tasks divided by that total, rounded to the nearest
-integer with halves rounded up. `⚙️` counts implementation and review tasks.
-`🙋` counts distinct unresolved decisions requiring human authority; one decision
-blocking several tasks counts once. Completion requires acceptance of the
-current revision, including delivery when required. Reopening work or adding tasks can
-reduce the percentage. Empty stages use 0%; missing or contradictory records
-produce an unavailable report rather than invented zero values.
-
-The stateless formatter reads a fresh JSON view of existing records:
+Optional for simple one-off tasks; enforces record consistency for multi-session
+tracking and formal closure (Python stdlib only, zero state written, duplicate
+JSON keys rejected):
 
 ```sh
-python3 <rad-ai-skill-dir>/scripts/report.py status current-stage.json
-python3 <rad-ai-skill-dir>/scripts/report.py verdict current-review.json
+python3 <rad-ai-skill-dir>/scripts/report.py snapshot [workspace] [--path <rel>]
+python3 <rad-ai-skill-dir>/scripts/report.py status <outcomes-dir-or-snapshot.json> [--stage W5]
+python3 <rad-ai-skill-dir>/scripts/report.py verdict <review.json> [--previous <prev.json> ...]
+python3 <rad-ai-skill-dir>/scripts/report.py complete <review.json> [--previous <prev.json> ...] [--acceptance <acceptance.json>]
+python3 <rad-ai-skill-dir>/scripts/report.py acceptance <current.json> [--previous <base.json> --previous <head.json>]
 ```
 
-Stage input has `stage`, `tasks` with `id` and `state`, and `decisions` with `id`,
-`state` and boolean `requires_human`. Task states are `ready`, `active`, `review`,
-`blocked`, `done`, `cancelled`; decision states are `open`, `resolved`.
-Review input has `verdict` and positive integer `round`; a `score` field is rejected.
-`ACCEPT` and `RETURN` also require `findings` with `id`, `kind` (`blocking`, `correction`
-or `note`), `state` (`open` or `resolved`) and optional positive integer `round` (`<= review.round`).
-A blocking defect carries `requirement` and `reproduction`. A correction carries `check`, the
-command or procedure that confirms its fix, and once resolved `result: "pass"` and the `revision`
-on which that check passed. `ACCEPT` requires `commit` and `checks` with `command` (or the observed
-manual procedure), `result` (`pass` or `fail`), `revision` (exact match or a 7+ hex Git SHA prefix),
-optional `exit` and optional boolean `required` (default true): every required check
-passes on that commit, every `unchecked` entry is an object with `required: false` (plain
-text counts as required) and no blocking defect is open. `RETURN` names an open blocking
-defect; corrections and notes alone never return an outcome.
+Key guarantees:
+- **Exact revision identity:** full 40/64-hex Git SHA or canonical
+  `snapshot:<base|nogit>+<sha256>` (covering staged index blobs, worktree bytes,
+  untracked, deleted and binary files). Short prefixes and symbolic names
+  (`HEAD`) are rejected.
+- **Negative checks supported:** `checks` accept optional `expected_exit`
+  (default `0`), allowing passing checks with non-zero exit codes (e.g. `2`),
+  while requiring `observed` if `result: "fail"` occurs with matching exit code.
+- **Multi-round continuity:** `complete` requires `--previous` covering all
+  earlier rounds when `round > 1`, rejects vanished open corrections or blocking
+  defects, preserves closing revisions for prior-round resolved corrections, and
+  requires post-acceptance corrections to close on `final`.
+- **Acceptance integrity:** `acceptance` validates chronological `--previous`
+  order, typed amendments (`step_fix:` for steps only; `owner_change:` required
+  for behavior edits), invalidation of stale `passes: true` after rewording, and
+  explicit `0/0 (all removed)` when the owner withdraws every item.
+- **Waived unchecked conditions:** marking an `unchecked` entry `required: false`
+  requires an explicit `contract_ref`.
+- **Stage status line:** `<index> (p%) ✅ D 📋 W ⚙️ A [⛔ K] 🙋 B` derived fresh
+  from `outcomes/*.json` or a stage snapshot (halves rounded up; `⛔ K` omitted
+  when `K = 0`; `🙋 B` always last).
 
-```sh
-python3 <rad-ai-skill-dir>/scripts/report.py complete current-review.json
-python3 <rad-ai-skill-dir>/scripts/report.py acceptance acceptance.json \
-  --previous base-acceptance.json --previous head-acceptance.json
-```
+These checks establish record consistency only; code quality and behavioral
+correctness still depend on real checks and review. Validated examples live in
+[skills/rad-ai/examples/](skills/rad-ai/examples/local-fix.md).
 
-`complete` prints `COMPLETE Rn` only for an accepted review whose corrections are all
-resolved: corrections of the final round must pass on the accepted `commit` (or on `final` when
-post-acceptance fixes followed it), while corrections carrying an earlier `round` keep the revision
-on which they closed prior to `ACCEPT`. `acceptance` prints `W5 acceptance 12/40`, counting passing
-active items (`removed` items excluded); with one or more `--previous` snapshots (the stage base and
-the latest committed list) it rejects deleted items, rewritten `amended` / `removed` histories, and
-any `behavior` or `steps` change that did not append a new entry to `amended`. These commands check
-record consistency only; they cannot establish code quality or block a manual closure.
+## Portability across agents and models
+
+Official repository packaging and pinned installation target **Codex** and
+**Claude Code** (via `.codex-plugin/` and `.claude-plugin/`). At the same time,
+all operational instructions under `skills/` are plain, self-contained Agent
+Skills Markdown (`SKILL.md` + `references/` + `examples/`) paired with a pure
+Python stdlib script (`scripts/report.py`) and zero platform hooks or MCP
+dependencies. Any other coding agent or model — including **Antigravity**,
+**Qwen**, **OpenCode**, or models served via **OpenRouter** — can read the same
+`SKILL.md` files directly without host-specific glue; when a host provides no
+built-in subagents, independent acceptance uses another session, another
+agent/model, or the owner.
+
+## Instruction structure and limits
+
+- All operational files are English and self-contained under `skills/`.
+- Skill entry files observe explicit engineering word ceilings (`rad-ai`: 1,500
+  words; `rad-ai-build`: 900 words; `rad-ai-review`: 900 words). References and
+  examples load on demand without hard caps.
+- `rad-ai` allows implicit invocation in Codex; specialized roles
+  (`rad-ai-build`, `rad-ai-review`) use `allow_implicit_invocation: false`.
 
 ## Invoke
 
 | Role | Codex | Claude Code |
 | --- | --- | --- |
 | Complete cycle | `$rad-ai:rad-ai` | `/rad-ai:rad-ai` |
-| Bounded implementation | `$rad-ai:rad-ai-build` | `/rad-ai:rad-ai-build` |
-| Independent acceptance | `$rad-ai:rad-ai-review` | `/rad-ai:rad-ai-review` |
+| Bounded implementation (delegated/explicit) | `$rad-ai:rad-ai-build` | `/rad-ai:rad-ai-build` |
+| Independent acceptance (explicit) | `$rad-ai:rad-ai-review` | `/rad-ai:rad-ai-review` |
 
 ## Evidence and limits
 
 [Method](METHOD.md), [foundations](research/FOUNDATIONS.md),
-[agent engineering](research/AGENT-ENGINEERING.md), [thought experiments](research/THOUGHT-EXPERIMENTS.md),
-and [evaluation](research/EVALUATION.md) distinguish source evidence, design hypotheses and observations.
-The [development plan](PLAN.md) records the release path.
+[agent engineering](research/AGENT-ENGINEERING.md),
+[thought experiments](research/THOUGHT-EXPERIMENTS.md), and
+[evaluation](research/EVALUATION.md) distinguish source evidence, design
+hypotheses and observations. The [development plan](PLAN.md) records the release
+history and remaining empirical obligations.
 
-The initial validation concerns bounded decision and workflow feasibility. Comparative acceleration,
-long-term architectural preservation and giant-codebase capability remain unverified. A bounded
-change in a large repository does not establish suitability for every part of that system.
+Existing live evidence in `research/evidence/` comes from the early pilot
+releases. Comparative acceleration, long-term architectural preservation,
+giant-codebase capability and live behavioral validation of the redesigned
+workflow remain unverified until controlled trials run on a published release.
 
 ## Install from GitHub
 
@@ -161,16 +160,21 @@ codex plugin marketplace add maggnus/agentic-plugins --ref v14.4.0
 codex plugin add rad-ai@maggnus
 ```
 
-When Codex reports that this marketplace is registered from a different source, run
-`codex plugin marketplace remove maggnus`, then repeat the pinned marketplace and plugin
-commands above. Use native commands to update the registration.
+When Codex reports that this marketplace is registered from a different source,
+run `codex plugin marketplace remove maggnus`, then repeat the pinned
+marketplace and plugin commands above. Use native commands to update the
+registration.
 
-Only the published immutable release tag is a valid installation source. Do not install from
-a working directory or clone. Versions and these installation tags are generated by the shared
-GitHub Actions release after source changes reach `main`.
+Only the published immutable release tag is a valid installation source. Do not
+install from a working directory or clone. Versions and these installation tags
+are generated by the shared GitHub Actions release after source changes reach
+`main`.
 
 ## Source checks
 
-`npm test` includes package integrity, instruction line and anchor checks, calculated-report tests and shared-release checks.
-`python3 rad-ai/scripts/check-package.py` validates this package without installing it.
-Behavioral evaluation is separate from structural validation.
+`npm test` includes shared-release tests, distribution sync, strict package
+validation (`check-package.py`, including YAML metadata, `report.py` syntax and
+packaged JSON examples), `test-package.py` and `test-report.py`.
+`python3 rad-ai/scripts/check-package.py` runs standalone with Python stdlib
+only and installs nothing. Behavioral evaluation is separate from structural
+validation.

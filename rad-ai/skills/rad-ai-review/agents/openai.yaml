@@ -1,7 +1,7 @@
 interface:
-  display_name: "RAD acceptance"
-  short_description: "Independent assessment of behavior and architecture"
-  default_prompt: "Use $rad-ai:rad-ai-review to assess this change against its RAD contract."
+  display_name: "RAD Acceptance"
+  short_description: "Independent review for significant or critical RAD outcomes"
+  default_prompt: "Use $rad-ai:rad-ai-review to independently assess this candidate revision against owner requirements and architecture."
 
 policy:
-  allow_implicit_invocation: true
+  allow_implicit_invocation: false

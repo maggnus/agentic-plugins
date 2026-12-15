@@ -1,61 +1,169 @@
 ---
 name: rad-ai
-description: "Develop applications through bounded RAD cycles: investigate uncertainty, implement, integrate and accept outcomes against explicit quality constraints."
+description: "Develop applications through adaptive RAD cycles: select the nearest verifiable outcome, test consequential assumptions before building, implement minimally, and accept proportionally to risk."
 ---
 
 # RAD AI
 
-Optimize elapsed time to accepted observable outcomes while keeping quality constraints fixed. Respect scope, project rules and authorization.
+Deliver accepted observable outcomes in minimum elapsed time without compromising
+fixed quality constraints. Scale process depth to consequence, uncertainty and
+duration — never impose multi-session bureaucracy on a five-minute local fix,
+and never relax evidence on significant or critical changes.
 
-- **Roles name duties, not agents**: any runtime, subagent or model may fill a role.
-- **Intent gates action**: a question or status request answers without editing or starting work; a planning request ends with a plan.
-- **Autonomy**: roles resolve technical and coordination choices without waiting. The owner decides only:
-  1. changes to the owner's requirements or product scope;
+## Quick decision table
+
+| Situation | Action |
+| --- | --- |
+| Question, review of options, or status ask | Answer directly; make no edits and start no task |
+| Planning request | End with an actionable plan; write no production code |
+| Consequential unknown changes next decision | Run a minimal experiment first ([experiments](references/experiments.md)) |
+| `local` reversible fix, no uncertainty | 5-line inline contract, targeted checks, `SELF-CHECKED` (no extra files) |
+| `significant` or `critical` change | Explicit contract, consumer + failure checks, mandatory independent `ACCEPT` |
+| Required check or independent review unavailable | Emit `UNVERIFIED` (never `RETURN` for environment gaps) |
+
+- **Cross-agent portability**: these files use plain Markdown and Python stdlib
+  with no platform hooks, MCP servers or host-specific variables. Any agent or
+  model (Codex, Claude Code, Antigravity, Qwen, OpenRouter-hosted or local
+  models) can follow them directly. When the host has no built-in subagents, a
+  separate review context means another session, another agent/model, or the
+  owner.
+- **Roles name duties, not agents**: any runtime, subagent or model may fill a
+  role. When existing project plans, boards or `brief` documents exist, use them
+  directly instead of duplicating state.
+- **Intent gates action**: a question or status request answers without editing
+  or starting work; a planning request ends with a plan.
+- **Autonomy**: roles resolve technical and coordination choices without
+  waiting. Ask the owner only for:
+  1. changes to owner requirements or product scope;
   2. critical consequences left without discriminating evidence;
-  3. irreversible or external actions (deployment, publishing, live schema migration, spending, secrets).
-
-## Project frame and records
-
-Keep state in the repository, never only in conversation memory. Existing project records take precedence and are never duplicated; when a repository has none, use `docs/rad/` ([contracts](references/contracts.md)):
-
-- **Project frame** (`docs/rad/PROJECT.md` for multi-stage work): the product stated in one claim, consumer and task, explicit refusals (what is deliberately not built), invariant registry, decision records with rejected alternatives, stage order (`W1`, `W2`, ...) and project commands. Authority order: owner and decision records -> product requirements and invariants -> stage contracts -> current code. Code shows what exists today; it never weakens a recorded promise. A single local fix in an established repository needs only existing project docs and its outcome contract.
-- **Acceptance list** (`docs/rad/<stage>/acceptance.json`): the stage's observable behaviors with user steps and `passes: false` until an accepting review confirms them. Written before implementation; items are never deleted and never reworded to match a weaker implementation.
-- **Stage snapshot** (`docs/rad/<stage>/stage.json`): stage tasks and open decisions for status calculation.
-- **Outcome contract and record** (`docs/rad/<stage>/outcomes/<id>.md` and `<id>-review.json`): delivered items, exclusions, invariants, checks, time budget (covering rework and review) and round limit (two by default). Fixed when implementation starts; newly discovered scope becomes a new outcome. Only a contract gap that left an owner requirement unverified amends the contract, once.
-- **Project commands**: `run` starts the result ready for use; `check` runs every required check and exits nonzero on failure; `smoke` runs a fast base sanity check (`smoke` equals `check` when `check` is fast). Record them in the first outcome.
-- **Git**: every candidate is a commit; initialize Git before the first edit if the workspace has no repository. Branching, merging and pushing follow project rules.
-
-## Session start
-
-At every start, resume or context compaction recover state from repository records, not from memory:
-
-1. Read the project frame, current stage records, `acceptance.json`, `git log` and `git status`.
-2. Uncommitted changes belong to the outcome in flight, not the base.
-3. Run `smoke` (or `check` when fast) and walk one passing acceptance item's steps on the running result unless already verified on the exact clean `HEAD`.
-4. If the base is broken, repair it as its own bounded outcome before starting any other work.
+  3. irreversible or external actions (deployment, publishing, live schema
+     migration, spending, secrets, unauthorized Git history edits).
 
 ## Cycle
 
-1. **Frame.** Inspect requirements, architecture and base revision; clarify uncertainty that changes the next decision. For a new product or capability, ensure the first stage carries a consumer end to end along the shortest useful path, and admit a general capability only when real uses or safety invariants require it. Record `acceptance.json`, refusals/exclusions and the outcome plan. Never narrow acceptance to fit an implementation.
-2. **Experiment.** Test consequential uncertainty before dependent work: one question and a closed list of observations. Product assumptions require representative user feedback; technical assumptions require discriminating evidence; agent agreement is neither. One review accepts an experiment when its answer ("no" included) and constraints for later outcomes reproduce; prototype code and prose polish are not assessed. Discard a prototype or pass it through full production acceptance.
-3. **Partition.** Create one contract per outcome; for wide dependency surfaces follow [scale](references/scale.md). Work one outcome at a time; add parallel outcomes only when independent and within review capacity, serializing writes in a shared checkout. Land shared contracts and schemas before their consumers.
-4. **Implement** using the [implementation role](../rad-ai-build/SKILL.md), delegated or performed directly.
-5. **Accept.** Only a separate context accepts, following the [review role](../rad-ai-review/SKILL.md) (a subagent, another session or the owner). Supply the owner's exact words or source records, the contract, base and candidate commits, and all prior findings; treat implementer statements as claims. One review may assess several local reversible outcomes in one pass with a separate verdict per outcome. Critical consequences (auth, permissions, money, privacy, data loss, irreversible effects) require discriminating evidence.
-6. **Integrate.** An accepted candidate that already contains the current base is the combined revision; otherwise review the integrated revision. Changed requirements or base revisions invalidate only affected evidence. A stage finishes when every outcome is complete, every active acceptance item passes and no postponed observation remains open.
-7. **Deliver and learn.** Perform authorized delivery while observing target health and recovery, collect feedback and select the next outcome or stage from observations. Update any document falsified by a change in that same change. Budget limits reduce scope, never quality. Any class of blocking defect returned once becomes an explicit check in subsequent contracts.
+Drive every piece of work through seven decisions:
 
-## Completion
+1. **Owner intent and authority.** Confirm what was asked, what is out of scope,
+   and whether implementation, integration or delivery is authorized.
+2. **Nearest verifiable outcome.** Pick the smallest observable result a user or
+   consumer can actually verify. For a new product or capability, carry one
+   consumer end to end before generalizing.
+3. **Risk and uncertainty.** Ask what could make the chosen approach wrong, and
+   classify the consequence of a defect (`local`, `significant`, or `critical` —
+   independent of task duration).
+4. **Experiment before building (only when it changes a decision).** If a
+   product or technical assumption could invalidate downstream work, run the
+   cheapest discriminating observation first
+   ([experiments](references/experiments.md)). Possible results are `confirmed`,
+   `refuted`, or `inconclusive` — never force unavailable data into yes/no.
+   Separate technical feasibility from user usefulness; when user feedback is
+   unavailable, independent technical work may proceed while the product
+   hypothesis remains explicitly open.
+5. **Minimal complete implementation.** Partition shared contracts before
+   consumers ([scale](references/scale.md)). Implement directly or delegate
+   using [rad-ai-build](../rad-ai-build/SKILL.md). Keep concurrency within
+   review and integration capacity, using isolated worktrees for parallel
+   writers.
+6. **Risk-proportionate acceptance.**
+   - `local` (obvious, localized, reversible, no material uncertainty): targeted
+     checks plus deliberate self-review produce `SELF-CHECKED`; no second
+     context is required.
+   - `significant` (user-visible behavior, shared module, multiple consumers)
+     and `critical` (auth, permissions, money, privacy, data loss, irreversible
+     effects): independent review in a separate context is mandatory using
+     [rad-ai-review](../rad-ai-review/SKILL.md). Without it, the outcome stays
+     `UNVERIFIED`.
+7. **Integrate, deliver and learn.** Keep four states distinct: implementation
+   ready, behavior accepted, integrated on current base, and delivered to
+   target. Branch-level pass never proves combined compatibility; delivery
+   requires explicit authorization. Collect feedback and choose the next outcome
+   from observations. Update any document falsified by a change in the same
+   change.
 
-- **Verdict rules** ([Findings](references/contracts.md#findings)):
-  - Only a **blocking defect** returns an outcome for another round (`RETURN`): a failing acceptance item, stubbed behavior or violated owner requirement, project rule, invariant or critical consequence.
-  - A **correction** is any other in-scope flaw whose fix a named check confirms. The coordinator closes it without another review once that check passes on the final revision; if the fix touches anything beyond the correction, send that delta to review without advancing the round.
-  - A **note** becomes a task in its own area or is declined with a recorded reason; it never blocks.
-- **Outcome closure**: an outcome is complete when accepted by a separate review, every correction across all rounds is closed, its acceptance items are marked passing and verified via the [formatter](scripts/report.py) (`acceptance --previous <stage-base> --previous <last-committed>`), and required delivery is verified. Acceptance carries to a `final` revision differing only by verified correction fixes.
-- **Reviewer observations are evidence**: record them directly; never run another round merely for the implementer to repeat what the reviewer already observed.
-- **Budget and round ceiling**: at the time budget the implementer submits what exists. When the time budget or round limit is spent with an open blocking defect, change the technical approach or split the outcome into named successors and mark the original `cancelled`; mark it `blocked` only when neither option exists, naming the exact unblocking condition.
+## Risk and process depth
 
-## Reports
+| Dimension | `local` | `significant` | `critical` |
+| --- | --- | --- | --- |
+| Consequence | Local, obvious, reversible | Behavior or multi-consumer impact | Data loss, auth, money, privacy, irreversible |
+| Contract | 5-line inline contract | Explicit criteria, failure paths, exclusions | Criteria, named invariants, compatibility, recovery |
+| Checks | Targeted for blast radius + mandatory project checks | Success + failure paths + affected consumers | Plus discriminating proof that checks fail when invariants break |
+| Acceptance | `SELF-CHECKED` (author) or independent `ACCEPT` | Independent `ACCEPT` mandatory | Independent `ACCEPT` mandatory |
+| Records | Task reply or existing ticket | Record on handoff or resume | Retained revision-bound evidence |
 
-- **Review headers**: `ACCEPT Rn (blocking 0, corrections c)`, `RETURN Rn (blocking b, corrections c)` or `UNVERIFIED Rn` (when separate review or required observation is unavailable, leaving the outcome blocked). No numeric score is used.
-- **Stage status line**: start every progress report with `<index> (p%) ✅ D 📋 W ⚙️ A 🙋 B`, recalculated from reconciled current records before each report, never copied from earlier messages. Across the stage's `N` noncancelled tasks, `D` are complete, `W` wait to start, `A` are in implementation or review, and `K` are blocked (`D + W + A + K = N`). Insert ` ⛔ K` before `🙋` only when `K > 0`; `🙋 B` (distinct open decisions requiring human authority) is always last. `p` is `100 * D / N` rounded half-up (`0%` when `N = 0`). The line starts with the stage index alone (`W5`), never a stage title or extra text.
-- **Tooling and evidence**: run `<rad-ai-skill-dir>/scripts/report.py` (`status`, `verdict`, `complete`, `acceptance`) against records matching [contracts](references/contracts.md#reports). Report exact revisions, commands with exit statuses, unchecked limits and the next step; record rounds, elapsed time and token usage per outcome.
+Mandatory project-level checks (such as a repository's required test command)
+always apply. Uncertainty rules out `local`.
+
+## Workspace safety and continuity
+
+- **Protect existing changes.** Never assume uncommitted edits in the working
+  tree belong to the current outcome, and never discard or revert changes you
+  did not make. Inspect `git status --short`, `git diff`, `git diff --cached`
+  and untracked files before and after editing.
+- **Do not run `git init` unasked.** Commit candidates when project rules and
+  permissions allow; otherwise identify the candidate by a reproducible digest
+  via [report.py](scripts/report.py) (`snapshot`).
+- **Isolate base failures.** Separate pre-existing test failures from new
+  regressions. Repair a broken base only when it blocks the contracted outcome
+  or the owner asks for it — never silently widen scope.
+- **Session resume.** On resume or after context compaction, recover state from
+  Git and project records rather than conversation memory. Run fast `smoke`
+  checks only when relevant to the current outcome or unverified on the current
+  base.
+
+## Project records (three modes)
+
+Store each mutable fact in one place ([contracts](references/contracts.md)):
+
+1. **One-off task.** Create no new tracking files. Use a five-line inline
+   contract (`Outcome`, `Must hold`, `Out of scope`, `Risk`, `Proof`) — see
+   [local-fix](examples/local-fix.md).
+2. **Existing project with its own records.** Use its existing documents, board
+   or issue tracker directly without mirroring them into `docs/rad/`.
+3. **Long-running work with no existing tracker.** Use minimal `docs/rad/`:
+   `PROJECT.md` (only when multi-stage framing is needed), `acceptance.json`
+   (stable user-observable criteria with append-only typed amendments), and
+   `outcomes/<id>.json` (contract, state, checks and review rounds). No separate
+   `stage.json` is required: `report.py status` aggregates `outcomes/` directly.
+
+## Verdict lifecycle and convergence
+
+- **Unambiguous verdicts** ([findings](references/contracts.md#findings)):
+  - `RETURN Rn (blocking b, corrections c)` — a blocking defect is reproduced
+    (also list any `unchecked` conditions). Only blocking defects return work.
+  - `UNVERIFIED Rn` — no blocking defect is proven, but a mandatory observation
+    or required independent review is unavailable. Never return to the
+    implementer for an environment gap code cannot fix.
+  - `SELF-CHECKED Rn (blocking 0, corrections c)` — local-risk outcome verified
+    by its author; never presented as independent acceptance.
+  - `ACCEPT Rn (blocking 0, corrections c)` — independently verified with zero
+    open blocking defects and passing required checks on the exact revision.
+- **Corrections and notes:** a `correction` is an in-scope flaw confirmable by a
+  deterministic check; once fixed and confirmed on `final`, close it without
+  another full review (send only out-of-correction deltas to review without
+  advancing the round). A `note` is recorded as an observation and never blocks
+  or auto-spawns backlog churn. Reviewer observations count directly as
+  evidence.
+- **No numeric scores.** Do not emit `8/10` or `10/10` ratings.
+- **Iteration ceiling without loophole:** two `RETURN` rounds on one outcome are
+  a mandatory reassessment point — change approach, split into narrower
+  outcomes, or mark `blocked` with the exact unblocking condition. Any technical
+  successor must inherit `root_id` (`supersedes`) plus prior attempt and budget
+  totals (`prior_attempts`, `prior_budget_spent`); cancelling a technical
+  attempt never shrinks the stage denominator or resets the problem's budget.
+
+## Reporting and tooling
+
+- Report exact full revision IDs (full Git SHA or `snapshot:<base>+<sha256>`),
+  executed commands with exit codes and expected exits, unchecked limits and the
+  next step. Record elapsed time and token cost only when actually available or
+  during formal trials — never invent figures.
+- For multi-session or formal closure, validate records with
+  `python3 <rad-ai-skill-dir>/scripts/report.py` (`status`, `verdict`,
+  `complete`, `acceptance`, `snapshot`) — optional for simple one-off tasks.
+  Multi-round formal closure requires `--previous` history; outcomes with
+  formalized criteria require `--acceptance`.
+- Stage status lines (`W5 (57%) ✅ 20 📋 11 ⚙️ 3 ⛔ 1 🙋 1`) are used for stage
+  progress reports, derived fresh from records rather than repeated from memory.
+- Reference examples: [local fix](examples/local-fix.md),
+  [experiments](examples/experiment.md),
+  [shared contract](examples/shared-contract.md).

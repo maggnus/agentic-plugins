@@ -92,10 +92,11 @@ codex plugin add russian-speech@maggnus
 
 ## `rad-ai`
 
-A self-contained experimental RAD cycle for AI agents: bounded outcomes, discriminating
-experiments, implementation, integration and acceptance under explicit quality and architecture
-constraints. Operational rules are concise English; each file stays within
-500 lines with decisive rules first. See [rad-ai/README.md](rad-ai/README.md).
+A self-contained experimental RAD cycle for AI agents: choose the nearest
+verifiable outcome, run decision-changing experiments before building, implement
+minimally and accept changes proportionally to risk (`SELF-CHECKED` for local
+fixes, mandatory independent `ACCEPT` for significant or critical changes), with
+optional deterministic record validation. See [rad-ai/README.md](rad-ai/README.md).
 
 ### Claude Code
 

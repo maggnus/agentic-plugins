@@ -1,78 +1,151 @@
 # RAD AI method
 
-Status: experimental method. Operational rules are in [the main skill](skills/rad-ai/SKILL.md); evidence and limitations are in [foundations](research/FOUNDATIONS.md) and [evaluation](research/EVALUATION.md).
+Status: experimental method. Operational rules live in [the main skill](skills/rad-ai/SKILL.md);
+research sources and limitations live in [foundations](research/FOUNDATIONS.md) and
+[evaluation](research/EVALUATION.md).
 
 ## Objective and unit of work
 
-The optimization target is elapsed time from an application need to an accepted observable outcome, subject to functional, architectural and operational constraints. Output volume, agent count and local test success are intermediate observations. Quality is a feasibility constraint, not a weighted term that faster implementation can offset.
+The optimization target is elapsed time from an application need to an accepted
+observable outcome, subject to functional, architectural and operational
+constraints. Output volume, agent count and local test success are intermediate
+observations. Quality is a feasibility constraint, not a weighted term that
+faster implementation can offset.
 
-A cycle covers a bounded user or consumer outcome. Existing project records take precedence; when none exist, `docs/rad/` holds the project frame (`PROJECT.md` with the product claim, explicit refusals, invariant registry, decision records with rejected alternatives and stage order `W1..Wn`) alongside per-stage `stage.json`, `acceptance.json` and outcome contracts. A bounded fix in an established repository needs only existing documentation and its outcome contract. The method does not impose a model, provider or execution service.
+A cycle covers the nearest bounded user or consumer outcome. Process depth
+scales independently along two axes: **consequence of error** (`local`,
+`significant`, `critical`) and **duration / existing tooling** (one-off task,
+existing project tracker, or long-running work without a tracker). A five-minute
+local fix creates no extra tracking files and needs no second review context; a
+significant or critical change preserves strict independent acceptance and
+revision-bound evidence.
 
 ## Adaptation of RAD
 
 | RAD function | Agent development mechanism | Transition condition |
 | --- | --- | --- |
-| Requirements planning | Establish the product frame, stage order (first stage end-to-end) and bounded outcome; trace affected architecture | Acceptance is observable; refusals, unknown decisions and dependencies are explicit |
-| User design | Test a consequential product or technical assumption | The discriminating observation supports a decision; unavailable feedback remains unavailable |
-| Construction | Implement independent outcomes under stable contracts | Behavior and affected consumers satisfy acceptance on an identified revision |
-| Cutover | Integrate, perform authorized delivery, observe the target and obtain feedback | The combined result is verified within the delivery scope; recovery and unresolved conditions are recorded |
+| Requirements planning | Confirm owner intent, nearest verifiable outcome, consequence level and affected architecture | Outcome is observable; refusals, risk and key dependencies are explicit |
+| User design & experimentation | Run the cheapest discriminating observation only when its result changes the next decision | Experiment yields `confirmed`, `refuted` or `inconclusive` with downstream constraints; unavailable user feedback stays explicitly open |
+| Construction | Implement minimal changes under stable contracts; partition shared contracts before consumers | Behavior, failure paths and affected consumers pass checks on an exact revision |
+| Cutover | Integrate on current base, perform authorized delivery, observe target health and learn | Combined result is verified within delivery scope; recovery and unchecked limits are recorded |
 
-Transitions may return to earlier decisions when evidence invalidates assumptions. Established corrections can omit product prototyping. An implementation agent's approval is not representative user feedback. A prototype has an explicit disposition; retaining it does not exempt it from production criteria.
+Transitions may return to earlier decisions when evidence invalidates
+assumptions. Clear local fixes omit experimentation. An implementation agent's
+approval is never representative user feedback. Every prototype has an explicit
+disposition (`discard`, isolated reference, or full production acceptance).
 
 ## Design hypotheses and falsification
 
 | ID | Design hypothesis | Observation that rejects its application |
 | --- | --- | --- |
-| H1 | Earlier discriminating experiments reduce dependent rework | Experiment overhead exceeds avoided rework on comparable outcomes |
+| H1 | Decision-changing experiments reduce dependent rework | Experiment overhead exceeds avoided rework on comparable outcomes |
 | H2 | Bounded contracts support independent implementation | Nominally separate outcomes repeatedly change one semantic contract |
 | H3 | Concurrency helps within integration and review capacity | Queueing, conflicts or correction cost increase elapsed time or cost |
 | H4 | Revision-bound acceptance prevents reuse of stale evidence | A changed revision is accepted without checking affected evidence |
-| H5 | Incremental dependency tracing can supply adequate context | A material consumer or invariant is missed by the scoped investigation |
+| H5 | Incremental dependency tracing can supply adequate context | A material consumer or invariant is missed by scoped investigation |
 | H6 | Repeated cycles can preserve architectural changeability | Coupling, duplication and cost of comparable subsequent changes increase |
+| H7 | Adaptive risk-proportionate process lowers overhead without increasing false accepts | False acceptance rate rises or net time does not improve vs uniform heavy process |
 
-These are design hypotheses, not consequences proven by the cited studies. The first release evaluates bounded feasibility and decision behavior. General acceleration and giant-repository capability require controlled comparative and longitudinal trials.
+These are engineering hypotheses, not proven consequences of cited literature.
+Comparative acceleration, longitudinal architectural preservation and
+giant-repository capability require controlled trials.
 
-## Consequence and acceptance
+## Consequence, workspace safety and acceptance
 
-Local reversible consequences require targeted checks and a complete diff assessment. Cross-module or user-visible consequences additionally require failure-path and consumer assessment. Every acceptance comes from a separate review context. Critical consequences additionally require evidence that rejects a violated invariant. If that evidence is unavailable, implementation can be prepared, but critical delivery cannot be accepted.
+Risk determines verification and review rigor independently of task length:
 
-Acceptance identifies exact requirements and revision (exact match or 7+ hex Git SHA prefix). Integration is a separate obligation: independent branch acceptance does not prove combined compatibility. Scope follows the owner request, project rules, affected scenarios and invariants rather than only the written contract; pre-existing defects the change activates or that block the outcome are in scope. Only a separate review context accepts; implementers and coordinators submit.
+- **`local`** (localized, obvious, reversible, no material uncertainty):
+  targeted blast-radius checks plus mandatory repository checks and deliberate
+  self-review yield `SELF-CHECKED` (`reviewer: "self"`). Never presented as
+  independent acceptance.
+- **`significant`** (user-visible behavior, shared module, multiple consumers):
+  success paths, failure paths, affected consumers and mandatory independent
+  review (`ACCEPT`, `reviewer: "independent"`).
+- **`critical`** (auth, permissions, money, privacy, data loss, irreversible
+  effects): additionally requires discriminating evidence (a check observed
+  failing when the invariant breaks), compatibility and recovery evidence, plus
+  mandatory independent review. Unavailable evidence leaves the outcome
+  `UNVERIFIED` and blocks delivery.
 
-A review sorts findings into three kinds. A blocking defect violates, in what the outcome delivers, an owner requirement, a project rule, a named invariant or criterion, or a critical consequence; only it returns an outcome. A correction is any other flaw in scope that a check can confirm fixed: the review names the check, the flaw is fixed, the check passes, and the coordinator closes it without another round; acceptance carries to the final revision (while corrections resolved in earlier rounds keep their recorded revision). A note becomes a task where it belongs or is declined with a reason, and never blocks. The reviewer's own observations are evidence. An experiment is accepted on its answer, not on the quality of its prototype or record.
+Four states remain strictly distinct: implementation ready, behavior accepted,
+integrated on current base, and delivered to target. Scope follows the owner
+request, project rules, affected scenarios and invariants rather than only a
+narrower implementer contract.
 
-The method regulates itself: the contract carries a time budget and a round limit, and when either is spent with a blocking defect open the approach changes or the outcome is split, each as a new outcome; it is recorded blocked only when neither exists. The owner decides only changes to the owner's requirements, critical consequences without evidence and irreversible actions. Repetition without new information never lowers acceptance criteria.
+Workspace safety rules protect existing work: uncommitted changes in a shared
+tree are never assumed to belong to the active outcome and are never silently
+discarded; `git init` is never run unasked; unrelated pre-existing base failures
+are separated from new regressions instead of expanding task scope. Candidates
+are identified by full Git commit SHA when committing is permitted, or by a
+canonical workspace snapshot digest (`snapshot:<base|nogit>+<sha256>`) covering
+staged index blobs, worktree bytes, untracked, deleted and binary files.
+
+### Findings and verdicts
+
+Review separates three finding kinds and four unambiguous verdicts (no numeric
+scores):
+
+- **Blocking defect (`blocking`)**: failed required behavior, stubbed control,
+  violated owner requirement/project rule/invariant/critical consequence,
+  consumer regression, or missing discriminating proof on a mandatory invariant.
+  Only a reproduced blocking defect emits `RETURN`.
+- **Correction (`correction`)**: any other in-scope flaw confirmable by a
+  deterministic check. Fixed and closed on `final` without another full review
+  (out-of-correction deltas go to review without advancing the round).
+- **Note (`note`)**: out-of-scope observation or optional refinement; never blocks
+  and never auto-expands the backlog.
+
+Verdict selection is unambiguous:
+- any reproduced open `blocking` defect → `RETURN` (also listing any `unchecked`
+  conditions);
+- zero open `blocking` defects, but required observation or independent review
+  is unavailable → `UNVERIFIED` (never return to the implementer for an
+  environment gap);
+- `local` risk verified by its author → `SELF-CHECKED`;
+- independently verified with passing checks on exact revision → `ACCEPT`.
+
+Two `RETURN` rounds trigger mandatory reassessment (change approach, split, or
+mark `blocked`). Technical successors inherit `root_id` and accumulated budget
+via `supersedes` so cancelling an attempt neither shrinks the stage denominator
+nor resets iteration limits.
+
+### Why numeric scores were removed
+
+Two score forms failed in practice. A non-gating score encouraged stopping at
+`8/10` with known defects open. A strict `10/10` gate caused a `v13.7.0`
+experiment (whose answer reproduced in 24 minutes) to be returned three times
+over report wording and close after 4 hours 43 minutes. Counts of open findings
+by kind state exact remaining work without gradual gaming.
 
 ## Scale and continuity
 
-Scale is described by authored code, module boundaries, affected consumers, dependency complexity and check duration. Investigation starts at the scenario and expands with impact. Parallel writes require verified isolation; semantic contracts and shared resources can remain coupled despite isolated files. Additional coordination levels require observed load.
+Scale is described by authored code, module boundaries, affected consumers,
+dependency complexity and check duration. Investigation expands outward from the
+entry point and stops once direct callers, shared contracts and consumer suites
+are mapped; unresolved external or persistent consumers widen checks or block
+critical delivery.
 
-After interruption, reconcile current requirements, revisions, outstanding work and observations before continuing. Invalidate only affected evidence and preserve independent completed outcomes. At a budget boundary, reduce scope or stop dependent work while preserving quality constraints.
+State for multi-session work lives in the repository, reusing existing project
+records first. When none exist, `docs/rad/` holds minimal `PROJECT.md` (if
+multi-stage), `acceptance.json` and `outcomes/<id>.json`. Acceptance items are
+never deleted; wording changes require typed amendments (`step_fix` for step
+paths only; `owner_change` for behavior changes) and invalidate stale passing
+revisions.
 
-Work longer than one context keeps its state in the repository. The stage's acceptance list states each observable behavior with the steps a user performs and a `passes` flag that only an accepting review turns on; items are never deleted from the list, rewordings append the reviewer's finding or owner's decision to `amended`, owner-withdrawn items record `removed` with `passes: false`, and every update is verified against both the stage base and the latest committed list. Every candidate is a commit. Project commands distinguish `run`, full `check` and fast `smoke` sanity checks so session resume and pre-edit verification avoid repeating slow suites unnecessarily while preserving full pre-submission verification. The implementer walks the items on the running result before submitting, because unit checks pass on features that do not work for a user; the reviewer walks them again, because an agent grades its own work leniently. These rules adapt Anthropic's reports on long-running agent harnesses (2025-11-26, 2026-03-24). Review cost follows consequence, so one review may assess several local reversible outcomes in one pass.
+## Reporting protocol and operational limits
 
-## Reporting protocol
+Stateless validation is provided by `skills/rad-ai/scripts/report.py`
+(`status`, `verdict`, `complete`, `acceptance`, `snapshot`) using Python stdlib
+only. Multi-round formal completion requires `--previous` history across earlier
+rounds; outcomes declaring `required_criteria` require `--acceptance`.
 
-Text acceptance records use `ACCEPT Rn (blocking 0, corrections c)` and
-`RETURN Rn (blocking b, corrections c)`, counting open findings; unavailable assessment
-uses `UNVERIFIED Rn`. The round belongs to one outcome, starts at 1 and advances after
-corrected resubmission. Repeated reads, restart and reviewer changes preserve the round.
+Stage status is derived on demand as `<index> (p%) ✅ D 📋 W ⚙️ A [⛔ K] 🙋 B`
+(rounding halves up; `0%` when empty; `D + W + A + K = N`), aggregating either a
+stage snapshot or `outcomes/*.json` directly.
 
-There is no numeric score. Two forms of it failed in use. A score that did not decide
-the verdict became a target: agents stopped at 8 of 10 with known defects open. A score
-that had to reach 10 on its lowest axis made every inaccuracy a new round: an experiment
-whose answer was reproduced in the first review was returned three times at 8 of 10 for
-the wording of its record and closed after almost five hours. Counts of findings by kind
-state what remains and cannot be approached gradually.
-
-Stage status is a derived view: `<index> (p%) ✅ D 📋 W ⚙️ A 🙋 B`, the stage's index alone, with ` ⛔ K` before `🙋` only when K tasks are blocked; `🙋 B` is always last; D + W + A + K = N, with W the tasks waiting to start. Source records
-are reconciled before each report. N counts distinct noncancelled tasks, D counts
-current acceptance at the target, A counts implementation/review, and
-B counts distinct unresolved human-authority decisions. Compute p as 100D/N,
-rounding halves up; empty-stage percentage is 0 by convention. Missing or
-contradictory input remains unavailable. Displayed percentages and counts are not
-stored as a second source of state. Task-count percentage is not an estimate of
-remaining effort, elapsed time or quality.
-
-## Instruction limits
-
-All operational material is English and contained under `skills/`. A loaded skill occupies the context the work needs, so the main skill holds the decision process and the references hold formats and definitions read on demand. Rules are concise and structured with lists rather than dense prose; word counts are not capped. Each operational Markdown file stays within 500 lines, because agents weigh the first 500 lines most, and decisive rules come first. References and heading fragments must resolve within `skills/`; research is not loaded as hidden operational detail. Package checks enforce these constraints.
+All operational material is English and self-contained under `skills/`. Skill
+entry files stay concise under explicit engineering word ceilings (`rad-ai`:
+1,500 words; `rad-ai-build`: 900 words; `rad-ai-review`: 900 words), while
+references and validated examples load on demand without arbitrary ceilings.
+Package checks validate strict YAML metadata, manifests, links, `report.py`
+syntax and all packaged JSON examples.
