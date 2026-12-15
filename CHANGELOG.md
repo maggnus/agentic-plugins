@@ -1,3 +1,19 @@
+## [15.0.0](https://github.com/maggnus/agentic-plugins/compare/v14.4.0...v15.0.0) (2026-12-15)
+
+### ⚠ BREAKING CHANGES
+
+* **rad-ai:** report.py now rejects short SHA prefixes and symbolic revision
+names (requiring full 40/64-hex SHAs or snapshot:<base|nogit>+<sha256>),
+enforces explicit risk/reviewer fields (with SELF-CHECKED for local self-checks),
+requires --previous history on multi-round completion and --acceptance when
+criteria or covers are declared, requires typed acceptance amendments
+(step_fix:/owner_change:) with permanent invalidation of prior revisions on
+rewording, and rejects duplicate JSON keys and non-finite constants.
+
+### Features
+
+* **rad-ai:** adaptive risk-proportionate workflow, cross-agent portability, and hardened report validation ([f61ca84](https://github.com/maggnus/agentic-plugins/commit/f61ca843714527b7b203fd942f5210590192df1c))
+
 ## [14.4.0](https://github.com/maggnus/agentic-plugins/compare/v14.3.0...v14.4.0) (2026-11-17)
 
 ### Features
