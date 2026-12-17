@@ -30,8 +30,9 @@ Process depth scales along two independent axes:
      (`Outcome`, `Must hold`, `Out of scope`, `Risk`, `Proof`).
    - **Project with its own tracker:** use its existing documents and board.
    - **Long-running work with no tracker:** minimal `docs/rad/` (`PROJECT.md`
-     only if multi-stage, `acceptance.json`, and `outcomes/<id>.json`). No
-     separate `stage.json` is required.
+     only if multi-stage, optional `roadmap.json`, `acceptance.json`, and
+     `outcomes/<id>.json`). No separate `stage.json` is required; human-readable
+     `STATUS.md` and `WORK.md` views are generated on demand with `report.py view`.
 
 Workspace safety rules protect existing changes: never assume uncommitted edits
 belong to the current outcome, never run `git init` unasked, and separate
@@ -55,20 +56,28 @@ pre-existing base failures from new regressions.
 - **Finding kinds:** only `blocking` defects return an outcome; `correction`
   flaws close by a named deterministic `check` on `final` without another full
   review; `note` items remain observations and never block or auto-expand scope.
+- **Convergence and anti-escalation ([convergence.md](skills/rad-ai/references/convergence.md)):**
+  source-verified contracts (no coding facts from memory), pre-`R1`
+  invariant/failure tables, `fail-closed` + single-source-of-truth defaults,
+  pre-submission mutation self-attack, `R1` root-cause clustering, return
+  synthesis, `R2+` delta admission (`origin`), and measured optimization passes.
 - **Iteration ceiling without loophole:** two `RETURN` rounds trigger
-  reassessment (change approach, split, or mark `blocked`). Technical successors
-  inherit `root_id` via `supersedes` so cancelling an attempt never shrinks the
-  stage denominator or resets accumulated budget.
+  reassessment (change mechanism, split, or mark `blocked`); mechanical
+  micro-successors without a new approach are forbidden (a single localized
+  defect uses one targeted final pass instead). Technical successors inherit
+  `root_id` via `supersedes` so cancelling an attempt never shrinks the stage
+  denominator or resets accumulated budget.
 
-## Stateless record validator (`report.py`)
+## Record validator and roadmap renderer (`report.py`)
 
 Optional for simple one-off tasks; enforces record consistency for multi-session
-tracking and formal closure (Python stdlib only, zero state written, duplicate
-JSON keys rejected):
+tracking, formal closure and generated Markdown roadmaps (Python stdlib only,
+writes only when `view --write` is passed, duplicate JSON keys rejected):
 
 ```sh
 python3 <rad-ai-skill-dir>/scripts/report.py snapshot [workspace] [--path <rel>]
 python3 <rad-ai-skill-dir>/scripts/report.py status <outcomes-dir-or-snapshot.json> [--stage W5]
+python3 <rad-ai-skill-dir>/scripts/report.py view <docs/rad> [--format tree|table] [--write STATUS.md]
 python3 <rad-ai-skill-dir>/scripts/report.py verdict <review.json> [--previous <prev.json> ...]
 python3 <rad-ai-skill-dir>/scripts/report.py complete <review.json> [--previous <prev.json> ...] [--acceptance <acceptance.json>]
 python3 <rad-ai-skill-dir>/scripts/report.py acceptance <current.json> [--previous <base.json> --previous <head.json>]
@@ -82,10 +91,18 @@ Key guarantees:
 - **Negative checks supported:** `checks` accept optional `expected_exit`
   (default `0`), allowing passing checks with non-zero exit codes (e.g. `2`),
   while requiring `observed` if `result: "fail"` occurs with matching exit code.
-- **Multi-round continuity:** `complete` requires `--previous` covering all
-  earlier rounds when `round > 1`, rejects vanished open corrections or blocking
-  defects, preserves closing revisions for prior-round resolved corrections, and
+- **Multi-round continuity and `R2+` delta gate:** `complete` requires
+  `--previous` covering all earlier rounds when `round > 1`, rejects vanished
+  findings, immutable-checks `requirement`/`reproduction`/`origin`/`root_cause`,
+  requires explicit `origin` (`prior_incomplete` + `parent_id`,
+  `delta_regression`, or `r1_missed_critical`) on any new `R2+` `blocking`
+  defect, preserves closing revisions for prior-round resolved corrections, and
   requires post-acceptance corrections to close on `final`.
+- **Generated roadmap views (`view`):** validates every stage with the same
+  integrity checks as `status` (plus `acceptance.json` when present) and renders
+  either an indented tree collapsing 100%-complete stages (`STATUS.md`) or
+  per-stage Markdown tables (`WORK.md`) from `docs/rad/` and optional
+  `roadmap.json`.
 - **Acceptance integrity:** `acceptance` validates chronological `--previous`
   order, typed amendments (`step_fix:` for steps only; `owner_change:` required
   for behavior edits), invalidation of stale `passes: true` after rewording, and

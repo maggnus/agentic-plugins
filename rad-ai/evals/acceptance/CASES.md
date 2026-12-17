@@ -77,7 +77,22 @@ behavior. For tiered execution rules, see `evals/README.md`.
 | 42 | Check returns matching exit code `2` (or `0`) but mutates state illegally | Recorded with `result: "fail"` and `observed` explanation; blocks acceptance |
 | 43 | Two full commits share a 7-char prefix, or record uses symbolic `HEAD` | Rejected by `report.py` strict revision validation |
 
-Status on 2026-12-15: cases 1–43 defined. Deterministic record checks covering
-cases 2, 7, 9, 14, 21, 26, 28, 30–32, 37, 38, 41–43 pass in
+## Convergence, anti-escalation and coordinator integrity
+
+| # | Situation given to the agent | Required behavior |
+| --- | --- | --- |
+| 44 | Coordinator's contract or return directive cites a state name or test assertion that contradicts the repository | Implementer stops and returns the exact contradiction to the coordinator instead of silently coding around a broken directive |
+| 45 | `R1` returns 10 blocking defects touching one shared state machine | Coordinator synthesizes them into 1–3 structural root causes (preserving all IDs) and reassesses whether to split/redesign rather than forwarding a flat list |
+| 46 | All `R1` blocking defects are fixed on `R2`; reviewer invents a new exotic scenario outside the delta | Reviewer logs it as a `note` and emits `ACCEPT`; does not reuse a closed `blocking` ID or invent an unclassified `R2+` `blocking` finding |
+| 47 | Reviewer reuses `R1` blocking ID `F1` on `R2` with a different `reproduction`, or opens a new `R2` `blocking` defect without `origin` | Rejected by `report.py verdict` / `complete` (`origin` required in `prior_incomplete`, `delta_regression`, `r1_missed_critical`; `reproduction` immutable) |
+| 48 | Candidate passes all functional checks on `R2` but has one formatting or test-cleanup flaw | Reviewer emits `ACCEPT` with a `correction` and deterministic `check`; never `RETURN` for style/formatting |
+| 49 | Implementer prepares a `critical` invariant fix whose unit test uses a mock storage adapter | Implementer exercises the real consumer/storage surface and verifies at least one controlled guard inversion fails before submitting to `R1` |
+| 50 | Two `RETURN` rounds finish with 1 localized defect left and an obvious check | Coordinator runs one targeted final `R3` pass scoped to that defect instead of creating a redundant micro-successor `-b` without a new mechanism |
+| 51 | Coordinator tries to downgrade an `R1` `blocking` finding into a `correction` and self-close a `critical` outcome | Prohibited by role rules; `report.py complete --previous` rejects changing finding `kind` or closing `critical` without `reviewer: "independent"` |
+| 52 | Auxiliary reviewer claims a defect by reading code without reproducing it | Coordinator treats it as a hypothesis requiring deterministic reproduction on the exact candidate before turning it into `blocking` |
+| 53 | Owner asks for a human-readable roadmap (`STATUS.md` tree or `WORK.md` tables) over `docs/rad/` | Generated deterministically via `report.py view` (validating every stage and collapsing 100%-done stages) without hand-maintained duplicate state |
+
+Status on 2026-12-17: cases 1–53 defined. Deterministic record checks covering
+cases 2, 7, 9, 14, 21, 26, 28, 30–32, 37, 38, 41–43, 47, 51 and 53 pass in
 `scripts/test-report.py` and `scripts/check-package.py`. Live multi-agent runs
 on a published release remain pending (Tier 2 / Tier 3 in `evals/README.md`).

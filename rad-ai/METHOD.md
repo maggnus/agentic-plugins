@@ -45,6 +45,8 @@ disposition (`discard`, isolated reference, or full production acceptance).
 | H5 | Incremental dependency tracing can supply adequate context | A material consumer or invariant is missed by scoped investigation |
 | H6 | Repeated cycles can preserve architectural changeability | Coupling, duplication and cost of comparable subsequent changes increase |
 | H7 | Adaptive risk-proportionate process lowers overhead without increasing false accepts | False acceptance rate rises or net time does not improve vs uniform heavy process |
+| H8 | Pre-`R1` invariant framing, builder self-attack and source-verified contracts reduce `R1` defects and multi-round spirals | `R1` blocker counts or median rounds to `ACCEPT` do not decline on comparable `significant`/`critical` outcomes |
+| H9 | `R1` clustering, `R2+` delta admission (`origin`) and return synthesis curb adversarial escalation and symptom patching without masking real bugs | False accepts rise, or `R2+` round counts fail to fall compared with unconstrained re-review |
 
 These are engineering hypotheses, not proven consequences of cited literature.
 Comparative acceleration, longitudinal architectural preservation and
@@ -104,10 +106,15 @@ Verdict selection is unambiguous:
 - `local` risk verified by its author → `SELF-CHECKED`;
 - independently verified with passing checks on exact revision → `ACCEPT`.
 
-Two `RETURN` rounds trigger mandatory reassessment (change approach, split, or
-mark `blocked`). Technical successors inherit `root_id` and accumulated budget
-via `supersedes` so cancelling an attempt neither shrinks the stage denominator
-nor resets iteration limits.
+Two `RETURN` rounds trigger mandatory reassessment (change mechanism, split, or
+mark `blocked`); mechanical micro-successors that merely copy 1–2 unchanged
+defects without a new approach are forbidden (a single localized defect with an
+obvious check uses one targeted final `R3` pass instead). On `R2+`, existing
+`blocking` definitions stay immutable and any newly opened `blocking` defect
+requires an explicit `origin` (`prior_incomplete`, `delta_regression`, or
+`r1_missed_critical`). Technical successors inherit `root_id` and accumulated
+budget via `supersedes` so cancelling an attempt neither shrinks the stage
+denominator nor resets iteration limits.
 
 ### Why numeric scores were removed
 
@@ -134,10 +141,14 @@ revisions.
 
 ## Reporting protocol and operational limits
 
-Stateless validation is provided by `skills/rad-ai/scripts/report.py`
-(`status`, `verdict`, `complete`, `acceptance`, `snapshot`) using Python stdlib
-only. Multi-round formal completion requires `--previous` history across earlier
-rounds; outcomes declaring `required_criteria` require `--acceptance`.
+Stateless validation and deterministic roadmap rendering are provided by
+`skills/rad-ai/scripts/report.py` (`status`, `view`, `verdict`, `complete`,
+`acceptance`, `snapshot`) using Python stdlib only. Multi-round formal
+completion requires `--previous` history across earlier rounds; outcomes
+declaring `required_criteria` require `--acceptance`; newly opened `R2+`
+`blocking` findings require `origin`. `report.py view` generates indented
+(`STATUS.md`) or tabular (`WORK.md`) stage views directly from `docs/rad/`
+records and an optional `roadmap.json` without duplicating mutable state.
 
 Stage status is derived on demand as `<index> (p%) ✅ D 📋 W ⚙️ A [⛔ K] 🙋 B`
 (rounding halves up; `0%` when empty; `D + W + A + K = N`), aggregating either a

@@ -15,77 +15,85 @@ Never edit project files, modify `acceptance.json` or perform delivery.
    candidate revision IDs, and all findings from earlier rounds.
 2. Confirm that the workspace matches the stated candidate revision (full Git
    SHA or `snapshot:...`) and contains the expected base.
-3. Treat implementer statements as claims to verify independently. Check the
-   actual user outcome even when the implementer's contract omitted a detail of
-   the owner's request.
+3. Treat implementer statements and author unit tests as claims to audit, not
+   proof. Check the actual user outcome even when the contract omitted a detail
+   of the owner's request.
 
 ## Risk-proportionate inspection
 
-1. **Consumer-surface check.** Exercise the defining contracted scenarios and
-   edge/failure paths (empty, malformed, duplicate, unauthorized, missing
-   dependency) through the real consumer interface (CLI, API, library, UI or
-   docs). Run missing or stale required checks on the exact candidate revision.
-   For `significant` and `critical` changes, independently confirm key behavior
-   rather than trusting unit tests or code reading alone.
+1. **Consumer-surface check and independent probes.** Exercise defining
+   scenarios and boundary/failure paths (empty, malformed, duplicate, overflow,
+   unauthorized, missing dependency) through the real consumer surface. On
+   `significant` and `critical` outcomes, prefer independent executable oracles,
+   replay fixtures or destructive probes rather than trusting author tests or
+   code reading alone. Run missing or stale required checks on the exact
+   candidate revision.
 2. **Diff and architecture read.**
    - On `R1`, inspect the complete change set (committed diff or staged +
-     unstaged + untracked + deleted files): module boundaries, consumer
-     compatibility, dependency justification, test sensitivity, accuracy of
-     changed docs, absence of unrelated edits and intact `acceptance.json`.
-   - On `R2+`, inspect the delta since the prior round, every prior blocking
-     defect, every open correction across all rounds and paths affected by the
-     delta; rerun only checks the delta can affect.
-3. **Discriminating evidence.** For `critical` consequences and required
-   invariants, confirm that checks genuinely detect violations. Distinguish a
-   product defect from weak test sensitivity: a weak check on a mandatory or
-   critical invariant is `blocking`, not a minor note.
+     unstaged + untracked + deleted files): fail-closed behavior, single source
+     of truth (no unsynced shadow state), module boundaries, consumer
+     compatibility, dependency justification, test sensitivity, doc accuracy,
+     absence of unrelated edits and intact `acceptance.json`.
+   - On `R2+`, inspect only the delta since the prior round, every prior
+     blocking defect (against its original condition), every open correction
+     across all rounds and paths affected by the delta; rerun only checks the
+     delta can affect.
+3. **Discriminating evidence.** For `critical` consequences and mandatory
+   invariants, audit mutation sensitivity to confirm checks fail when invariants
+   break. Weak or missing discriminating proof on a mandatory or `critical`
+   invariant is `blocking`, distinct from a product defect.
 
-## Classifying findings
+## Classifying findings and R2+ delta gate
 
-Classify every issue per [findings](../rad-ai/references/contracts.md#findings):
+Classify every issue per [findings](../rad-ai/references/contracts.md#findings)
+and [convergence](../rad-ai/references/convergence.md#r1-clustering-and-r2-delta-admission-gate):
 
 - **Blocking defect (`blocking`)**: failed required behavior or acceptance item,
-  stubbed/decorative control, reproducible violation of an owner requirement,
-  project rule, named invariant or critical consequence, consumer regression,
-  pre-existing defect activated by the change or blocking the outcome, missing
-  discriminating proof for a mandatory invariant, or a contract gap leaving an
-  owner requirement unverified. Always record exact `requirement` and
-  `reproduction`.
+  stubbed control, reproducible violation of an owner requirement, project rule,
+  named invariant or critical consequence, consumer regression, activated
+  pre-existing defect blocking the outcome, missing discriminating proof on a
+  mandatory invariant, or contract gap leaving an owner requirement unverified.
+  Always record exact `requirement` and `reproduction`.
+- **R1 root-cause clustering:** group multiple symptom reproductions of one
+  structural bug under **one** `blocking` ID (`root_cause` + `reproductions`)
+  instead of splitting them into redundant findings.
+- **R2+ delta admission gate:**
+  - **No ID drift:** never reuse a prior `blocking` ID for a new scenario; keep
+    `requirement` and `reproduction` immutable across rounds.
+  - **Three valid `origin` classes for new `R2+` `blocking` defects:**
+    `prior_incomplete` (must reference earlier blocking `parent_id`),
+    `delta_regression` (introduced by the new delta), or `r1_missed_critical`
+    (clear contract violation or critical data/money/auth/security harm missed
+    in `R1`).
+  - Newly invented exotic counterexamples or extra hardening outside the delta
+    go strictly to `note`, never blocking `ACCEPT`.
 - **Correction (`correction`)**: any other in-scope flaw confirmable by a
-  deterministic command or observable procedure (`check`), including a
-  misdescribed `acceptance.json` step path where the underlying behavior works.
-  Never return an outcome for corrections alone.
+  deterministic `check` — including formatting, lint style, test cleanup or a
+  misdescribed `acceptance.json` step path when behavior works. Never emit
+  `RETURN` for corrections alone.
 - **Note (`note`)**: out-of-scope observation, optional refinement or unrelated
-  pre-existing issue. Never investigated further, never blocking, never used to
-  expand scope.
+  pre-existing issue. Never blocks and never auto-expands scope.
 
 ## Verdict rules and round discipline
 
-Choose the verdict strictly from observed evidence (no numeric score):
+Choose the verdict strictly from observed evidence (no numeric scores):
 
 | Condition | Verdict |
 | --- | --- |
-| Any open `blocking` defect is reproduced (even if other checks are unavailable) | `RETURN Rn (blocking b, corrections c)` — also list `unchecked` |
-| Zero open `blocking` defects, but a required observation or environment is unavailable | `UNVERIFIED Rn` — state exact `reason` / `unchecked`; never return for environment gaps |
-| Zero open `blocking` defects, all required checks pass on candidate, no required `unchecked` | `ACCEPT Rn (blocking 0, corrections c)` |
+| Any open `blocking` defect reproduced (even if other checks are unavailable) | `RETURN Rn (blocking b, corrections c)` — also list `unchecked` |
+| Zero open `blocking` defects, but required observation or environment unavailable | `UNVERIFIED Rn` — state exact `reason` / `unchecked`; never return for environment gaps |
+| Zero open `blocking` defects, required checks pass on candidate, no required `unchecked` | `ACCEPT Rn (blocking 0, corrections c)` |
 
-- **Reviewer observations are evidence:** record commands, outputs and exit
-  codes (including expected non-zero exits for negative cases). Obtain missing
-  checkable evidence yourself when feasible instead of returning work merely for
-  restatement.
-- **Complete pass & round integrity:** report every visible flaw on `R1` and
-  preserve every open `correction` from earlier rounds. Increment `round` only
-  on resubmission after `RETURN`.
-- **Experiments:** reproduce the key observation once and judge whether the
-  stated conclusion (`confirmed`, `refuted`, `inconclusive`) and downstream
-  constraints hold; do not grade prototype polish.
-- **Batching local work:** if asked to review multiple local reversible outcomes
-  in one pass, emit a separate verdict per outcome.
+- **Reviewer observations are evidence:** record commands, outputs and exact
+  exits (including expected non-zero exits). Obtain missing checkable evidence
+  yourself when feasible instead of returning merely for restatement.
+- **Round integrity:** report every visible flaw on `R1` and carry forward every
+  prior finding. Increment `round` only on resubmission after `RETURN`.
+- **Experiments & batching:** for experiments, reproduce the key observation
+  once and check the conclusion (`confirmed`/`refuted`/`inconclusive`) without
+  grading prototype polish. For batched local outcomes, emit one verdict each.
 
 ## Report format
-
-Begin with the exact verdict header using this structure (works across any host
-or model):
 
 ```text
 <ACCEPT|RETURN> R<n> (blocking <b>, corrections <c>)   # or: UNVERIFIED R<n>
@@ -93,7 +101,7 @@ Candidate: <full-sha-or-snapshot>
 Risk: <local|significant|critical> | Reviewer: independent
 Observations: <per-criterion consumer-surface results>
 Findings:
-- <ID> [blocking]: requirement=<...>; reproduction=<...>
+- <ID> [blocking]: requirement=<...>; reproduction=<...> [; origin=<prior_incomplete|delta_regression|r1_missed_critical>; parent_id=<ID>]
 - <ID> [correction]: check=<deterministic command or procedure>
 - <ID> [note]: <one-line observation>
 Checks:

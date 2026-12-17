@@ -411,9 +411,9 @@ class ReportTests(unittest.TestCase):
                 make_accept(verdict="SELF-CHECKED", risk="local", reviewer="self"),
             ],
             "RETURN R2 (blocking 1, corrections 1)": [
-                make_return(blocking, correction, note, round=2),
+                make_return({**blocking, "round": 1}, correction, note, round=2),
                 make_return(
-                    blocking, correction, note, round=2,
+                    {**blocking, "round": 2, "origin": "delta_regression"}, correction, note, round=2,
                     checks=[{
                         "command": "python3 -m inbox invalid_later.csv --store store.json",
                         "expected_exit": 2, "exit": 2,
@@ -457,7 +457,10 @@ class ReportTests(unittest.TestCase):
     def test_multi_round_regressions_B2_B3_B4_B5(self):
         b1_open = {"id": "F1", "kind": "blocking", "state": "open", "round": 1, "requirement": "r1", "reproduction": "x1"}
         b1_closed = {**b1_open, "state": "resolved"}
-        b4_open = {"id": "F4", "kind": "blocking", "state": "open", "round": 2, "requirement": "r4", "reproduction": "x4"}
+        b4_open = {
+            "id": "F4", "kind": "blocking", "state": "open", "round": 2,
+            "origin": "delta_regression", "requirement": "r4", "reproduction": "x4",
+        }
         b4_closed = {**b4_open, "state": "resolved"}
         c1_open = {"id": "F2", "kind": "correction", "state": "open", "round": 1, "check": "make lint"}
         c1_closed_r1 = {**c1_open, "state": "resolved", "revision": SHA1, "result": "pass", "closed_round": 1}
@@ -829,6 +832,495 @@ class ReportTests(unittest.TestCase):
             dot_cli = subprocess.run([sys.executable, str(SCRIPT), "snapshot", str(sub), "--path", "."],
                                      capture_output=True, text=True)
             self.assertEqual((dot_cli.returncode, dot_cli.stdout.strip()), (0, report.compute_snapshot(sub)))
+
+    def test_r2_delta_gate_origin_clustering_and_reproduction_immutability(self):
+        b1_r1 = {
+            "id": "F1", "kind": "blocking", "state": "open", "round": 1,
+            "root_cause": "Missing atomic temp-file swap on batch reject",
+            "requirement": "owner: malformed CSV leaves store unchanged",
+            "reproduction": "python3 -m inbox bad1.csv writes partial row",
+            "reproductions": [
+                "python3 -m inbox bad1.csv writes partial row",
+                "python3 -m inbox bad2.csv truncates existing store",
+            ],
+        }
+        b1_closed = {**b1_r1, "state": "resolved"}
+        c1_open = {"id": "F2", "kind": "correction", "state": "open", "round": 1, "check": "make lint"}
+        r1 = make_return(b1_r1, c1_open, round=1, commit=SHA1)
+        self.assertEqual(report.verdict_line(r1), "RETURN R1 (blocking 1, corrections 1)")
+
+        # Valid R2 new blocking with prior_incomplete -> R3 complete
+        b_prior = {
+            "id": "F4", "kind": "blocking", "state": "open", "round": 2,
+            "origin": "prior_incomplete", "parent_id": "F1",
+            "root_cause": "Temp swap skipped on empty-store path",
+            "requirement": "owner: malformed CSV leaves empty store uncreated",
+            "reproduction": "python3 -m inbox bad_empty.csv creates empty store",
+        }
+        r2_prior = make_return(b1_closed, b_prior, c1_open, round=2, commit=SHA2)
+        self.assertEqual(report.verdict_line(r2_prior, previous=[r1]), "RETURN R2 (blocking 1, corrections 1)")
+        # Order independence when F4 precedes F1 in findings list (even without R1 in previous)
+        r2_reordered = make_return(b_prior, b1_closed, c1_open, round=2, commit=SHA2)
+        self.assertEqual(report.verdict_line(r2_reordered, previous=[r2_reordered]), "RETURN R2 (blocking 1, corrections 1)")
+
+        r3_ok = make_accept(
+            round=3, commit=SHA3,
+            findings=[b1_closed, {**b_prior, "state": "resolved"}, {**c1_open, "state": "resolved", "revision": SHA3, "result": "pass", "closed_round": 3}],
+        )
+        self.assertEqual(report.closure_line(r3_ok, previous=[r1, r2_prior]), "COMPLETE R3")
+
+        # Valid R2 new blocking with r1_missed_critical and delta_regression
+        for origin in ("delta_regression", "r1_missed_critical"):
+            f_new = {
+                "id": "F5", "kind": "blocking", "state": "open", "round": 2,
+                "origin": origin, "requirement": "critical invariant", "reproduction": "probe fails",
+            }
+            r2_v = make_return(b1_closed, f_new, c1_open, round=2, commit=SHA2)
+            with self.subTest(origin=origin):
+                self.assertEqual(report.verdict_line(r2_v, previous=[r1]), "RETURN R2 (blocking 1, corrections 1)")
+
+        # Negative single-record cases
+        bad_single = {
+            "R1 blocking with origin rejected": make_return({**b1_r1, "origin": "delta_regression"}, round=1, commit=SHA1),
+            "R1 blocking with parent_id rejected": make_return({**b1_r1, "parent_id": "F0"}, round=1, commit=SHA1),
+            "empty reproductions list rejected": make_return({**b1_r1, "reproductions": []}, round=1, commit=SHA1),
+            "correction with origin rejected": make_return(b1_r1, {**c1_open, "origin": "delta_regression"}, round=1, commit=SHA1),
+            "note with reproductions rejected": make_return(b1_r1, {"id": "N1", "kind": "note", "state": "open", "reproductions": ["x"]}, round=1, commit=SHA1),
+            "R2 blocking missing origin rejected": make_return(
+                b1_closed, {"id": "F4", "kind": "blocking", "state": "open", "round": 2, "requirement": "r", "reproduction": "x"},
+                round=2, commit=SHA2,
+            ),
+            "R2 blocking invalid origin rejected": make_return(
+                b1_closed, {"id": "F4", "kind": "blocking", "state": "open", "round": 2, "origin": "new_idea", "requirement": "r", "reproduction": "x"},
+                round=2, commit=SHA2,
+            ),
+            "R2 prior_incomplete missing parent_id rejected": make_return(
+                b1_closed, {k: v for k, v in b_prior.items() if k != "parent_id"}, round=2, commit=SHA2,
+            ),
+            "R2 prior_incomplete parent_id to self rejected": make_return(
+                b1_closed, {**b_prior, "parent_id": "F4"}, round=2, commit=SHA2,
+            ),
+            "R2 prior_incomplete parent_id to missing ID rejected": make_return(
+                b1_closed, {**b_prior, "parent_id": "F99"}, round=2, commit=SHA2,
+            ),
+            "R2 prior_incomplete parent_id to correction rejected": make_return(
+                b1_closed, c1_open, {**b_prior, "parent_id": "F2"}, round=2, commit=SHA2,
+            ),
+            "R2 prior_incomplete parent_id to same-round blocking rejected": make_return(
+                b1_closed,
+                {"id": "F5", "kind": "blocking", "state": "open", "round": 2, "origin": "delta_regression", "requirement": "r", "reproduction": "x"},
+                {**b_prior, "parent_id": "F5"},
+                round=2, commit=SHA2,
+            ),
+            "R2 delta_regression with parent_id rejected": make_return(
+                b1_closed,
+                {"id": "F5", "kind": "blocking", "state": "open", "round": 2, "origin": "delta_regression", "parent_id": "F1", "requirement": "r", "reproduction": "x"},
+                round=2, commit=SHA2,
+            ),
+        }
+        for name, rec in bad_single.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                report.verdict_line(rec)
+
+        # Negative history cases: ID reuse / reproduction drift, backdating round, mutating origin/root_cause
+        bad_history = {
+            "ID reuse with altered reproduction rejected": (
+                make_return({**b1_r1, "reproduction": "brand new unrelated scenario"}, c1_open, round=2, commit=SHA2),
+                [r1],
+            ),
+            "backdating new R2 blocking to round 1 rejected": (
+                make_return(
+                    b1_closed,
+                    {"id": "F9", "kind": "blocking", "state": "open", "round": 1, "requirement": "r9", "reproduction": "x9"},
+                    c1_open, round=2, commit=SHA2,
+                ),
+                [r1],
+            ),
+            "mutating origin between R2 and R3 rejected": (
+                make_accept(
+                    round=3, commit=SHA3,
+                    findings=[
+                        b1_closed,
+                        {**{k: v for k, v in b_prior.items() if k != "parent_id"}, "origin": "delta_regression", "state": "resolved"},
+                        {**c1_open, "state": "resolved", "revision": SHA3, "result": "pass"},
+                    ],
+                ),
+                [r1, r2_prior],
+            ),
+            "mutating root_cause across rounds rejected": (
+                make_return({**b1_r1, "root_cause": "rewritten root cause"}, c1_open, round=2, commit=SHA2),
+                [r1],
+            ),
+            "F2: backdating new R3 blocking to R1 with partial --previous [r2] rejected": (
+                make_return(
+                    b1_closed,
+                    {**b_prior, "state": "resolved"},
+                    {"id": "F9", "kind": "blocking", "state": "open", "round": 1, "requirement": "r9", "reproduction": "x9"},
+                    c1_open, round=3, commit=SHA3,
+                ),
+                [r2_prior],
+            ),
+            "F2: backdating new blocking to R1 on post-accept delta in R2 rejected": (
+                make_return(
+                    b1_closed,
+                    {"id": "F9", "kind": "blocking", "state": "open", "round": 1, "requirement": "r9", "reproduction": "x9"},
+                    c1_open, round=2, commit=SHA3,
+                ),
+                [make_accept(round=2, commit=SHA2, findings=[b1_closed, c1_open])],
+            ),
+            "F2: injecting reproductions on R2 into R1 finding that had none rejected": (
+                make_return(
+                    {**{k: v for k, v in b1_r1.items() if k != "reproductions"}, "reproductions": ["x1", "NEW EXOTIC"]},
+                    c1_open, round=2, commit=SHA2,
+                ),
+                [make_return({k: v for k, v in b1_r1.items() if k != "reproductions"}, c1_open, round=1, commit=SHA1)],
+            ),
+            "F2: injecting root_cause on R2 into R1 finding that had none rejected": (
+                make_return(
+                    {**b1_r1, "root_cause": "injected later"},
+                    c1_open, round=2, commit=SHA2,
+                ),
+                [make_return({k: v for k, v in b1_r1.items() if k != "root_cause"}, c1_open, round=1, commit=SHA1)],
+            ),
+        }
+        for name, (rec, prev) in bad_history.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                report.verdict_line(rec, previous=prev)
+
+    def test_view_tree_and_table_with_roadmap_and_discovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rad = Path(directory) / "docs/rad"
+            (rad / "S1/outcomes").mkdir(parents=True)
+            (rad / "S2/outcomes").mkdir(parents=True)
+
+            # S1: 100% done (2 outcomes + acceptance 1/1)
+            (rad / "S1/outcomes/S1-01.json").write_text(json.dumps({
+                "stage": "S1", "id": "S1-01", "title": "Core parser", "state": "done",
+                "review": make_accept(outcome="S1-01", stage="S1"),
+            }), encoding="utf-8")
+            (rad / "S1/outcomes/S1-02.json").write_text(json.dumps({
+                "stage": "S1", "id": "S1-02", "title": "Wire schema", "state": "done",
+                "review": make_accept(outcome="S1-02", stage="S1"),
+            }), encoding="utf-8")
+            (rad / "S1/acceptance.json").write_text(json.dumps({
+                "stage": "S1",
+                "items": [{"id": "A1", "behavior": "Parse works", "steps": ["Run"], "passes": True, "revision": SHA2}],
+            }), encoding="utf-8")
+
+            # S2: mixed states + superseded successor + parent nesting + milestone + planned items + pipe char
+            (rad / "S2/outcomes/S2-01.json").write_text(json.dumps({
+                "stage": "S2", "id": "S2-01", "state": "cancelled", "cancelled_by": "superseded",
+                "attempts": 2, "budget_spent": 20,
+            }), encoding="utf-8")
+            (rad / "S2/outcomes/S2-01a.json").write_text(json.dumps({
+                "stage": "S2", "id": "S2-01a", "root_id": "S2-01", "supersedes": "S2-01",
+                "prior_attempts": 2, "attempts": 1, "prior_budget_spent": 20, "budget_spent": 5,
+                "state": "done", "review": make_accept(outcome="S2-01a", stage="S2"),
+            }), encoding="utf-8")
+            (rad / "S2/outcomes/S2-02.json").write_text(json.dumps({
+                "stage": "S2", "id": "S2-02", "title": "Portfolio | journal", "note": "E02",
+                "state": "review",
+                "review": make_return(
+                    {"id": "F1", "kind": "blocking", "state": "open", "round": 1, "requirement": "r", "reproduction": "x"},
+                    round=1, outcome="S2-02", stage="S2", commit=SHA1,
+                ),
+            }), encoding="utf-8")
+            (rad / "S2/outcomes/S2-02a.json").write_text(json.dumps({
+                "stage": "S2", "id": "S2-02a", "parent": "S2-02", "title": "Replay fixture",
+                "state": "blocked", "decisions": [{"id": "D1", "state": "open", "requires_human": True}],
+            }), encoding="utf-8")
+
+            roadmap = {
+                "title": "Project Status",
+                "stages": [
+                    {"id": "S1", "title": "Stage 1"},
+                    {
+                        "id": "S2", "title": "Stage 2",
+                        "items": [
+                            {"id": "S2-01", "title": "ExecutionPort and OMS", "note": "E01"},
+                            {"id": "S2-02"},
+                            {"kind": "milestone", "title": "Hot-path optimization pass"},
+                            {"id": "S2-03", "title": "RiskGuard", "note": "E03"},
+                        ],
+                    },
+                    {"id": "S3", "title": "Stage 3", "note": "Research lab (after S2-03)"},
+                ],
+            }
+            (rad / "roadmap.json").write_text(json.dumps(roadmap), encoding="utf-8")
+
+            tree = report.view_markdown(rad, fmt="tree")
+            self.assertIn("- **Stage 1 (`S1`)** — `100%` (`2/2`, acceptance `1/1`)", tree)
+            self.assertIn("  - ✅ `S1-01`..`S1-02` — All 2 outcomes closed", tree)
+            self.assertIn("- **Stage 2 (`S2`)** — `25%` (`1/4`, ⛔ `1`, 🙋 `1`)", tree)
+            # Successor S2-01a inherits title/note from superseded S2-01 in roadmap
+            self.assertIn("  - ✅ `S2-01a` — ExecutionPort and OMS (E01)", tree)
+            self.assertIn(f"  - ⚙️ `S2-02` — Portfolio | journal (E02, RETURN R1 `{SHA1[:8]}`)", tree)
+            self.assertIn("    - ⛔ `S2-02a` — Replay fixture (blocked)", tree)
+            self.assertIn("  - 📋 _Hot-path optimization pass_", tree)
+            self.assertIn("  - 📋 `S2-03` — RiskGuard (E03)", tree)
+            self.assertIn("- **Stage 3 (`S3`)** — 📋 Research lab (after S2-03)", tree)
+
+            table = report.view_markdown(rad, fmt="table")
+            self.assertIn("# Project Status", table)
+            self.assertIn("## Stage 2 (`S2`) — `25%` (`1/4`, ⛔ `1`, 🙋 `1`)", table)
+            self.assertIn(r"| ⚙️ | `S2-02` | Portfolio \| journal | `RETURN R1` | E02 |", table)
+            self.assertIn("| ⛔ | ↳ `S2-02a` | Replay fixture | `blocked` |  |", table)
+            self.assertIn("| 📋 | — | _Hot-path optimization pass_ | `milestone` |  |", table)
+
+            # CLI --write STATUS.md and --format table --write WORK.md
+            status_md = Path(directory) / "STATUS.md"
+            work_md = Path(directory) / "WORK.md"
+            r_tree = subprocess.run(
+                [sys.executable, str(SCRIPT), "view", str(rad), "--write", str(status_md)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r_tree.returncode, 0, r_tree.stderr)
+            self.assertIn("Generated by rad-ai report.py view", status_md.read_text(encoding="utf-8"))
+            self.assertIn("Stage 2 (`S2`)", status_md.read_text(encoding="utf-8"))
+
+            r_table = subprocess.run(
+                [sys.executable, str(SCRIPT), "view", str(rad), "--format", "table", "--write", str(work_md)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r_table.returncode, 0, r_table.stderr)
+            self.assertIn("| Status | ID | Outcome | Review | Note |", work_md.read_text(encoding="utf-8"))
+
+            # Discovery without roadmap.json: natural sorting S1, S2, S10
+            (rad / "roadmap.json").unlink()
+            (rad / "S10/outcomes").mkdir(parents=True)
+            (rad / "S10/outcomes/S10-01.json").write_text(json.dumps({
+                "stage": "S10", "id": "S10-01", "state": "ready",
+            }), encoding="utf-8")
+            discovered = report.view_markdown(rad, fmt="tree")
+            self.assertLess(discovered.index("`S2`"), discovered.index("`S10`"))
+
+            # Single-stage directory without roadmap.json
+            single = report.view_markdown(rad / "S1", fmt="tree")
+            self.assertIn("`S1`", single)
+            self.assertIn("acceptance `1/1`", single)
+
+            # Integrity failures: bad done task, parent cycle, escaping path, wrong CLI flags
+            (rad / "S10/outcomes/S10-01.json").write_text(json.dumps({
+                "stage": "S10", "id": "S10-01", "state": "done",
+                "review": {"verdict": "RETURN", "risk": "critical", "reviewer": "independent"},
+            }), encoding="utf-8")
+            bad_done = subprocess.run([sys.executable, str(SCRIPT), "view", str(rad)], capture_output=True, text=True)
+            self.assertEqual(bad_done.returncode, 2)
+
+            (rad / "S10/outcomes/S10-01.json").write_text(json.dumps({
+                "stage": "S10", "id": "S10-01", "state": "ready", "parent": "S10-02",
+            }), encoding="utf-8")
+            (rad / "S10/outcomes/S10-02.json").write_text(json.dumps({
+                "stage": "S10", "id": "S10-02", "state": "ready", "parent": "S10-01",
+            }), encoding="utf-8")
+            bad_cycle = subprocess.run([sys.executable, str(SCRIPT), "view", str(rad / "S10")], capture_output=True, text=True)
+            self.assertEqual(bad_cycle.returncode, 2)
+            self.assertIn("cycle", bad_cycle.stderr)
+
+            (rad / "roadmap.json").write_text(json.dumps({
+                "stages": [{"id": "S1", "path": "../escape"}],
+            }), encoding="utf-8")
+            bad_escape = subprocess.run([sys.executable, str(SCRIPT), "view", str(rad)], capture_output=True, text=True)
+            self.assertEqual(bad_escape.returncode, 2)
+            self.assertIn("escapes", bad_escape.stderr)
+
+            bad_flag = subprocess.run([sys.executable, str(SCRIPT), "status", str(rad / "S1/outcomes"), "--format", "table"],
+                                      capture_output=True, text=True)
+            self.assertEqual(bad_flag.returncode, 2)
+            bad_write_dir = subprocess.run([sys.executable, str(SCRIPT), "view", str(rad / "S1"), "--write", str(rad)],
+                                           capture_output=True, text=True)
+            self.assertEqual(bad_write_dir.returncode, 2)
+
+    def test_view_security_edge_cases_escaping_and_cli_R1_regressions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            outside = base / "outside"
+            (outside / "outcomes").mkdir(parents=True)
+            (outside / "outcomes/O1.json").write_text(json.dumps({
+                "stage": "S1", "id": "O1", "title": "LEAKED", "state": "done",
+            }), encoding="utf-8")
+            (outside / "stage.json").write_text(json.dumps({
+                "stage": "S1", "tasks": [{"id": "O1", "title": "LEAKED", "state": "done"}], "decisions": [],
+            }), encoding="utf-8")
+            (outside / "acceptance.json").write_text(json.dumps({
+                "stage": "S1",
+                "items": [{"id": "A1", "behavior": "Leaked", "steps": ["S"], "passes": True, "revision": SHA2}],
+            }), encoding="utf-8")
+
+            # F1: all symlink and stage-ID traversal vectors must fail closed
+            rad_f1 = base / "rad_f1"
+            rad_f1.mkdir()
+            (rad_f1 / "link_dir").symlink_to(outside)
+            (rad_f1 / "link_file.json").symlink_to(outside / "stage.json")
+            (rad_f1 / "acc_link.json").symlink_to(outside / "acceptance.json")
+            (rad_f1 / "S_out").mkdir()
+            (rad_f1 / "S_out/outcomes").symlink_to(outside / "outcomes")
+            (rad_f1 / "S_file/outcomes").mkdir(parents=True)
+            (rad_f1 / "S_file/outcomes/T1.json").symlink_to(outside / "outcomes/O1.json")
+            (rad_f1 / "S_acc/outcomes").mkdir(parents=True)
+            (rad_f1 / "S_acc/acceptance.json").symlink_to(outside / "acceptance.json")
+
+            f1_roadmaps = {
+                "symlink dir in path": {"stages": [{"id": "S1", "path": "link_dir"}]},
+                "symlink file in path": {"stages": [{"id": "S1", "path": "link_file.json"}]},
+                "symlink in acceptance": {"stages": [{"id": "S1", "acceptance": "acc_link.json"}]},
+                "relative traversal in stage id": {"stages": [{"id": "../outside"}]},
+                "absolute path in stage id": {"stages": [{"id": str(outside)}]},
+                "symlink outcomes subdir": {"stages": [{"id": "S1", "path": "S_out"}]},
+                "symlink outcome file": {"stages": [{"id": "S1", "path": "S_file"}]},
+                "symlink stage acceptance.json": {"stages": [{"id": "S1", "path": "S_acc"}]},
+            }
+            for name, cfg in f1_roadmaps.items():
+                (rad_f1 / "roadmap.json").write_text(json.dumps(cfg), encoding="utf-8")
+                with self.subTest(f1=name), self.assertRaises(ValueError):
+                    report.view_markdown(rad_f1)
+            (rad_f1 / "roadmap.json").unlink()
+
+            # F1 auto-discovery: symlinked stage directory outside root rejected
+            rad_disc = base / "rad_disc"
+            rad_disc.mkdir()
+            (rad_disc / "S1").symlink_to(outside)
+            with self.assertRaises(ValueError):
+                report.view_markdown(rad_disc)
+
+            # F3 + N1: open milestone prevents collapse; failing acceptance prevents collapse; 1 done item preserves meta
+            rad_f3 = base / "rad_f3"
+            (rad_f3 / "S1/outcomes").mkdir(parents=True)
+            for idx in (1, 2):
+                (rad_f3 / f"S1/outcomes/T{idx}.json").write_text(json.dumps({
+                    "stage": "S1", "id": f"T{idx}", "state": "done",
+                }), encoding="utf-8")
+            (rad_f3 / "S2/outcomes").mkdir(parents=True)
+            (rad_f3 / "S2/outcomes/T1.json").write_text(json.dumps({
+                "stage": "S2", "id": "T1", "title": "Solo", "note": "N1", "state": "done",
+                "review": {"verdict": "SELF-CHECKED", "risk": "local", "reviewer": "self"},
+            }), encoding="utf-8")
+            (rad_f3 / "S3/outcomes").mkdir(parents=True)
+            for idx in (1, 2):
+                (rad_f3 / f"S3/outcomes/T{idx}.json").write_text(json.dumps({
+                    "stage": "S3", "id": f"T{idx}", "state": "done",
+                }), encoding="utf-8")
+            (rad_f3 / "S3/acceptance.json").write_text(json.dumps({
+                "stage": "S3",
+                "items": [{"id": "A1", "behavior": "Pending", "steps": ["S"], "passes": False}],
+            }), encoding="utf-8")
+            (rad_f3 / "roadmap.json").write_text(json.dumps({
+                "stages": [
+                    {"id": "S1", "items": [{"id": "T1"}, {"id": "T2"}, {"kind": "milestone", "title": "Hot-path pass"}]},
+                    {"id": "S2"},
+                    {"id": "S3"},
+                ],
+            }), encoding="utf-8")
+            tree_f3 = report.view_markdown(rad_f3, fmt="tree")
+            self.assertIn("_Hot-path pass_", tree_f3)
+            self.assertNotIn("All 2 outcomes closed", tree_f3)
+            self.assertIn("Solo (N1, self-checked)", tree_f3)
+
+            # F3: empty outcomes/ + corrupt acceptance.json must fail closed (with and without roadmap.json)
+            rad_corrupt = base / "rad_corrupt"
+            (rad_corrupt / "S1/outcomes").mkdir(parents=True)
+            (rad_corrupt / "S1/acceptance.json").write_text("{corrupt json!!!", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                report.view_markdown(rad_corrupt)
+            (rad_corrupt / "roadmap.json").write_text(json.dumps({"stages": [{"id": "S1"}]}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                report.view_markdown(rad_corrupt)
+
+            # F3: flat stage directory with decisions.json (object and list) + 0-task stage preserves 🙋 and acceptance
+            for dec_name, dec_payload in (
+                ("object", {"stage": "S1", "decisions": [{"id": "D1", "state": "open", "requires_human": True}]}),
+                ("list", [{"id": "D1", "state": "open", "requires_human": True}]),
+            ):
+                rad_flat = base / f"rad_flat_{dec_name}"
+                rad_flat.mkdir()
+                (rad_flat / "T1.json").write_text(json.dumps({"stage": "S1", "id": "T1", "state": "ready"}), encoding="utf-8")
+                (rad_flat / "decisions.json").write_text(json.dumps(dec_payload), encoding="utf-8")
+                with self.subTest(flat_decisions=dec_name):
+                    out_flat = report.view_markdown(rad_flat, fmt="tree")
+                    self.assertIn("🙋 `1`", out_flat)
+
+            rad_zero = base / "rad_zero"
+            rad_zero.mkdir()
+            (rad_zero / "decisions.json").write_text(json.dumps({
+                "stage": "S1", "decisions": [{"id": "D1", "state": "open", "requires_human": True}],
+            }), encoding="utf-8")
+            (rad_zero / "acceptance.json").write_text(json.dumps({
+                "stage": "S1",
+                "items": [{"id": "A1", "behavior": "Removed", "steps": ["S"], "passes": False, "removed": "Owner D9"}],
+            }), encoding="utf-8")
+            zero_tree = report.view_markdown(rad_zero, fmt="tree")
+            zero_table = report.view_markdown(rad_zero, fmt="table")
+            self.assertNotIn("📋 Planned", zero_tree)
+            self.assertIn("acceptance `0/0 (all removed)`", zero_tree)
+            self.assertIn("🙋 `1`", zero_tree)
+            self.assertIn("acceptance `0/0 (all removed)`", zero_table)
+            self.assertNotIn("| Status | ID |", zero_table)
+
+            # F4: markdown table escaping for id with |, backticks, and \*| sequences
+            rad_f4 = base / "rad_f4"
+            rad_f4.mkdir()
+            (rad_f4 / "T1.json").write_text(json.dumps({
+                "stage": "S1", "id": "A|B", "title": r"Анализ \| графа & C:\path",
+                "note": r"foo\|bar", "state": "active",
+            }), encoding="utf-8")
+            (rad_f4 / "T2.json").write_text(json.dumps({
+                "stage": "S1", "id": "x`y|z", "title": r"two\\|slashes", "state": "ready",
+            }), encoding="utf-8")
+            table_f4 = report.view_markdown(rad_f4, fmt="table")
+            self.assertIn(r"| ⚙️ | `A\|B` | Анализ \\\| графа & C:\path | `active` | foo\\\|bar |", table_f4)
+            self.assertIn(r"| 📋 | ``x`y\|z`` | two\\\\\|slashes | `ready` |  |", table_f4)
+
+            # C1: invalid commit on abbreviated review and round without verdict rejected identically across status & view
+            rad_c1 = base / "rad_c1"
+            rad_c1.mkdir()
+            for c1_name, payload in (
+                ("bad_commit", {"stage": "S1", "id": "T1", "state": "active", "review": {"verdict": "RETURN", "commit": "NOT_A_SHA"}}),
+                ("round_without_verdict", {"stage": "S1", "id": "T1", "state": "review", "round": 2}),
+            ):
+                (rad_c1 / "T1.json").write_text(json.dumps(payload), encoding="utf-8")
+                for cmd in (
+                    [sys.executable, str(SCRIPT), "status", str(rad_c1)],
+                    [sys.executable, str(SCRIPT), "view", str(rad_c1), "--format", "table"],
+                    [sys.executable, str(SCRIPT), "view", str(rad_c1), "--format", "tree"],
+                ):
+                    with self.subTest(c1=c1_name, cmd=cmd[2:]):
+                        res = subprocess.run(cmd, capture_output=True, text=True)
+                        self.assertEqual(res.returncode, 2)
+
+            # C2: snapshot --write "" and view --write "   " rejected with exit 2 without creating whitespace files
+            res_snap_empty = subprocess.run([sys.executable, str(SCRIPT), "snapshot", str(base), "--write", ""],
+                                            capture_output=True, text=True)
+            self.assertEqual(res_snap_empty.returncode, 2)
+            res_view_ws = subprocess.run(
+                [sys.executable, str(SCRIPT), "view", str(rad_f4), "--write", "   "],
+                cwd=str(base), capture_output=True, text=True,
+            )
+            self.assertEqual(res_view_ws.returncode, 2)
+            self.assertFalse((base / "   ").exists())
+
+            # C3: unknown parent rejected in view without roadmap.json, and oparent inherited by successor with roadmap.json
+            rad_c3_bad = base / "rad_c3_bad"
+            rad_c3_bad.mkdir()
+            (rad_c3_bad / "T1.json").write_text(json.dumps({
+                "stage": "S1", "id": "T1", "parent": "NO_SUCH", "state": "ready",
+            }), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                report.view_markdown(rad_c3_bad)
+
+            rad_c3_succ = base / "rad_c3_succ"
+            (rad_c3_succ / "S1/outcomes").mkdir(parents=True)
+            (rad_c3_succ / "S1/outcomes/P1.json").write_text(json.dumps({"stage": "S1", "id": "P1", "state": "active"}), encoding="utf-8")
+            (rad_c3_succ / "S1/outcomes/C1.json").write_text(json.dumps({
+                "stage": "S1", "id": "C1", "state": "cancelled", "cancelled_by": "superseded",
+            }), encoding="utf-8")
+            (rad_c3_succ / "S1/outcomes/C1a.json").write_text(json.dumps({
+                "stage": "S1", "id": "C1a", "root_id": "C1", "supersedes": "C1", "state": "ready",
+            }), encoding="utf-8")
+            (rad_c3_succ / "roadmap.json").write_text(json.dumps({
+                "stages": [{"id": "S1", "items": [{"id": "P1"}, {"id": "C1", "title": "Child", "parent": "P1"}]}],
+            }), encoding="utf-8")
+            tree_c3 = report.view_markdown(rad_c3_succ, fmt="tree")
+            self.assertIn("    - 📋 `C1a` — Child", tree_c3)
 
 
 if __name__ == "__main__":

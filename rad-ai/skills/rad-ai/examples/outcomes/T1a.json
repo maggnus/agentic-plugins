@@ -1,6 +1,7 @@
 {
   "stage": "W1",
   "id": "T1a",
+  "title": "Atomic CSV batch importer",
   "root_id": "T1",
   "supersedes": "T1",
   "prior_attempts": 2,

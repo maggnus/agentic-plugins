@@ -375,6 +375,8 @@ def check(root: Path) -> list[str]:
                     acc_base = rep.load(str(examples_dir / "acceptance-base.json"))
                     acc = rep.load(str(examples_dir / "acceptance.json"))
                     stage_data = rep.normalize_stage_inputs([str(examples_dir / "outcomes")])
+                    tree_view = rep.view_markdown(examples_dir / "outcomes", fmt="tree")
+                    table_view = rep.view_markdown(examples_dir / "outcomes", fmt="table")
                     example_checks = [
                         ("verdict review-r1.json", rep.verdict_line(r1), "RETURN R1 (blocking 1, corrections 1)"),
                         ("verdict review-r2.json", rep.verdict_line(r2, [r1]), "ACCEPT R2 (blocking 0, corrections 0)"),
@@ -385,6 +387,10 @@ def check(root: Path) -> list[str]:
                     for label, actual, expected_out in example_checks:
                         if actual != expected_out:
                             errors.append(f"example check failed ({label}): got {actual!r}, expected {expected_out!r}")
+                    if "✅ `T1a` — Atomic CSV batch importer" not in tree_view:
+                        errors.append("example check failed (view tree): missing T1a line")
+                    if "| ✅ | `T1a` | Atomic CSV batch importer | `done` |  |" not in table_view:
+                        errors.append("example check failed (view table): missing T1a row")
                 except Exception as err:
                     errors.append(f"example check failed: {err}")
 

@@ -56,7 +56,11 @@ out of habit.
 - Verify local behavior, identified consumers and the integrated revision
   separately; branch-level pass never proves combined compatibility.
 - Keep uncontracted refactoring out of feature or fix diffs; open a dedicated
-  outcome when coupling or duplication raises change cost.
+  outcome when coupling or duplication raises change cost, and run hot-path
+  tuning as a measured optimization pass
+  ([convergence](convergence.md#decorrelated-review-arbitration-and-optimization-passes)).
+- Maintain a single source of truth across module boundaries rather than shadow
+  caches or mirrored queues without explicit invalidation rules.
 - Record measured scope per trial or stage (touched modules, consumer count,
   check runtime); one bounded change validates only the exercised dependency
   surface, never the entire system.

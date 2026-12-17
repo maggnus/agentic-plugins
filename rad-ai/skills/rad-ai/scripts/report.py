@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate and format RAD AI status, verdict, completion, acceptance and snapshot records; write no state."""
+"""Validate and format RAD AI status, verdict, completion, acceptance, snapshot and roadmap view records."""
 
 import argparse
 from decimal import Decimal
@@ -20,12 +20,13 @@ TASK_STATES = {"ready", "active", "review", "blocked", "done", "cancelled"}
 RISK_LEVELS = {"local", "significant", "critical"}
 RISK_RANK = {"local": 1, "significant": 2, "critical": 3}
 REVIEWER_MODES = {"independent", "self"}
+BLOCKING_ORIGINS = {"prior_incomplete", "delta_regression", "r1_missed_critical"}
 EMBEDDED_REVIEW_FIELDS = {
     "outcome", "verdict", "round", "risk", "reviewer", "commit", "final",
     "findings", "checks", "unchecked", "required_criteria", "reason",
 }
 TASK_FIELDS = (
-    "id", "state", "root_id", "supersedes", "cancelled_by",
+    "id", "state", "title", "parent", "note", "root_id", "supersedes", "cancelled_by",
     "attempts", "prior_attempts", "budget_spent", "prior_budget_spent",
     "review", *sorted(EMBEDDED_REVIEW_FIELDS),
 )
@@ -33,6 +34,8 @@ TASK_FIELDS = (
 CLI_EPILOG = """Examples:
   report.py snapshot . --path src --path tests
   report.py status docs/rad/outcomes --stage W1
+  report.py view docs/rad --format tree --write STATUS.md
+  report.py view docs/rad --format table --write WORK.md
   report.py verdict review-r1.json
   report.py verdict review-r2.json --previous review-r1.json
   report.py complete review-r2.json --previous review-r1.json --acceptance acceptance.json
@@ -158,26 +161,34 @@ def normalize_stage_inputs(sources, explicit_stage=None):
     files = []
     decisions = []
     detected_stage = stage_index(explicit_stage) if explicit_stage is not None else None
+
+    def _consume_decisions_file(dec_path: Path):
+        nonlocal detected_stage
+        dec = load(str(dec_path))
+        if isinstance(dec, dict) and isinstance(dec.get("decisions"), list):
+            if "stage" in dec:
+                st = stage_index(dec["stage"])
+                if detected_stage is not None and st != detected_stage:
+                    raise ValueError(f"{dec_path}: stage mismatch ({st} vs {detected_stage})")
+                detected_stage = st
+            decisions.extend(dec["decisions"])
+        elif isinstance(dec, list):
+            decisions.extend(dec)
+        else:
+            raise ValueError(f"{dec_path}: decisions file must be a list or object with decisions")
+
     for path in paths:
         if path.is_dir():
             for child in sorted(path.glob("*.json")):
                 if child.name == "decisions.json":
-                    dec = load(str(child))
-                    if isinstance(dec, dict) and isinstance(dec.get("decisions"), list):
-                        if "stage" in dec:
-                            st = stage_index(dec["stage"])
-                            if detected_stage is not None and st != detected_stage:
-                                raise ValueError(f"{child}: stage mismatch ({st} vs {detected_stage})")
-                            detected_stage = st
-                        decisions.extend(dec["decisions"])
-                    elif isinstance(dec, list):
-                        decisions.extend(dec)
-                    else:
-                        raise ValueError(f"{child}: decisions file must be a list or object with decisions")
+                    _consume_decisions_file(child)
                 else:
                     files.append(child)
         elif path.is_file():
-            files.append(path)
+            if path.name == "decisions.json":
+                _consume_decisions_file(path)
+            else:
+                files.append(path)
         else:
             raise ValueError(f"missing status input: {path}")
 
@@ -224,7 +235,7 @@ def _task_accounting(key: str, task: dict, stage: str):
         if not isinstance(task["review"], dict):
             raise ValueError(f"task {key}: review must be an object")
         embedded = task["review"]
-    elif "verdict" in task:
+    elif "verdict" in task or "round" in task:
         embedded = task
 
     embedded_round = 0
@@ -244,10 +255,7 @@ def _task_accounting(key: str, task: dict, stage: str):
             v = embedded.get("verdict")
             if v not in {"ACCEPT", "SELF-CHECKED", "RETURN", "UNVERIFIED"}:
                 raise ValueError(f"task {key}: invalid verdict {v!r}")
-            if "risk" in embedded and embedded["risk"] not in RISK_LEVELS:
-                raise ValueError(f"task {key}: invalid risk {embedded['risk']!r}")
-            if "reviewer" in embedded and embedded["reviewer"] not in (REVIEWER_MODES | {"none"}):
-                raise ValueError(f"task {key}: invalid reviewer {embedded['reviewer']!r}")
+            validate_optional_review_fields(embedded, 1)
             if v == "ACCEPT":
                 if embedded.get("reviewer") != "independent":
                     raise ValueError(f"task {key}: ACCEPT requires reviewer: 'independent'")
@@ -293,7 +301,7 @@ def _task_accounting(key: str, task: dict, stage: str):
     return prior_attempts, prior_attempts + own_attempts, prior_budget, prior_budget + own_budget
 
 
-def status_line(snapshot) -> str:
+def _validate_and_summarize_stage(snapshot):
     if not isinstance(snapshot, dict):
         raise ValueError("stage snapshot must be an object")
     stage = stage_index(snapshot.get("stage"))
@@ -308,6 +316,14 @@ def status_line(snapshot) -> str:
     for key, task in tasks_by_id.items():
         if task.get("state") not in TASK_STATES:
             raise ValueError(f"invalid task state on {key}: {task.get('state')}")
+        if "title" in task:
+            text(task["title"], f"title of {key}")
+        if "note" in task:
+            text(task["note"], f"note of {key}")
+        if "parent" in task:
+            parent_id = text(task["parent"], f"parent of {key}")
+            if parent_id == key:
+                raise ValueError(f"task {key} cannot be its own parent")
         root = text(task["root_id"], f"root_id of {key}") if "root_id" in task else key
         root_of[key] = root
         if "cancelled_by" in task:
@@ -317,6 +333,23 @@ def status_line(snapshot) -> str:
             if task["state"] != "cancelled":
                 raise ValueError(f"cancelled_by on {key} applies only to cancelled tasks")
         accounting[key] = _task_accounting(key, task, stage)
+
+    for key, task in tasks_by_id.items():
+        if "parent" not in task or task["state"] == "cancelled":
+            continue
+        parent_id = task["parent"]
+        if parent_id in tasks_by_id and tasks_by_id[parent_id]["state"] == "cancelled":
+            raise ValueError(f"task {key} cannot reference cancelled parent {parent_id}")
+        seen_parents = {key}
+        cursor = parent_id
+        while cursor in tasks_by_id and "parent" in tasks_by_id[cursor]:
+            nxt = tasks_by_id[cursor]["parent"]
+            if nxt in seen_parents:
+                raise ValueError(f"cycle detected in parent chain at {nxt}")
+            if nxt in tasks_by_id and tasks_by_id[nxt]["state"] == "cancelled":
+                raise ValueError(f"task {cursor} cannot reference cancelled parent {nxt}")
+            seen_parents.add(nxt)
+            cursor = nxt
 
     for key, task in tasks_by_id.items():
         if "supersedes" not in task:
@@ -377,12 +410,34 @@ def status_line(snapshot) -> str:
     waiting = total - done - active - blocked
     human = sum(d["state"] == "open" and d["requires_human"] for d in decisions_by_id.values())
     percent = (200 * done + total) // (2 * total) if total else 0
-    stop = f" ⛔ {blocked}" if blocked else ""
-    return f"{stage} ({percent}%) ✅ {done} 📋 {waiting} ⚙️ {active}{stop} 🙋 {human}"
+    return {
+        "stage": stage,
+        "tasks_by_id": tasks_by_id,
+        "decisions_by_id": decisions_by_id,
+        "eligible": eligible,
+        "root_of": root_of,
+        "total": total,
+        "done": done,
+        "active": active,
+        "blocked": blocked,
+        "waiting": waiting,
+        "human": human,
+        "percent": percent,
+    }
+
+
+def status_line(snapshot) -> str:
+    summary = _validate_and_summarize_stage(snapshot)
+    stop = f" ⛔ {summary['blocked']}" if summary["blocked"] else ""
+    return (
+        f"{summary['stage']} ({summary['percent']}%) "
+        f"✅ {summary['done']} 📋 {summary['waiting']} ⚙️ {summary['active']}{stop} 🙋 {summary['human']}"
+    )
 
 
 def findings_of(record, round_number: int):
     findings_map = unique_objects(record.get("findings"), "findings", allow_identical=False)
+    finding_rounds = {}
     for key, finding in findings_map.items():
         kind, state = finding.get("kind"), finding.get("state")
         if not isinstance(kind, str) or kind not in {"blocking", "correction", "note"}:
@@ -395,9 +450,47 @@ def findings_of(record, round_number: int):
             if finding["round"] > round_number:
                 raise ValueError(f"finding {key}: round cannot exceed review round")
         f_round = finding.get("round", round_number)
+        finding_rounds[key] = f_round
+        if "root_cause" in finding:
+            text(finding["root_cause"], f"root_cause of {key}")
+        if kind != "blocking":
+            for forbidden in ("origin", "parent_id", "reproductions"):
+                if forbidden in finding:
+                    raise ValueError(f"{kind} finding {key} must not carry `{forbidden}`")
         if kind == "blocking":
             text(finding.get("requirement"), f"violated requirement of {key}")
             text(finding.get("reproduction"), f"reproduction of {key}")
+            if "reproductions" in finding:
+                reps = finding["reproductions"]
+                if not isinstance(reps, list) or not reps:
+                    raise ValueError(f"finding {key}: reproductions must be a nonempty list")
+                for idx, rep in enumerate(reps):
+                    text(rep, f"reproductions[{idx}] of {key}")
+            has_origin = "origin" in finding
+            if f_round == 1:
+                if has_origin:
+                    raise ValueError(f"blocking finding {key} opened in R1 must not carry R2+ `origin`")
+                if "parent_id" in finding:
+                    raise ValueError(f"blocking finding {key} opened in R1 must not carry `parent_id`")
+            else:
+                if not has_origin:
+                    raise ValueError(
+                        f"blocking finding {key} opened in R{f_round} requires `origin` "
+                        f"in {', '.join(sorted(BLOCKING_ORIGINS))}"
+                    )
+                origin = finding["origin"]
+                if not isinstance(origin, str) or origin not in BLOCKING_ORIGINS:
+                    raise ValueError(
+                        f"blocking finding {key}: origin must be one of {', '.join(sorted(BLOCKING_ORIGINS))}"
+                    )
+                if origin == "prior_incomplete":
+                    pid = text(finding.get("parent_id"), f"parent_id of {key}")
+                    if pid == key:
+                        raise ValueError(f"blocking finding {key}: parent_id cannot reference itself")
+                elif "parent_id" in finding:
+                    raise ValueError(
+                        f"blocking finding {key}: `parent_id` is allowed only with origin 'prior_incomplete'"
+                    )
         if kind == "correction":
             text(finding.get("check"), f"correction check of {key}")
             if state == "open":
@@ -412,6 +505,19 @@ def findings_of(record, round_number: int):
                     cr = finding["closed_round"]
                     if type(cr) is not int or cr < f_round or cr > round_number:
                         raise ValueError(f"finding {key}: closed_round must be within [{f_round}, {round_number}]")
+
+    for key, finding in findings_map.items():
+        if finding["kind"] == "blocking" and finding.get("origin") == "prior_incomplete":
+            pid = finding["parent_id"]
+            if pid not in findings_map:
+                raise ValueError(f"blocking finding {key}: parent_id {pid} is missing from findings")
+            if findings_map[pid]["kind"] != "blocking":
+                raise ValueError(f"blocking finding {key}: parent_id {pid} must reference a blocking finding")
+            if finding_rounds[pid] >= finding_rounds[key]:
+                raise ValueError(
+                    f"blocking finding {key} (R{finding_rounds[key]}): "
+                    f"parent_id {pid} must come from an earlier round (found R{finding_rounds[pid]})"
+                )
     return findings_map
 
 
@@ -757,18 +863,66 @@ def _replay_review_history(record, previous):
             cf = findings_map[fid]
             if cf["kind"] != meta["kind"]:
                 raise ValueError(f"finding {fid} changed kind from {meta['kind']} to {cf['kind']}")
+            if "round" in cf and cf["round"] != meta["first_round"]:
+                raise ValueError(
+                    f"finding {fid} altered its opening round from R{meta['first_round']} to R{cf['round']}"
+                )
+            if cf.get("root_cause") != meta["root_cause"]:
+                raise ValueError(f"finding {fid} altered its root_cause across rounds")
             if meta["kind"] == "correction" and cf["check"] != meta["check"]:
                 raise ValueError(f"correction {fid} altered its verification check across rounds")
-            if meta["kind"] == "blocking" and cf["requirement"] != meta["requirement"]:
-                raise ValueError(f"blocking defect {fid} altered its requirement across rounds")
+            if meta["kind"] == "blocking":
+                if cf["requirement"] != meta["requirement"]:
+                    raise ValueError(f"blocking defect {fid} altered its requirement across rounds")
+                if cf["reproduction"] != meta["reproduction"]:
+                    raise ValueError(f"blocking defect {fid} altered its reproduction across rounds")
+                if cf.get("reproductions") != meta["reproductions"]:
+                    raise ValueError(f"blocking defect {fid} altered its reproductions list across rounds")
+                if cf.get("origin") != meta["origin"]:
+                    raise ValueError(f"blocking defect {fid} altered its origin across rounds")
+                if cf.get("parent_id") != meta["parent_id"]:
+                    raise ValueError(f"blocking defect {fid} altered its parent_id across rounds")
+
+        new_entries = [
+            (fid, cf) for fid, cf in findings_map.items()
+            if cf["kind"] in {"blocking", "correction"} and fid not in tracked_findings
+        ]
+        for fid, cf in new_entries:
+            declared_round = cf.get("round", r)
+            if idx > 0 and declared_round < r:
+                raise ValueError(
+                    f"new {cf['kind']} finding {fid} in R{r} cannot backdate round to R{declared_round}"
+                )
+            if cf["kind"] == "blocking" and r > 1 and declared_round == r:
+                origin = cf.get("origin")
+                if origin not in BLOCKING_ORIGINS:
+                    raise ValueError(
+                        f"new blocking finding {fid} in R{r} requires `origin` "
+                        f"in {', '.join(sorted(BLOCKING_ORIGINS))}"
+                    )
+            tracked_findings[fid] = {
+                "kind": cf["kind"],
+                "first_round": declared_round,
+                "requirement": cf.get("requirement"),
+                "reproduction": cf.get("reproduction"),
+                "reproductions": cf.get("reproductions"),
+                "check": cf.get("check"),
+                "origin": cf.get("origin"),
+                "parent_id": cf.get("parent_id"),
+                "root_cause": cf.get("root_cause"),
+            }
+        for fid, cf in new_entries:
+            declared_round = cf.get("round", r)
+            if cf["kind"] == "blocking" and declared_round > 1 and cf.get("origin") == "prior_incomplete":
+                pid = cf.get("parent_id")
+                pmeta = tracked_findings.get(pid)
+                if pmeta is None or pmeta["kind"] != "blocking" or pmeta["first_round"] >= declared_round:
+                    raise ValueError(
+                        f"blocking finding {fid} (R{declared_round}): parent_id {pid!r} must reference "
+                        "a blocking defect from an earlier round"
+                    )
 
         for fid, cf in findings_map.items():
-            if cf["kind"] in {"blocking", "correction"} and fid not in tracked_findings:
-                tracked_findings[fid] = {
-                    "kind": cf["kind"],
-                    "requirement": cf.get("requirement"),
-                    "check": cf.get("check"),
-                }
             if cf["kind"] == "correction":
                 if fid in prior_resolved:
                     pr = prior_resolved[fid]
@@ -1170,24 +1324,572 @@ def compute_snapshot(workspace: Path, scoped_paths=None) -> str:
     return f"snapshot:nogit+{hasher.hexdigest()}"
 
 
+def _natural_key(value: str):
+    return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", value)]
+
+
+def _escape_md_cell(value: str) -> str:
+    return re.sub(r"(\\*)\|", lambda m: (m.group(1) * 2) + r"\|", value)
+
+
+def _md_code_cell(value: str) -> str:
+    escaped = _escape_md_cell(value)
+    runs = re.findall(r"`+", escaped)
+    fence = "`" * (max((len(r) for r in runs), default=0) + 1)
+    if escaped.startswith("`") or escaped.endswith("`") or (
+        escaped.startswith(" ") and escaped.endswith(" ") and escaped.strip()
+    ):
+        return f"{fence} {escaped} {fence}"
+    return f"{fence}{escaped}{fence}"
+
+
+def _state_icon(state: str) -> str:
+    return {"done": "✅", "active": "⚙️", "review": "⚙️", "blocked": "⛔", "ready": "📋"}[state]
+
+
+def _short_rev_label(rev: str) -> str:
+    norm = revision_id(rev, "revision")
+    if norm.startswith("snapshot:"):
+        base_part, _, digest = norm[len("snapshot:"):].partition("+")
+        return f"snap:{digest[:8]}" if base_part == "nogit" else f"{base_part[:8]}+{digest[:6]}"
+    return norm[:8]
+
+
+def _embedded_review_of(task: dict):
+    if isinstance(task.get("review"), dict):
+        return task["review"]
+    if "verdict" in task or "round" in task:
+        return task
+    return None
+
+
+def _resolve_contained_path(root: Path, candidate: Path, label: str) -> Path:
+    """Resolve symlinks and verify that the real target remains inside root."""
+    root_res = root.resolve()
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(root_res):
+        raise ValueError(f"{label} escapes root directory: {candidate}")
+    return resolved
+
+
+def _resolve_roadmap_relpath(root: Path, raw: str, label: str) -> Path:
+    root_res = root.resolve()
+    joined = _normalize_scoped_path(root_res, raw)
+    return _resolve_contained_path(root_res, joined, label)
+
+
+def _load_stage_acceptance(acc_path: Path, expected_stage: str | None) -> tuple[str, str]:
+    data = load(str(acc_path))
+    line = acceptance_line(data)
+    acc_stage = stage_index(data.get("stage"))
+    if expected_stage is not None and acc_stage != expected_stage:
+        raise ValueError(f"{acc_path}: acceptance stage ({acc_stage}) differs from stage ({expected_stage})")
+    prefix = f"{acc_stage} acceptance "
+    return acc_stage, (line[len(prefix):] if line.startswith(prefix) else line)
+
+
+def _acceptance_all_passed(acc_summary: str | None) -> bool:
+    if acc_summary is None:
+        return True
+    match = re.fullmatch(r"(\d+)/(\d+)", acc_summary)
+    return bool(match and int(match.group(2)) > 0 and int(match.group(1)) == int(match.group(2)))
+
+
+def _validate_view_parents(summary: dict, context: str):
+    for tid, task in summary["tasks_by_id"].items():
+        if task["state"] != "cancelled" and "parent" in task:
+            pid = task["parent"]
+            if pid not in summary["tasks_by_id"] or summary["tasks_by_id"][pid]["state"] == "cancelled":
+                raise ValueError(f"{context}: outcome {tid} references unknown parent {pid}")
+
+
+def _stage_outcome_files(directory: Path) -> list[Path]:
+    ignored = {"acceptance.json", "acceptance-base.json", "roadmap.json"}
+    return [p for p in sorted(directory.glob("*.json")) if p.name not in ignored]
+
+
+def _load_dir_stage(stage_dir: Path, root: Path, explicit_stage=None):
+    _resolve_contained_path(root, stage_dir, f"stage directory {stage_dir}")
+    acc_candidate = stage_dir / "acceptance.json"
+    acc_file = None
+    if acc_candidate.exists() or acc_candidate.is_symlink():
+        _resolve_contained_path(root, acc_candidate, f"{stage_dir}/acceptance.json")
+        if acc_candidate.is_file():
+            acc_file = acc_candidate
+
+    outcomes_dir = stage_dir / "outcomes"
+    if outcomes_dir.exists() or outcomes_dir.is_symlink():
+        _resolve_contained_path(root, outcomes_dir, f"{stage_dir}/outcomes")
+    if outcomes_dir.is_dir():
+        json_files = sorted(outcomes_dir.glob("*.json"))
+        for child in json_files:
+            _resolve_contained_path(root, child, str(child))
+        if not json_files:
+            if acc_file is not None:
+                return {"stage": explicit_stage, "tasks": [], "decisions": []}, acc_file
+            return None, None
+        data = normalize_stage_inputs([str(p) for p in json_files], explicit_stage=explicit_stage)
+        return data, acc_file
+
+    files = _stage_outcome_files(stage_dir)
+    for child in files:
+        _resolve_contained_path(root, child, str(child))
+    if not files:
+        if acc_file is not None:
+            return {"stage": explicit_stage, "tasks": [], "decisions": []}, acc_file
+        return None, None
+    data = normalize_stage_inputs([str(p) for p in files], explicit_stage=explicit_stage)
+    return data, acc_file
+
+
+def _merge_roadmap_stage(root: Path, stage_cfg: dict, stage_count: int) -> dict:
+    if not isinstance(stage_cfg, dict):
+        raise ValueError("roadmap stage entry must be an object")
+    sid = stage_index(stage_cfg.get("id"))
+    if "/" in sid or "\\" in sid or sid in {".", ".."}:
+        raise ValueError(f"roadmap stage id cannot contain path separators or traversal: {sid!r}")
+    stitle = text(stage_cfg["title"], f"title of stage {sid}") if "title" in stage_cfg else None
+    snote = text(stage_cfg["note"], f"note of stage {sid}") if "note" in stage_cfg else None
+
+    stage_data = None
+    auto_acc = None
+    if "path" in stage_cfg:
+        rel_path = text(stage_cfg["path"], f"path of stage {sid}")
+        target = _resolve_roadmap_relpath(root, rel_path, f"roadmap stage {sid} path")
+        if not target.exists():
+            raise ValueError(f"roadmap stage {sid}: missing path {rel_path}")
+        if target.is_file():
+            stage_data = normalize_stage_inputs([str(target)], explicit_stage=sid)
+        else:
+            stage_data, auto_acc = _load_dir_stage(target, root, explicit_stage=sid)
+            if stage_data is None:
+                stage_data = {"stage": sid, "tasks": [], "decisions": []}
+    else:
+        candidate = root / sid
+        if candidate.exists() or candidate.is_symlink():
+            _resolve_contained_path(root, candidate, f"roadmap stage {sid} directory")
+            if candidate.is_dir():
+                stage_data, auto_acc = _load_dir_stage(candidate, root, explicit_stage=sid)
+        if stage_data is None and auto_acc is None and stage_count == 1:
+            root_outcomes = root / "outcomes"
+            if root_outcomes.exists() or root_outcomes.is_symlink():
+                _resolve_contained_path(root, root_outcomes, "outcomes directory")
+            if root_outcomes.is_dir():
+                stage_data, auto_acc = _load_dir_stage(root, root, explicit_stage=sid)
+
+    if stage_data is None:
+        stage_data = {"stage": sid, "tasks": [], "decisions": []}
+    elif stage_data.get("stage") is None:
+        stage_data["stage"] = sid
+
+    acc_summary = None
+    if "acceptance" in stage_cfg:
+        rel_acc = text(stage_cfg["acceptance"], f"acceptance path of stage {sid}")
+        acc_path = _resolve_roadmap_relpath(root, rel_acc, f"roadmap stage {sid} acceptance")
+        if not acc_path.is_file():
+            raise ValueError(f"roadmap stage {sid}: missing acceptance file {rel_acc}")
+        _, acc_summary = _load_stage_acceptance(acc_path, sid)
+    elif auto_acc is not None:
+        _, acc_summary = _load_stage_acceptance(auto_acc, sid)
+
+    raw_items = stage_cfg.get("items", [])
+    if not isinstance(raw_items, list):
+        raise ValueError(f"roadmap stage {sid}: items must be a list")
+
+    tasks = list(stage_data.get("tasks", []))
+    tasks_by_id = unique_objects(tasks, f"tasks of {sid}", allow_identical=True)
+    roots_present = {
+        text(t["root_id"], f"root_id of {tid}") if "root_id" in t else tid
+        for tid, t in tasks_by_id.items()
+    }
+
+    planned_entries = []
+    seen_planned_ids = set()
+    for idx, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            raise ValueError(f"roadmap stage {sid}: items[{idx}] must be an object")
+        kind = item.get("kind", "outcome")
+        if kind == "milestone":
+            mtitle = text(item.get("title"), f"title of milestone items[{idx}] in {sid}")
+            mstate = item.get("state", "ready")
+            if mstate not in {"ready", "done"}:
+                raise ValueError(f"roadmap stage {sid}: milestone state must be 'ready' or 'done'")
+            mnote = text(item["note"], f"note of milestone items[{idx}] in {sid}") if "note" in item else None
+            mparent = text(item["parent"], f"parent of milestone items[{idx}] in {sid}") if "parent" in item else None
+            planned_entries.append({
+                "kind": "milestone", "title": mtitle, "state": mstate, "note": mnote, "parent": mparent,
+            })
+        elif kind == "outcome":
+            oid = text(item.get("id"), f"id of items[{idx}] in {sid}")
+            if oid in seen_planned_ids:
+                raise ValueError(f"roadmap stage {sid}: duplicate item ID {oid}")
+            seen_planned_ids.add(oid)
+            otitle = text(item["title"], f"title of {oid}") if "title" in item else None
+            onote = text(item["note"], f"note of {oid}") if "note" in item else None
+            oparent = text(item["parent"], f"parent of {oid}") if "parent" in item else None
+            if oid in tasks_by_id:
+                existing = dict(tasks_by_id[oid])
+                if otitle is not None and "title" not in existing:
+                    existing["title"] = otitle
+                if onote is not None and "note" not in existing:
+                    existing["note"] = onote
+                if oparent is not None and "parent" not in existing:
+                    existing["parent"] = oparent
+                tasks_by_id[oid] = existing
+                if existing.get("state") == "cancelled":
+                    for tid, cand in list(tasks_by_id.items()):
+                        if cand.get("state") != "cancelled" and cand.get("root_id") == oid:
+                            updated = dict(cand)
+                            if otitle is not None and "title" not in updated:
+                                updated["title"] = otitle
+                            if onote is not None and "note" not in updated:
+                                updated["note"] = onote
+                            if oparent is not None and "parent" not in updated and oparent != tid:
+                                updated["parent"] = oparent
+                            tasks_by_id[tid] = updated
+            elif oid not in roots_present:
+                synth = {"id": oid, "state": "ready"}
+                if otitle is not None:
+                    synth["title"] = otitle
+                if onote is not None:
+                    synth["note"] = onote
+                if oparent is not None:
+                    synth["parent"] = oparent
+                tasks_by_id[oid] = synth
+            planned_entries.append({"kind": "outcome", "id": oid})
+        else:
+            raise ValueError(f"roadmap stage {sid}: item kind must be 'outcome' or 'milestone'")
+
+    merged_snapshot = {
+        "stage": sid,
+        "tasks": list(tasks_by_id.values()),
+        "decisions": stage_data.get("decisions", []),
+    }
+    summary = _validate_and_summarize_stage(merged_snapshot)
+    _validate_view_parents(summary, f"roadmap stage {sid}")
+    for entry in planned_entries:
+        if entry["kind"] == "milestone" and entry["parent"] is not None:
+            pid = entry["parent"]
+            if pid not in summary["tasks_by_id"] or summary["tasks_by_id"][pid]["state"] == "cancelled":
+                raise ValueError(f"roadmap stage {sid}: milestone parent {pid} must name an active outcome")
+
+    return {
+        "id": sid,
+        "title": stitle,
+        "note": snote,
+        "summary": summary,
+        "acceptance": acc_summary,
+        "planned_entries": planned_entries,
+    }
+
+
+def _finalize_discovered_stage(st_data: dict, st_acc: Path | None) -> dict:
+    acc_summary = None
+    if st_acc is not None:
+        acc_stage, acc_summary = _load_stage_acceptance(st_acc, st_data.get("stage"))
+        if st_data.get("stage") is None:
+            st_data = {**st_data, "stage": acc_stage}
+    summary = _validate_and_summarize_stage(st_data)
+    _validate_view_parents(summary, f"stage {summary['stage']}")
+    return {
+        "id": summary["stage"], "title": None, "note": None,
+        "summary": summary, "acceptance": acc_summary, "planned_entries": [],
+    }
+
+
+def _load_view_stages(source_path: Path):
+    target = source_path.resolve()
+    if not target.exists():
+        raise ValueError(f"view source does not exist: {source_path}")
+
+    if target.is_file():
+        if target.name == "roadmap.json":
+            roadmap_path = target
+            root = target.parent
+        else:
+            data = normalize_stage_inputs([str(target)])
+            summary = _validate_and_summarize_stage(data)
+            _validate_view_parents(summary, f"stage {summary['stage']}")
+            return None, [{
+                "id": summary["stage"], "title": None, "note": None,
+                "summary": summary, "acceptance": None, "planned_entries": [],
+            }]
+    else:
+        root = target
+        roadmap_path = root / "roadmap.json"
+        if roadmap_path.exists() or roadmap_path.is_symlink():
+            _resolve_contained_path(root, roadmap_path, "roadmap.json")
+
+    if roadmap_path.is_file():
+        cfg = load(str(roadmap_path))
+        if not isinstance(cfg, dict):
+            raise ValueError(f"{roadmap_path}: roadmap must be a JSON object")
+        doc_title = text(cfg["title"], "roadmap title") if "title" in cfg else None
+        raw_stages = cfg.get("stages")
+        if not isinstance(raw_stages, list) or not raw_stages:
+            raise ValueError(f"{roadmap_path}: roadmap requires a nonempty `stages` list")
+        stages = []
+        seen_ids = set()
+        for st_cfg in raw_stages:
+            stage_obj = _merge_roadmap_stage(root, st_cfg, len(raw_stages))
+            if stage_obj["id"] in seen_ids:
+                raise ValueError(f"{roadmap_path}: duplicate stage ID {stage_obj['id']}")
+            seen_ids.add(stage_obj["id"])
+            stages.append(stage_obj)
+        return doc_title, stages
+
+    # Directory without roadmap.json: try single stage first
+    single_data, single_acc = _load_dir_stage(root, root)
+    if single_data is not None:
+        return None, [_finalize_discovered_stage(single_data, single_acc)]
+
+    # Multi-stage directory discovery (subdirectories containing outcomes/ or stage JSONs)
+    stages = []
+    seen_ids = set()
+    for child in sorted(root.iterdir(), key=lambda p: _natural_key(p.name)):
+        if child.is_symlink():
+            _resolve_contained_path(root, child, f"stage directory {child.name}")
+        if not child.is_dir():
+            continue
+        st_data, st_acc = _load_dir_stage(child, root)
+        if st_data is None:
+            continue
+        stage_obj = _finalize_discovered_stage(st_data, st_acc)
+        if stage_obj["id"] in seen_ids:
+            raise ValueError(f"duplicate stage ID discovered across directories: {stage_obj['id']}")
+        seen_ids.add(stage_obj["id"])
+        stages.append(stage_obj)
+
+    if not stages:
+        raise ValueError(f"no stage records or roadmap.json found in {source_path}")
+    return None, stages
+
+
+def _ordered_stage_rows(stage_obj: dict) -> list[dict]:
+    """Return ordered list of display rows with `depth` for parent nesting."""
+    summary = stage_obj["summary"]
+    tasks_by_id = summary["tasks_by_id"]
+    root_of = summary["root_of"]
+    eligible_ids = {t["id"] for t in summary["eligible"]}
+
+    by_root = {}
+    for tid in sorted(eligible_ids, key=_natural_key):
+        by_root.setdefault(root_of[tid], []).append(tid)
+
+    flat_entries = []
+    placed = set()
+    for entry in stage_obj["planned_entries"]:
+        if entry["kind"] == "milestone":
+            flat_entries.append(entry)
+        else:
+            oid = entry["id"]
+            if oid in eligible_ids and oid not in placed:
+                flat_entries.append({"kind": "outcome", "task": tasks_by_id[oid]})
+                placed.add(oid)
+            elif oid in by_root:
+                for succ_id in by_root[oid]:
+                    if succ_id not in placed:
+                        flat_entries.append({"kind": "outcome", "task": tasks_by_id[succ_id]})
+                        placed.add(succ_id)
+
+    for tid in sorted(eligible_ids - placed, key=_natural_key):
+        flat_entries.append({"kind": "outcome", "task": tasks_by_id[tid]})
+
+    children_of = {}
+    top_level = []
+    for item in flat_entries:
+        parent = item["parent"] if item["kind"] == "milestone" else item["task"].get("parent")
+        if parent and parent in eligible_ids:
+            children_of.setdefault(parent, []).append(item)
+        else:
+            top_level.append(item)
+
+    ordered = []
+
+    def walk(item, depth):
+        ordered.append({**item, "depth": depth})
+        if item["kind"] == "outcome":
+            for child in children_of.get(item["task"]["id"], []):
+                walk(child, depth + 1)
+
+    for item in top_level:
+        walk(item, 0)
+    return ordered
+
+
+def _stage_label(stage_obj: dict) -> str:
+    if stage_obj["title"]:
+        return f"{stage_obj['title']} (`{stage_obj['id']}`)"
+    return f"`{stage_obj['id']}`"
+
+
+def _stage_stats_text(stage_obj: dict) -> str:
+    s = stage_obj["summary"]
+    parts = [f"`{s['done']}/{s['total']}`"]
+    if stage_obj["acceptance"] is not None:
+        parts.append(f"acceptance `{stage_obj['acceptance']}`")
+    if s["blocked"]:
+        parts.append(f"⛔ `{s['blocked']}`")
+    if s["human"]:
+        parts.append(f"🙋 `{s['human']}`")
+    return ", ".join(parts)
+
+
+def _task_tree_meta(task: dict) -> str:
+    parts = []
+    if "note" in task:
+        parts.append(task["note"])
+    emb = _embedded_review_of(task)
+    if emb is not None:
+        v = emb.get("verdict")
+        rnd = emb.get("round")
+        rev = emb.get("final") or emb.get("commit")
+        if task["state"] == "done":
+            if v == "SELF-CHECKED":
+                parts.append("self-checked")
+        else:
+            status_bits = []
+            if v:
+                status_bits.append(v)
+            elif task["state"] == "review":
+                status_bits.append("review")
+            if rnd is not None:
+                status_bits.append(f"R{rnd}")
+            if rev:
+                status_bits.append(f"`{_short_rev_label(rev)}`")
+            if status_bits:
+                parts.append(" ".join(status_bits))
+    elif task["state"] == "blocked":
+        parts.append("blocked")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
+def _task_review_cell(task: dict) -> str:
+    emb = _embedded_review_of(task)
+    if emb is not None and "verdict" in emb:
+        v = emb["verdict"]
+        rnd = emb.get("round")
+        label = f"{v} R{rnd}" if rnd is not None else v
+        return f"`{label}`"
+    return f"`{task['state']}`"
+
+
+def _format_tree_view(doc_title, stages: list[dict]) -> str:
+    lines = []
+    if doc_title:
+        lines.append(f"# {doc_title}")
+        lines.append("")
+    for stage_obj in stages:
+        s = stage_obj["summary"]
+        rows = _ordered_stage_rows(stage_obj)
+        label = _stage_label(stage_obj)
+        if s["total"] == 0 and not rows and s["human"] == 0 and stage_obj["acceptance"] is None:
+            suffix = stage_obj["note"] or "Planned"
+            lines.append(f"- **{label}** — 📋 {suffix}")
+            continue
+
+        lines.append(f"- **{label}** — `{s['percent']}%` ({_stage_stats_text(stage_obj)})")
+        has_open_milestone = any(r["kind"] == "milestone" and r["state"] != "done" for r in rows)
+        if (
+            s["total"] > 1
+            and s["done"] == s["total"]
+            and s["blocked"] == 0
+            and s["human"] == 0
+            and not has_open_milestone
+            and _acceptance_all_passed(stage_obj["acceptance"])
+        ):
+            outcome_rows = [r for r in rows if r["kind"] == "outcome"]
+            first_id = outcome_rows[0]["task"]["id"]
+            last_id = outcome_rows[-1]["task"]["id"]
+            lines.append(f"  - ✅ `{first_id}`..`{last_id}` — All {s['total']} outcomes closed")
+            continue
+
+        for row in rows:
+            indent = "  " * (row["depth"] + 1)
+            if row["kind"] == "milestone":
+                icon = _state_icon(row["state"])
+                note_part = f" ({row['note']})" if row["note"] else ""
+                lines.append(f"{indent}- {icon} _{row['title']}_{note_part}")
+            else:
+                task = row["task"]
+                icon = _state_icon(task["state"])
+                title_part = f" — {task['title']}" if "title" in task else ""
+                meta_part = _task_tree_meta(task)
+                lines.append(f"{indent}- {icon} `{task['id']}`{title_part}{meta_part}")
+    return "\n".join(lines)
+
+
+def _format_table_view(doc_title, stages: list[dict]) -> str:
+    lines = [f"# {doc_title or 'Roadmap'}", ""]
+    for idx, stage_obj in enumerate(stages):
+        if idx > 0:
+            lines.append("")
+        s = stage_obj["summary"]
+        rows = _ordered_stage_rows(stage_obj)
+        label = _stage_label(stage_obj)
+        if s["total"] == 0 and not rows and s["human"] == 0 and stage_obj["acceptance"] is None:
+            suffix = stage_obj["note"] or "Planned"
+            lines.append(f"## {label} — 📋 {suffix}")
+            continue
+        lines.append(f"## {label} — `{s['percent']}%` ({_stage_stats_text(stage_obj)})")
+        if not rows:
+            continue
+        lines.append("")
+        lines.append("| Status | ID | Outcome | Review | Note |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for row in rows:
+            prefix = "↳ " * row["depth"]
+            if row["kind"] == "milestone":
+                icon = _state_icon(row["state"])
+                title = _escape_md_cell(f"{prefix}_{row['title']}_")
+                note = _escape_md_cell(row["note"] or "")
+                lines.append(f"| {icon} | — | {title} | `milestone` | {note} |")
+            else:
+                task = row["task"]
+                icon = _state_icon(task["state"])
+                tid = f"{prefix}{_md_code_cell(task['id'])}"
+                title = _escape_md_cell(task.get("title", ""))
+                rev_cell = _escape_md_cell(_task_review_cell(task))
+                note = _escape_md_cell(task.get("note", ""))
+                lines.append(f"| {icon} | {tid} | {title} | {rev_cell} | {note} |")
+    return "\n".join(lines)
+
+
+def view_markdown(source_path: Path, fmt: str = "tree") -> str:
+    if fmt not in {"tree", "table"}:
+        raise ValueError(f"unsupported view format: {fmt!r} (expected 'tree' or 'table')")
+    doc_title, stages = _load_view_stages(source_path)
+    return _format_tree_view(doc_title, stages) if fmt == "tree" else _format_table_view(doc_title, stages)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog=CLI_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("kind", choices=("status", "verdict", "complete", "acceptance", "snapshot"))
-    parser.add_argument("sources", nargs="*", help="JSON record(s), directory (status/snapshot), or '-' for stdin")
+    parser.add_argument("kind", choices=("status", "view", "verdict", "complete", "acceptance", "snapshot"))
+    parser.add_argument("sources", nargs="*", help="JSON record(s), directory (status/view/snapshot), or '-' for stdin")
     parser.add_argument("--stage", help="status only: explicit stage index when aggregating outcome files")
     parser.add_argument("--previous", action="append",
                         help="verdict/complete/acceptance: earlier snapshot(s) in chronological order (oldest first)")
     parser.add_argument("--acceptance", help="complete only: acceptance.json to verify required criteria coverage")
     parser.add_argument("--path", action="append", dest="scoped_paths",
                         help="snapshot only: restrict snapshot digest to specified relative path(s)")
+    parser.add_argument("--format", dest="view_format", choices=("tree", "table"),
+                        help="view only: render indented 'tree' (default, STATUS.md) or markdown 'table' (WORK.md)")
+    parser.add_argument("--write", dest="write_path",
+                        help="view only: write rendered markdown to the specified file path")
     args = parser.parse_args()
     try:
         if args.kind == "snapshot":
-            if args.previous or args.acceptance or args.stage:
+            if (
+                args.previous
+                or args.acceptance is not None
+                or args.stage is not None
+                or args.view_format is not None
+                or args.write_path is not None
+            ):
                 raise ValueError("snapshot accepts only workspace path and --path")
             workspace = Path(args.sources[0]) if args.sources else Path(".")
             if len(args.sources) > 1:
@@ -1195,11 +1897,34 @@ def main():
             print(compute_snapshot(workspace, args.scoped_paths))
             return 0
 
+        if args.kind == "view":
+            if args.previous or args.acceptance is not None or args.stage is not None or args.scoped_paths:
+                raise ValueError("view accepts only source path, --format and --write")
+            if len(args.sources) > 1:
+                raise ValueError("view accepts at most one source directory or file")
+            src = Path(args.sources[0]) if args.sources else Path("docs/rad")
+            rendered = view_markdown(src, fmt=args.view_format or "tree")
+            if args.write_path is not None:
+                if not args.write_path.strip() or args.write_path.strip() == "-":
+                    raise ValueError("--write requires a valid file path")
+                out = Path(args.write_path)
+                if out.is_dir():
+                    raise ValueError(f"--write target is a directory: {out}")
+                out.parent.mkdir(parents=True, exist_ok=True)
+                header = "<!-- Generated by rad-ai report.py view; edit source JSON records, not this file. -->\n\n"
+                out.write_text(header + rendered + "\n", encoding="utf-8")
+                print(f"Wrote {out}")
+            else:
+                print(rendered)
+            return 0
+
         if args.scoped_paths:
             raise ValueError("--path applies to snapshot only")
-        if args.stage and args.kind != "status":
+        if args.view_format is not None or args.write_path is not None:
+            raise ValueError("--format and --write apply to view only")
+        if args.stage is not None and args.kind != "status":
             raise ValueError("--stage applies to status only")
-        if args.acceptance and args.kind != "complete":
+        if args.acceptance is not None and args.kind != "complete":
             raise ValueError("--acceptance applies to complete only")
         if args.previous and args.kind not in {"verdict", "complete", "acceptance"}:
             raise ValueError("--previous applies to verdict, complete or acceptance only")

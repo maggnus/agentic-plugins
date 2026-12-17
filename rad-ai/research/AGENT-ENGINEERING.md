@@ -13,6 +13,8 @@ Reviewed: 2026-10-03. Runtime instructions describe generic roles, evidence and 
 | Resource and coordination limits | Review queues, waiting and corrections grow | Bound in-flight outcomes and reduce concurrency | Optimal concurrency remains project-dependent |
 | State loss | Completed work is repeated or partial work is reported as finished | Reconcile revisions, records and observed process results | An inaccessible process or missing artifact remains unverified |
 | Untrusted content | Repository or retrieved text attempts to redefine the task | Preserve the instruction hierarchy and treat retrieved material as task data | Detection and host isolation are not proved by prose instructions |
+| Adversarial `R2+` escalation & ID drift | Reviewer reuses closed `blocking` IDs for new scenarios or emits `RETURN` for style/exotica after `R1` fixes pass | Cluster `R1` symptoms by root cause, freeze `requirement`/`reproduction`, enforce `R2+` `origin` classes in `report.py`, route style to `correction` and non-delta exotica to `note` | Borderline `r1_missed_critical` calls still require reviewer judgment |
+| Coordinator memory drift & symptom forwarding | Coordinator invents constants/signatures from memory, contradicts existing tests, or forwards raw 15-item lists | Require source-verified contracts, pre-dispatch test checks, 1–3 root-cause return synthesis and implementer escalation on contradictory directives | Discipline remains partly behavioral until checked by real repo execution |
 
 This model adapts the failure categories in [the foundations register](FOUNDATIONS.md). It is an assessment framework, not a complete safety guarantee.
 

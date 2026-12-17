@@ -34,14 +34,17 @@ Use a minimal `docs/rad/` layout:
 ```text
 docs/rad/
 ├── PROJECT.md            # Optional: multi-stage framing, refusals, invariants, decisions
+├── roadmap.json          # Optional: ordered stages, titles, notes and planned milestones
 ├── acceptance.json       # Stable user-observable criteria (append-only history)
 └── outcomes/
-    ├── T1.json           # Contract, state, checks and review record
+    ├── T1.json           # Contract, state, checks, review record (optional title/parent/note)
     └── T2.json
 ```
 
 For multi-stage work, group under `docs/rad/<stage>/`. A separate `stage.json`
 is optional because `report.py status` aggregates `outcomes/*.json` directly.
+Human-readable views (`STATUS.md`, `WORK.md`) are generated on demand with
+`report.py view` rather than hand-edited alongside JSON records.
 
 Authority order when sources disagree:
 owner and decision records -> product requirements and invariants -> outcome
@@ -121,11 +124,19 @@ invariants — not merely a narrower implementer contract.
     (distinguished from a product bug, yet still blocking);
   - a contract gap leaving an owner requirement unverified (amend the contract
     with traceable provenance rather than hiding the gap).
-  Only `blocking` defects return an outcome (`RETURN`).
+  Only `blocking` defects return an outcome (`RETURN`). Group symptom variants
+  of one root bug under a single `blocking` ID (`root_cause`, `reproductions`).
+  On `R2+`, keep prior `requirement` and `reproduction` immutable (never reuse
+  an existing ID for a new scenario); every newly opened `R2+` `blocking` defect
+  must declare `origin` (`prior_incomplete` with earlier `parent_id`,
+  `delta_regression`, or `r1_missed_critical`) — see
+  [convergence](convergence.md#r1-clustering-and-r2-delta-admission-gate).
 - **Correction (`correction`)**: any other in-scope flaw whose fix a
-  deterministic command or procedure (`check`) confirms. Closed without a new
-  review round once `check` passes on `final`. If the fix modifies code outside
-  the correction, send that delta to review without incrementing the round.
+  deterministic command or procedure (`check`) confirms — including formatting,
+  lint style, test cleanup or misdescribed `acceptance.json` paths where
+  behavior works. Closed without a new review round once `check` passes on
+  `final`. If the fix modifies code outside the correction, send that delta to
+  review without incrementing the round.
 - **Note (`note`)**: out-of-scope observation, optional refinement or unrelated
   pre-existing issue. Recorded as an observation without auto-creating backlog
   tasks; never blocks.
@@ -146,11 +157,12 @@ executable bits, deleted files and binary payloads.
 
 ## Reports
 
-`scripts/report.py` is a stateless Python stdlib validator (optional for simple
-one-off tasks; used for multi-session tracking and formal closure). Duplicate
-JSON keys and non-finite constants (`NaN`, `Infinity`, `-Infinity`) are rejected
-at every level. Run `python3 <rad-ai-skill-dir>/scripts/report.py --help` for
-command usage.
+`scripts/report.py` is a Python stdlib validator and roadmap renderer (optional
+for simple one-off tasks; used for multi-session tracking and formal closure).
+It writes to disk only when `view --write` is passed. Duplicate JSON keys and
+non-finite constants (`NaN`, `Infinity`, `-Infinity`) are rejected at every
+level. Run `python3 <rad-ai-skill-dir>/scripts/report.py --help` for command
+usage.
 
 - **`status [snapshot.json | outcomes_dir | file1 file2 ...] [--stage W5]`**:
   Computes `<stage> (p%) ✅ D 📋 W ⚙️ A [⛔ K] 🙋 B` with exact half-up integer
@@ -160,6 +172,15 @@ command usage.
   `prior_budget_spent` (so replacing an approach never shrinks the denominator
   or resets retries). A task marked `state: "done"` with an embedded `RETURN` /
   `UNVERIFIED` verdict or open `blocking`/`correction` findings is rejected.
+  Outcome JSONs may carry optional display fields `title`, `parent` and `note`.
+- **`view [docs/rad | roadmap.json | stage_dir] [--format tree|table] [--write <file>]`**:
+  Validates every stage with the same integrity checks as `status` (plus
+  `acceptance.json` when present) and renders either an indented hierarchy
+  (`--format tree`, default — collapsing 100%-complete stages, suitable for
+  chat or `STATUS.md`) or per-stage Markdown tables (`--format table`, suitable
+  for `WORK.md`). Supports an optional `roadmap.json` (ordered stages, titles,
+  notes, planned `items` and `kind: "milestone"` entries) or auto-discovers
+  single/multi-stage directories without it.
 - **`verdict review.json [--previous prev.json ...]`**:
   Validates `ACCEPT`, `SELF-CHECKED`, `RETURN` or `UNVERIFIED` (rejects `score`).
   - `ACCEPT` requires `reviewer: "independent"`; `SELF-CHECKED` requires
@@ -173,11 +194,18 @@ command usage.
   - `unchecked` entries with `required: false` require `contract_ref`.
   - Open `correction` findings must not carry `result`, `revision` or
     `closed_round`.
+  - Blocking findings support optional `root_cause` and `reproductions` (nonempty
+    list). Carry-forward findings must keep their original `round` across
+    rounds. Any `blocking` defect opened in `R2+` must carry `origin` in
+    `prior_incomplete` (requiring earlier blocking `parent_id`),
+    `delta_regression`, or `r1_missed_critical`; `R1` findings must not set
+    `origin`.
   - With `--previous`, requires matching `outcome` (and `stage` if present),
     forbids risk downgrades, forbids accepting or changing commits on the same
-    round after `RETURN`, retains all earlier `required_criteria`, and forbids
-    dropping or altering `kind`, `requirement` or `check` of prior blocking or
-    correction findings.
+    round after `RETURN`, retains all earlier `required_criteria`, forbids
+    backdating new `R2+` findings to earlier rounds, and forbids dropping or
+    altering `kind`, `round`, `requirement`, `reproduction`, `reproductions`,
+    `origin`, `parent_id`, `root_cause` or `check` of prior findings.
 - **`complete review.json [--previous prev.json ...] [--acceptance acceptance.json]`**:
   Prints `COMPLETE Rn` (for `ACCEPT`) or `COMPLETE Rn [self]` (for
   `SELF-CHECKED`).

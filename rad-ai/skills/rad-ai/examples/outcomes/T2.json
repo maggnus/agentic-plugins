@@ -1,6 +1,7 @@
 {
   "stage": "W1",
   "id": "T2",
+  "title": "Batch error summary CLI",
   "state": "active",
   "decisions": [
     {

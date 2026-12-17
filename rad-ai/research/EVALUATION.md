@@ -53,7 +53,7 @@ Historical artifacts: [importer-review.json](evidence/importer-review.json),
 `907d97e`, first published in `v12.2.0`, under the deprecated scored marker
 later removed in `v14.0.0`).
 
-## Current redesign status (2026-12-15)
+## Current redesign status (2026-12-17)
 
 Deterministic validation (Tier 1 in [evals/README.md](../evals/README.md))
 covers:
@@ -63,8 +63,10 @@ covers:
 - full-SHA and canonical `snapshot` revision identity, negative-exit checks
   (`expected_exit`), duplicate JSON key rejection, `SELF-CHECKED` vs `ACCEPT`
   risk gating, `UNVERIFIED` reasoning, mandatory `--previous` round continuity,
+  `R2+` `origin`/`parent_id` delta admission and immutable `reproduction` checks,
   `--acceptance` cross-checks, typed `amended` history with stale-pass reset,
-  and successor `root_id`/`supersedes` accounting (`scripts/test-report.py`).
+  successor `root_id`/`supersedes` accounting, and deterministic `view`
+  rendering (`STATUS.md` tree / `WORK.md` table) (`scripts/test-report.py`).
 
 ### Pending live empirical obligations (Tier 2 & Tier 3)
 
@@ -78,6 +80,7 @@ elapsed time, token usage, and all failed or unfinished runs:
    multi-round closure from [CASES.md](../evals/acceptance/CASES.md).
 2. **Tier 3 comparative and longitudinal study:** plain agent vs prior `rad-ai`
    vs redesigned `rad-ai` on shared tasks and a multi-cycle sequence in one
-   codebase, tracking time to accepted outcome, false accepts (hard gate: must
+   codebase, tracking time to accepted outcome, median rounds to `ACCEPT`,
+   `R1` blocker count, `R2+` escalation rate, false accepts (hard gate: must
    not increase), false returns, redundant loops, service-file churn and
    post-acceptance rework.
