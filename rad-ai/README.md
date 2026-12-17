@@ -166,14 +166,14 @@ workflow remain unverified until controlled trials run on a published release.
 ### Claude Code
 
 ```sh
-claude plugin marketplace add "maggnus/agentic-plugins@v16.0.0"
+claude plugin marketplace add "maggnus/agentic-plugins@v17.0.0"
 claude plugin install rad-ai@maggnus
 ```
 
 ### Codex
 
 ```sh
-codex plugin marketplace add maggnus/agentic-plugins --ref v16.0.0
+codex plugin marketplace add maggnus/agentic-plugins --ref v17.0.0
 codex plugin add rad-ai@maggnus
 ```
 

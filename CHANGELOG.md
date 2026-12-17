@@ -1,3 +1,13 @@
+## [17.0.0](https://github.com/maggnus/agentic-plugins/compare/v16.0.0...v17.0.0) (2026-12-17)
+
+### ⚠ BREAKING CHANGES
+
+* **craft-design:** Removed 117 templated/unverified design systems, 72 non-HTML/redundant skills, and pre-generated per-system design-tokens.json/tailwind-v4.css/components.* files from the bundled library in favor of on-demand `tokens.mjs export --format css|dtcg|tailwind-v4`; `verify.mjs --resolutions` now requires explicit `selector` and integer `width` per item (bulk code-level dismissal is rejected).
+
+### Features
+
+* **craft-design:** redesign design-system workflow, shared CDP engine, and curated library ([7ba855a](https://github.com/maggnus/agentic-plugins/commit/7ba855aa4599b02c8d2f71d1f1774dc5ae196102))
+
 ## [16.0.0](https://github.com/maggnus/agentic-plugins/compare/v15.0.0...v16.0.0) (2026-12-17)
 
 ### ⚠ BREAKING CHANGES

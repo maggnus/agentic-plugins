@@ -13,9 +13,9 @@ desktop app, MCP server or account is needed.
 Install only the published immutable release, never this local directory.
 
 ```sh
-claude plugin marketplace add "maggnus/agentic-plugins@v16.0.0"
+claude plugin marketplace add "maggnus/agentic-plugins@v17.0.0"
 claude plugin install craft-design@maggnus
-codex plugin marketplace add maggnus/agentic-plugins --ref v16.0.0
+codex plugin marketplace add maggnus/agentic-plugins --ref v17.0.0
 codex plugin add craft-design@maggnus
 ```
 
