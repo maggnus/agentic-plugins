@@ -6,8 +6,7 @@ description: |
   across the series ("onwards." → "to the next one." → "looking ahead.").
   Each card has a brand mark, a number / total, a caption, and a "loop"
   affordance. Use when the brief asks for a "carousel post", "social
-  carousel", "Instagram carousel", "LinkedIn series", "X thread cards",
-  or "三连发".
+  carousel", "Instagram carousel", "LinkedIn series", or "X thread cards".
 triggers:
   - "social carousel"
   - "carousel post"
@@ -15,8 +14,6 @@ triggers:
   - "linkedin carousel"
   - "x thread cards"
   - "social series"
-  - "三连发"
-  - "轮播图"
 craft:
   mode: prototype
   platform: desktop
@@ -79,13 +76,4 @@ own.
 
 ## Output contract
 
-Emit between `<artifact>` tags:
-
-```
-<artifact identifier="carousel-slug" type="text/html" title="Carousel — Title">
-<!doctype html>
-<html>...</html>
-</artifact>
-```
-
-One sentence before the artifact, nothing after.
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

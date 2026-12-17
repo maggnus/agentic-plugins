@@ -1,20 +1,12 @@
 ---
 name: poster-hero
-zh_name: "营销海报"
 en_name: "Marketing Poster"
-emoji: "🖼️"
-description: "Vertical poster or Moments-style share image with strong visual impact."
-zh_description: "竖版海报 / 朋友圈分享图, 强视觉冲击"
-en_description: "Vertical poster or Moments-style share image with strong visual impact."
+description: "Vertical 9:16 or 3:4 display poster for product launches, cultural events, or announcements with high-impact typography and geometric graphic composition."
+en_description: "Vertical 9:16 or 3:4 display poster for product launches, cultural events, or announcements with high-impact typography and geometric graphic composition."
 category: poster
 scenario: marketing
-aspect_hint: "1080×1920 竖版"
-tags: ["poster", "海报", "朋友圈"]
-example_id: sample-poster-launch
-example_name: "营销海报 · 产品发布"
-example_format: markdown
-example_tagline: "9:16 朋友圈分享图"
-example_desc: "高对比度发布海报, 含 QR 码占位 + 渐变 mesh + 噪点纹理"
+aspect_hint: "900×1200 or 1080×1920 vertical"
+tags: ["poster", "launch", "event", "print", "billboard"]
 craft:
   mode: prototype
   surface: web
@@ -26,16 +18,17 @@ craft:
     reload: debounce-100
   design_system:
     requires: false
-  example_prompt: "Use the Marketing Poster template to turn my content into a vertical poster or Moments-style share image with strong visual impact. Preserve the template's visual signature, use real content and data, and avoid lorem ipsum or placeholder images."
-  example_prompt_i18n:
-    zh-CN: "用「营销海报」模板把我的内容做成一份「竖版海报 / 朋友圈分享图, 强视觉冲击」。保持模板的视觉签名，使用真实内容和数据，避免 lorem ipsum 和占位图片。"
 ---
 
-【模板: 营销海报】
-- 容器 `w-[1080px] h-[1920px] mx-auto`, 全屏渐变 / mesh 背景。
-- 上部 30% 留白 + 一个大 emoji 或抽象几何图形。
-- 中部主标题占视觉中心 (text-8xl, font-black), 一句话副标题。
-- 下部信息卡片: 3-5 条核心要点用图标 + 短句。
-- 底部右下角放品牌 / 二维码 (用 SVG 占位)。
-- 使用大胆的色彩: 渐变背景 (from-violet-500 via-fuchsia-500 to-indigo-500 之类), 文字白色 + 1 个对比色高亮。
-- 使用 SVG 做装饰性元素 (圆 / 三角 / 波浪 / 噪点纹理)。
+# Marketing Poster
+
+Produce a single self-contained HTML vertical poster (`900×1200` or `1080×1920`) with decisive poster typography, a strong focal graphic, and concrete factual metadata.
+
+## Composition guidelines
+
+- **Fixed-frame canvas**: center the poster frame (`aspect-ratio: 3 / 4` or `9 / 16`, bounded cleanly for `--fit` inspection) with all colors, fonts, spacing, and radii declared in `:root` inside `/* tokens:start */ ... /* tokens:end */`.
+- **Focal hero mass**: pair one oversized display headline (short, 2–5 words at poster scale) or a bespoke domain-specific inline SVG / localized artwork with generous negative space.
+- **Concrete metadata band**: present 3–4 essential facts (date, venue, highlights, or release facts) in a crisp ruled grid or column—never decorative emoji icons or vague filler copy.
+- **Footer anchor**: place the brand mark, URL or event schedule, and optional crisp inline SVG QR mark in a clean footer strip separated by a hairline rule.
+- **Economical palette**: derive colors from the subject's visual contract—a bold neutral/paper or deep ink ground plus one focal `--accent` (no purple/indigo AI-slop gradient washes).
+- **Self-contained output**: inline CSS and SVG only (no Tailwind CDN or external JS), semantic markup, and `data-craft-id` on headline, visual, details, and footer regions.

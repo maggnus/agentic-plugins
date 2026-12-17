@@ -1,14 +1,21 @@
 #!/usr/bin/env node
 // Combined evidence for one source revision. Child success alone is insufficient.
-import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync, readdirSync, rmSync, mkdirSync, statSync, existsSync } from 'node:fs';
 import { basename, extname, dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
 import { requireReady } from './craft-guide.mjs';
+import { launchBrowser, sha256, exitClean, computeSourceDigest } from './cdp.mjs';
+import { runTokensCheck } from './tokens.mjs';
+import { parseShotArgs, runShot } from './shot.mjs';
 
-const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const hash = bytes => sha256(bytes);
 const quote = value => "'" + String(value).replaceAll("'", "'\"'\"'") + "'";
+const STATIC_TOKEN_CODES = new Set([
+  'theme-markers', 'theme-position', 'theme-registry', 'undefined-token',
+  'literal', 'token-cycle', 'unused-token', 'svg-colors', 'external-css',
+]);
+const VALID_RESOLUTIONS = new Set(['false-positive', 'source-exception', 'verified-after-scroll']);
+
 const repairs = {
   literal: 'Move the value into the existing theme and bind it with var(); font shorthand needs token-bound weight/size/leading/family, or use longhands. Preserve appearance.',
   'unused-token': 'Remove unused values from your own spec. Preserve a supplied system scale; document a genuine source-contract exception.',
@@ -16,7 +23,7 @@ const repairs = {
   'mutation-no-effect': 'Check overrides, scope and responsive visibility. Verify all required widths together; never add a fake visible use merely to satisfy the test.',
   'possible-duplicate': 'Inspect the named properties. Bind accidental copied values to the intended token; do not merge distinct semantic values merely because they coincide.',
   'text-clipped': 'Inspect the named clipping ancestor and reflow the content; do not hide text.',
-  'capture-truncated': 'Capture and review the remaining page sections explicitly; the full-page image reached its height limit.',
+  'capture-truncated': 'Inspect the 1:1 viewport strips and capture any uncovered sections explicitly; the full-page overview reached its height limit.',
   'control-clipped': 'Fit the entire control inside its clipping ancestors; a readable label does not mean the full target is visible.',
   'outside-frame': 'Rework the available space and grouping while preserving required content and readable type.',
   'vertical-overflow': 'Rework density and repeated copy; preserve all required facts and do not hide overflow.',
@@ -38,9 +45,89 @@ const repairs = {
   'hidden-attribute-visible': 'Ensure elements with the HTML hidden attribute remain display: none (add [hidden] { display: none !important; } to CSS resets).',
   'fixed-bar-safe-area-clip': 'Give fixed bottom bars flexible or sufficient height alongside env(safe-area-inset-bottom) so interactive controls retain >= 44px inner height.',
   'tab-keyboard-navigation': 'Support ArrowLeft/ArrowRight keyboard navigation between visible [role="tab"] controls inside [role="tablist"] (updating focus and aria-selected).',
+  'font-load-error': 'Verify the font URL/file or bundle local fonts/system fallbacks for offline environments.',
+  'small-target': 'Increase interactive target size to at least 44x44px on viewports <= 768px (inline prose links are exempt).',
 };
 
-export function verify(argv, run = spawnSync) {
+function resolutionReason(item) {
+  if (typeof item?.rationale === 'string' && item.rationale.trim().length > 0) return item.rationale.trim();
+  if (typeof item?.reason === 'string' && item.reason.trim().length > 0) return item.reason.trim();
+  return '';
+}
+
+function validateResolutionsFile(resolutionsPath, expectedSha256) {
+  let data;
+  try {
+    data = JSON.parse(readFileSync(resolutionsPath, 'utf8'));
+  } catch (error) {
+    return { data: null, error: 'Could not read resolutions file: ' + error.message };
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data) || data.version !== 1 || typeof data.sourceSha256 !== 'string' || !Array.isArray(data.items)) {
+    return { data: null, error: 'Invalid resolutions schema: expected version 1, sourceSha256 and items array.' };
+  }
+  if (data.sourceSha256 !== expectedSha256) {
+    return { data: null, error: `Stale resolutions sourceSha256 (${data.sourceSha256.slice(0, 12)} !== ${expectedSha256.slice(0, 12)}).` };
+  }
+  for (let idx = 0; idx < data.items.length; idx++) {
+    const item = data.items[idx];
+    const where = `items[${idx}]`;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { data: null, error: `Invalid resolutions schema: ${where} must be an object.` };
+    }
+    if (typeof item.code !== 'string' || !item.code.trim()) {
+      return { data: null, error: `Invalid resolutions schema: ${where}.code must be a non-empty string.` };
+    }
+    if (!VALID_RESOLUTIONS.has(item.resolution)) {
+      return { data: null, error: `Invalid resolutions schema: ${where}.resolution must be one of ${[...VALID_RESOLUTIONS].join(', ')}.` };
+    }
+    if (typeof item.width !== 'number' || !Number.isInteger(item.width) || item.width < 1 || item.width > 10000) {
+      return { data: null, error: `Invalid resolutions schema: ${where}.width must be an explicit integer viewport width (bulk cross-width waivers are disallowed).` };
+    }
+    if (item.selector !== undefined && item.selector !== null && (typeof item.selector !== 'string' || !item.selector.trim())) {
+      return { data: null, error: `Invalid resolutions schema: ${where}.selector must be a non-empty string or null.` };
+    }
+    if (item.state !== undefined && (typeof item.state !== 'string' || !item.state.trim())) {
+      return { data: null, error: `Invalid resolutions schema: ${where}.state must be a non-empty string.` };
+    }
+    const reason = resolutionReason(item);
+    if (reason.length < 15) {
+      return { data: null, error: `Invalid resolutions schema: ${where} requires rationale or reason of at least 15 characters.` };
+    }
+    if (item.resolution === 'false-positive') {
+      if (item.evidence !== undefined && (typeof item.evidence !== 'string' || item.evidence.trim().length < 10)) {
+        return { data: null, error: `Invalid resolutions schema: ${where}.evidence, when provided, must be at least 10 characters.` };
+      }
+    } else if (typeof item.evidence !== 'string' || item.evidence.trim().length < 10) {
+      return { data: null, error: `Invalid resolutions schema: ${where}.evidence must be at least 10 characters.` };
+    }
+  }
+  return { data, error: null };
+}
+
+function matchesResolution(f, width, stateLabel, item) {
+  if (!item || item.code !== f.code) return false;
+  const targetState = item.state ?? 'default';
+  if (targetState !== stateLabel) return false;
+  if (typeof item.width !== 'number' || !Number.isInteger(item.width) || item.width !== width) return false;
+  // Close bulk-waiver loophole: element-level findings require an explicit exact selector match.
+  const isElementLevel = typeof f.selector === 'string' && f.selector.trim().length > 0;
+  if (isElementLevel) {
+    if (typeof item.selector !== 'string' || item.selector !== f.selector) return false;
+  } else if (item.selector !== undefined && item.selector !== null) {
+    return false;
+  }
+  if (!VALID_RESOLUTIONS.has(item.resolution)) return false;
+  const reason = resolutionReason(item);
+  if (reason.length < 15) return false;
+  if (item.resolution === 'false-positive') {
+    if (item.evidence !== undefined && (typeof item.evidence !== 'string' || item.evidence.trim().length < 10)) return false;
+    return true;
+  }
+  if (typeof item.evidence !== 'string' || item.evidence.trim().length < 10) return false;
+  return true;
+}
+
+function parseVerifyContext(argv) {
   const args = [...argv], file = args.shift();
   const i = args.indexOf('--state');
   if (!file || file.startsWith('-') || i < 0 || !args[i + 1]) throw new Error('verify.mjs FILE --state STATE [inspection options]; local HTML only.');
@@ -59,9 +146,10 @@ export function verify(argv, run = spawnSync) {
   }
 
   const modeIndex = args.indexOf('--mode');
+  let modeVal = 'auto';
   let modeArgs = [];
   if (modeIndex >= 0) {
-    const modeVal = args[modeIndex + 1];
+    modeVal = args[modeIndex + 1];
     if (!['auto', 'desktop', 'mobile'].includes(modeVal)) throw new Error('Invalid --mode; expected auto, desktop or mobile.');
     modeArgs = ['--mode', modeVal];
   }
@@ -75,7 +163,7 @@ export function verify(argv, run = spawnSync) {
   for (let n = args.indexOf('--strict'); n >= 0; n = args.indexOf('--strict')) args.splice(n, 1);
 
   const VALUE_FLAGS = new Set(['--height', '--wait', '--at', '--mode', '--theme', '--contract', '--scenario', '--click', '--width', '--resolutions']);
-  const BOOL_FLAGS = new Set(['--full', '--strips', '--fit', '--inspect']);
+  const BOOL_FLAGS = new Set(['--full', '--strips', '--strips-near-click', '--fit', '--inspect', '--project-css']);
   for (let idx = 0; idx < args.length; idx++) {
     const a = args[idx];
     if (VALUE_FLAGS.has(a)) {
@@ -97,220 +185,125 @@ export function verify(argv, run = spawnSync) {
     }
   }
 
+  const projectCss = inspectArgs.includes('--project-css');
+  const projectCssArgs = projectCss ? ['--project-css'] : [];
+  const themeIndex = inspectArgs.indexOf('--theme');
+  const explicitTheme = themeIndex >= 0 ? inspectArgs[themeIndex + 1] : null;
+  if (explicitTheme !== null && !['dark', 'light'].includes(explicitTheme)) throw new Error('Invalid --theme; expected dark or light.');
+  const themeArgs = explicitTheme ? ['--theme', explicitTheme] : [];
+
   const startedAtMs = Date.now();
   const rawKey = basename(source, extname(source)).replace(/[^\w.]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'artifact';
   const safeKey = rawKey + (suffix ? '-' + hash(suffix).slice(0, 6) : '') + (stage === 'calibrate' ? '-calibrate' : '');
   const verifyRoot = join(dirname(statePath), '.craft-verification');
   mkdirSync(verifyRoot, { recursive: true });
   const directory = mkdtempSync(join(verifyRoot, safeKey + '--'));
-  const before = hash(readFileSync(source)), scriptRoot = dirname(fileURLToPath(import.meta.url));
+  const scriptRoot = dirname(fileURLToPath(import.meta.url));
+  const initialDigest = computeSourceDigest(source, { projectCss });
+  const before = initialDigest.sourceSha256;
 
   let resolutionsData = null, resolutionsError = null;
   if (resolutionsPath) {
-    try {
-      resolutionsData = JSON.parse(readFileSync(resolutionsPath, 'utf8'));
-      if (!resolutionsData || resolutionsData.version !== 1 || typeof resolutionsData.sourceSha256 !== 'string' || !Array.isArray(resolutionsData.items)) {
-        resolutionsError = 'Invalid resolutions schema: expected version 1, sourceSha256 and items array.';
-      } else if (resolutionsData.sourceSha256 !== before) {
-        resolutionsError = `Stale resolutions sourceSha256 (${resolutionsData.sourceSha256.slice(0, 12)} !== ${before.slice(0, 12)}).`;
-      }
-    } catch (error) {
-      resolutionsError = 'Could not read resolutions file: ' + error.message;
-    }
+    const checked = validateResolutionsFile(resolutionsPath, before);
+    resolutionsData = checked.data;
+    resolutionsError = checked.error;
   }
 
-  const themeIndex = inspectArgs.indexOf('--theme');
-  const explicitTheme = themeIndex >= 0 ? inspectArgs[themeIndex + 1] : null;
-  if (explicitTheme !== null && !['dark', 'light'].includes(explicitTheme)) throw new Error('Invalid --theme; expected dark or light.');
-  const themeArgs = explicitTheme ? ['--theme', explicitTheme] : [];
-
-  const steps = [['tokens', ['check', targetSpec, '--width', widths, ...modeArgs, ...themeArgs, '--strict', '--json']], ['inspect', [targetSpec, ...inspectArgs, '--out', join(directory, 'frame.png'), '--strict']]];
-  const results = [], diagnostics = [], frames = [], stateFrames = [], deferredInCalibrate = [];
-  if (resolutionsError) results.push({ name: 'resolutions', exitCode: 1, error: resolutionsError, evidenceError: resolutionsError });
-  let tokenReport = null, firstReport = null;
-  const reportsByWidth = new Map();
-  let activeTokenWarnings = 0;
-
-  const validateInspectFrame = (reportPath, png, width) => {
-    const report = JSON.parse(readFileSync(reportPath, 'utf8'));
-    if (report.schemaVersion !== 1 || report.sourceSha256 !== before || report.viewport?.width !== width || report.screenshot !== png || hash(readFileSync(png)) !== report.screenshotSha256 || !Array.isArray(report.findings) || report.truncated || report.capture?.width !== width || !(report.capture?.height > 0) || !Number.isFinite(report.capture?.height) || !(report.capture?.documentHeight > 0) || !Number.isFinite(report.capture?.documentHeight) || typeof report.capture?.limited !== 'boolean' || typeof report.capture?.fullDocument !== 'boolean') {
-      throw new Error('Missing, truncated or mismatched render evidence for ' + width + 'px.');
-    }
-    const strips = Array.isArray(report.strips) ? report.strips : [];
-    for (const strip of strips) {
-      if (!strip?.screenshot || !existsSync(strip.screenshot) || hash(readFileSync(strip.screenshot)) !== strip.screenshotSha256) {
-        throw new Error('Missing or mismatched strip evidence for ' + width + 'px.');
-      }
-    }
-    return report;
+  return {
+    args, statePath, state, source, suffix, targetSpec, stage, modeVal, modeArgs,
+    widths, widthList, inspectArgs, projectCss, projectCssArgs, explicitTheme, themeArgs,
+    startedAtMs, safeKey, verifyRoot, directory, scriptRoot, initialDigest, before,
+    resolutionsPath, resolutionsData, resolutionsError,
   };
+}
 
-  for (const [name, options] of steps) {
-    const result = run(process.execPath, [join(scriptRoot, name + '.mjs'), ...options], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
-    const logPath = join(directory, name + '.log');
-    writeFileSync(logPath, (result.stdout ?? '') + (result.stderr ?? '') + (result.error ? '\n' + result.error.message : ''));
-    const check = { name, exitCode: result.status ?? null, error: result.error?.message ?? null, signal: result.signal ?? null, log: logPath };
-    results.push(check);
-    try {
-      if (name === 'tokens') {
-        tokenReport = JSON.parse(result.stdout);
-        if (tokenReport.schemaVersion !== 1 || tokenReport.source !== source || tokenReport.sourceSha256 !== before || !Array.isArray(tokenReport.findings) || JSON.stringify(tokenReport.widths) !== JSON.stringify(widthList) || typeof tokenReport.browserAvailable !== 'boolean') throw new Error('Missing or mismatched token evidence.');
-        writeFileSync(join(directory, 'tokens.json'), JSON.stringify(tokenReport, null, 2) + '\n');
-        for (const f of tokenReport.findings) {
-          if (stage === 'calibrate' && (f.code === 'unused-token' || f.code === 'mutation-no-effect')) {
-            deferredInCalibrate.push({ ...f, check: name });
-          } else {
-            activeTokenWarnings++;
-            diagnostics.push({ ...f, check: name, severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
-          }
-        }
-        if (!tokenReport.browserAvailable) throw new Error('Token browser checks are incomplete.');
-      } else {
-        for (const width of widthList) {
-          const png = join(directory, widthList.length > 1 ? 'frame-' + width + '.png' : 'frame.png');
-          const reportPath = png.replace(/\.png$/, '.json'), report = validateInspectFrame(reportPath, png, width);
-          if (!firstReport) firstReport = report;
-          reportsByWidth.set(width, report);
-          const strips = Array.isArray(report.strips) ? report.strips : [];
-          frames.push({ width, height: report.viewport.height, capture: report.capture, screenshot: png, strips, uncoveredIntervals: report.uncoveredIntervals ?? [], report: reportPath, sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256, errors: report.findings.filter(f => f.severity === 'error').length, review: report.findings.filter(f => f.severity === 'review').length, reviewFindings: report.findings.filter(f => f.severity === 'review') });
-          for (const f of report.findings) diagnostics.push({ ...f, check: name, width, repair: repairs[f.code] ?? 'Inspect this finding in the final PNG and correct confirmed defects.' });
-        }
-      }
-    } catch (error) { check.evidenceError = error.message; }
+function tokenFindingKey(f) {
+  return `${f.code}|${f.line ?? ''}|${f.selector ?? ''}|${f.message ?? ''}`;
+}
+
+function isStaticTokenFinding(f) {
+  return f.phase === 'static' || STATIC_TOKEN_CODES.has(f.code);
+}
+
+function validateInspectFrame(reportPath, png, width, expectedSha256) {
+  const report = JSON.parse(readFileSync(reportPath, 'utf8'));
+  if (
+    report.schemaVersion !== 1 || report.sourceSha256 !== expectedSha256 || report.viewport?.width !== width ||
+    report.screenshot !== png || hash(readFileSync(png)) !== report.screenshotSha256 ||
+    !Array.isArray(report.findings) || report.truncated ||
+    report.capture?.width !== width || !(report.capture?.height > 0) || !Number.isFinite(report.capture?.height) ||
+    !(report.capture?.documentHeight > 0) || !Number.isFinite(report.capture?.documentHeight) ||
+    typeof report.capture?.limited !== 'boolean' || typeof report.capture?.fullDocument !== 'boolean'
+  ) {
+    throw new Error('Missing, truncated or mismatched render evidence for ' + width + 'px.');
   }
-
-  const discovered = firstReport?.discoveredStates ?? { hasDarkTheme: false, tabs: [] };
-  const stateCoverage = {
-    darkTheme: { declared: Boolean(discovered.hasDarkTheme), checked: false, frames: [] },
-    tabs: { total: Array.isArray(discovered.tabs) ? discovered.tabs.length : 0, totalChecks: 0, checked: 0, keyboard: { applicable: false, tested: false, passed: null }, perWidth: [], frames: [] },
-  };
-  const keyboardReports = [...reportsByWidth.values()].map(r => r?.discoveredStates?.tabKeyboard).filter(Boolean);
-  const applicableKb = keyboardReports.filter(k => k.applicable);
-  if (applicableKb.length) {
-    const tested = applicableKb.every(k => k.tested);
-    const anyFailed = applicableKb.some(k => k.passed === false);
-    stateCoverage.tabs.keyboard = {
-      applicable: true,
-      tested,
-      passed: tested ? !anyFailed : (anyFailed ? false : null),
-    };
-  }
-  const hasAt = inspectArgs.includes('--at'), hasThemeFlag = inspectArgs.includes('--theme'), hasClickFlag = inspectArgs.includes('--click');
-  if (stage === 'full' && !hasAt && firstReport) {
-    if (discovered.hasDarkTheme && !hasThemeFlag) {
-      const tokDarkRes = run(process.execPath, [join(scriptRoot, 'tokens.mjs'), 'check', targetSpec, '--width', widths, ...modeArgs, '--theme', 'dark', '--strict', '--json'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
-      const tokDarkLog = join(directory, 'tokens-dark.log');
-      writeFileSync(tokDarkLog, (tokDarkRes.stdout ?? '') + (tokDarkRes.stderr ?? '') + (tokDarkRes.error ? '\n' + tokDarkRes.error.message : ''));
-      const tokDarkCheck = { name: 'tokens-dark', exitCode: tokDarkRes.status ?? null, error: tokDarkRes.error?.message ?? null, signal: tokDarkRes.signal ?? null, log: tokDarkLog };
-      results.push(tokDarkCheck);
-      try {
-        const darkTok = JSON.parse(tokDarkRes.stdout);
-        if (darkTok.schemaVersion !== 1 || darkTok.sourceSha256 !== before || !darkTok.browserAvailable) throw new Error('Missing or mismatched dark token evidence.');
-        writeFileSync(join(directory, 'tokens-dark.json'), JSON.stringify(darkTok, null, 2) + '\n');
-        tokDarkCheck.hasFindings = darkTok.findings.length > 0;
-        for (const f of darkTok.findings) {
-          activeTokenWarnings++;
-          diagnostics.push({ ...f, check: 'tokens-dark', theme: 'dark', severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
-        }
-      } catch (error) { tokDarkCheck.evidenceError = error.message; }
-
-      const darkOutBase = join(directory, widthList.length > 1 ? 'frame-dark.png' : `frame-dark-${widthList[0]}.png`);
-      const darkRes = run(process.execPath, [join(scriptRoot, 'inspect.mjs'), targetSpec, ...inspectArgs, '--theme', 'dark', '--out', darkOutBase, '--strict'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
-      const darkLog = join(directory, 'inspect-dark.log');
-      writeFileSync(darkLog, (darkRes.stdout ?? '') + (darkRes.stderr ?? '') + (darkRes.error ? '\n' + darkRes.error.message : ''));
-      const darkCheck = { name: 'inspect-dark', exitCode: darkRes.status ?? null, error: darkRes.error?.message ?? null, signal: darkRes.signal ?? null, log: darkLog };
-      results.push(darkCheck);
-      try {
-        let darkErrors = 0;
-        for (const width of widthList) {
-          const png = join(directory, `frame-dark-${width}.png`);
-          const reportPath = png.replace(/\.png$/, '.json'), report = validateInspectFrame(reportPath, png, width);
-          const errCount = report.findings.filter(f => f.severity === 'error').length;
-          const revFindings = report.findings.filter(f => f.severity === 'review');
-          darkErrors += errCount;
-          const frameInfo = { state: 'dark-theme', width, height: report.viewport.height, capture: report.capture, screenshot: png, strips: report.strips ?? [], uncoveredIntervals: report.uncoveredIntervals ?? [], report: reportPath, sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256, errors: errCount, review: revFindings.length, reviewFindings: revFindings };
-          stateFrames.push(frameInfo);
-          stateCoverage.darkTheme.frames.push({ width, screenshot: png, report: reportPath, errors: errCount, review: revFindings.length });
-          for (const f of report.findings) diagnostics.push({ ...f, check: 'inspect-dark', state: 'dark-theme', width, repair: repairs[f.code] ?? 'Inspect this finding in the dark-theme PNG and correct confirmed defects.' });
-        }
-        darkCheck.hasErrors = darkErrors > 0;
-        stateCoverage.darkTheme.checked = stateCoverage.darkTheme.frames.length === widthList.length;
-      } catch (error) { darkCheck.evidenceError = error.message; }
-    }
-
-    if (!hasClickFlag) {
-      for (const tabWidth of widthList) {
-        const widthTabs = reportsByWidth.get(tabWidth)?.discoveredStates?.tabs;
-        if (!Array.isArray(widthTabs) || !widthTabs.length) continue;
-        const inactiveTabs = [], seenTabSel = new Set();
-        for (const t of widthTabs) {
-          if (!t.selected && t.visible !== false && t.selector && !seenTabSel.has(t.selector)) {
-            seenTabSel.add(t.selector);
-            inactiveTabs.push(t);
-            if (inactiveTabs.length >= 6) break;
-          }
-        }
-        if (!inactiveTabs.length) {
-          stateCoverage.tabs.perWidth.push({ width: tabWidth, total: widthTabs.length, inactive: 0, checked: 0 });
-          continue;
-        }
-        stateCoverage.tabs.totalChecks += inactiveTabs.length;
-        const widthStat = { width: tabWidth, total: widthTabs.length, inactive: inactiveTabs.length, checked: 0 };
-        stateCoverage.tabs.perWidth.push(widthStat);
-        const tabInspectArgs = [];
-        for (let idx = 0; idx < inspectArgs.length; idx++) {
-          if (inspectArgs[idx] === '--width') { tabInspectArgs.push('--width', String(tabWidth)); idx++; }
-          else tabInspectArgs.push(inspectArgs[idx]);
-        }
-        for (let tIdx = 0; tIdx < inactiveTabs.length; tIdx++) {
-          const tab = inactiveTabs[tIdx], n = tIdx + 1;
-          const tabPng = join(directory, `state-tab-${n}-${tabWidth}.png`);
-          const tabRes = run(process.execPath, [join(scriptRoot, 'inspect.mjs'), targetSpec, ...tabInspectArgs, '--click', tab.selector, '--out', tabPng, '--strict'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
-          const tabLog = join(directory, `inspect-tab-${n}-${tabWidth}.log`);
-          writeFileSync(tabLog, (tabRes.stdout ?? '') + (tabRes.stderr ?? '') + (tabRes.error ? '\n' + tabRes.error.message : ''));
-          const tabCheck = { name: `inspect-tab-${n}-${tabWidth}`, exitCode: tabRes.status ?? null, error: tabRes.error?.message ?? null, signal: tabRes.signal ?? null, log: tabLog };
-          results.push(tabCheck);
-          try {
-            const reportPath = tabPng.replace(/\.png$/, '.json'), report = validateInspectFrame(reportPath, tabPng, tabWidth);
-            const errCount = report.findings.filter(f => f.severity === 'error').length;
-            const revFindings = report.findings.filter(f => f.severity === 'review');
-            tabCheck.hasErrors = errCount > 0;
-            stateFrames.push({ state: `tab-${n}`, tabIndex: tab.index, selector: tab.selector, width: tabWidth, height: report.viewport.height, capture: report.capture, screenshot: tabPng, strips: report.strips ?? [], uncoveredIntervals: report.uncoveredIntervals ?? [], report: reportPath, sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256, errors: errCount, review: revFindings.length, reviewFindings: revFindings });
-            stateCoverage.tabs.frames.push({ index: n, tabIndex: tab.index, selector: tab.selector, text: tab.text, width: tabWidth, screenshot: tabPng, report: reportPath, errors: errCount, review: revFindings.length });
-            stateCoverage.tabs.checked++;
-            widthStat.checked++;
-            for (const f of report.findings) diagnostics.push({ ...f, check: `inspect-tab-${n}-${tabWidth}`, state: `tab-${n}`, width: tabWidth, repair: repairs[f.code] ?? 'Inspect this finding in the tab state PNG and correct confirmed defects.' });
-          } catch (error) { tabCheck.evidenceError = error.message; }
-        }
-      }
+  const strips = Array.isArray(report.strips) ? report.strips : [];
+  for (const strip of strips) {
+    if (!strip?.screenshot || !existsSync(strip.screenshot) || hash(readFileSync(strip.screenshot)) !== strip.screenshotSha256) {
+      throw new Error('Missing or mismatched strip evidence for ' + width + 'px.');
     }
   }
+  return report;
+}
+
+function mergeDiscoveredStates(reportsByWidth) {
+  let hasDarkTheme = false;
+  const tabsMap = new Map();
+  for (const r of reportsByWidth.values()) {
+    const ds = r?.discoveredStates;
+    if (!ds) continue;
+    if (ds.hasDarkTheme) hasDarkTheme = true;
+    for (const t of ds.tabs ?? []) {
+      const key = t.selector || `${t.index}|${t.text}`;
+      if (!tabsMap.has(key)) tabsMap.set(key, t);
+    }
+  }
+  return { hasDarkTheme, tabs: [...tabsMap.values()] };
+}
+
+function finalizeReport(ctx, state) {
+  const {
+    args, statePath, state: guideState, source, targetSpec, stage, widthList,
+    startedAtMs, safeKey, verifyRoot, directory, scriptRoot, initialDigest, before,
+    resolutionsData, resolutionsError, projectCss,
+  } = ctx;
+  const {
+    results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
+    tokenReport, activeTokenWarnings, stateCoverage,
+  } = state;
 
   const allFrames = [...frames, ...stateFrames];
   const validResolutions = !resolutionsError && resolutionsData ? resolutionsData.items : [];
   const acceptedReviews = [], unresolvedReviews = [];
-  const matchesResolution = (f, width, stateLabel, item) => {
-    if (!item || item.code !== f.code) return false;
-    const targetState = item.state ?? 'default';
-    if (targetState !== stateLabel) return false;
-    if (item.width !== undefined && item.width !== width) return false;
-    if (item.selector !== undefined && item.selector !== f.selector) return false;
-    if (!['false-positive', 'source-exception', 'verified-after-scroll'].includes(item.resolution)) return false;
-    if (typeof item.rationale !== 'string' || item.rationale.trim().length < 15) return false;
-    if (typeof item.evidence !== 'string' || item.evidence.trim().length < 10) return false;
-    if (item.resolution === 'false-positive' && (f.code === 'hover-contrast-loss' || f.code === 'competing-solid-actions' || (f.code === 'small-target' && width <= 768))) return false;
-    return true;
-  };
   for (const fr of allFrames) {
     for (const f of fr.reviewFindings ?? []) {
       const matched = validResolutions.find(item => matchesResolution(f, fr.width, fr.state ?? 'default', item));
-      if (matched) acceptedReviews.push({ code: f.code, width: fr.width, state: fr.state ?? 'default', selector: f.selector, resolution: matched.resolution, rationale: matched.rationale, evidence: matched.evidence });
-      else unresolvedReviews.push({ code: f.code, width: fr.width, state: fr.state ?? 'default', selector: f.selector, message: f.message });
+      if (matched) {
+        const reason = resolutionReason(matched);
+        acceptedReviews.push({
+          code: f.code,
+          width: fr.width,
+          state: fr.state ?? 'default',
+          selector: f.selector ?? null,
+          resolution: matched.resolution,
+          rationale: reason,
+          ...(matched.reason ? { reason: matched.reason } : {}),
+          evidence: matched.evidence ?? null,
+        });
+      } else {
+        unresolvedReviews.push({
+          code: f.code,
+          width: fr.width,
+          state: fr.state ?? 'default',
+          selector: f.selector ?? null,
+          message: f.message,
+        });
+      }
     }
     delete fr.reviewFindings;
   }
 
-  const unchanged = hash(readFileSync(source)) === before;
+  const unchanged = computeSourceDigest(source, { projectCss }).sourceSha256 === before;
   const validationExit = r => r.exitCode === 1 && (
     r.name === 'tokens' ? tokenReport?.findings?.length > 0 :
     r.name === 'tokens-dark' ? r.hasFindings :
@@ -353,22 +346,593 @@ export function verify(argv, run = spawnSync) {
       : 'Work remains. Read diagnostics and logs, fix confirmed causes without removing required content or weakening checks, then repeat this full command. An environment failure must be reported as incomplete, not passed.';
 
   const report = {
-    schemaVersion: 2, stage, source, sourceSha256: before, guideEdition: state.edition, route: state.plan.visualPath, checks: results, sourceUnchanged: unchanged, counts, technicalPassed, reviewResolved, passed, clean: passed && counts.renderReviews === 0, status, acceptedExceptions: tokenReport?.exceptions ?? [],
-    acceptedReviews, unresolvedReviews, ...(resolutionsError && { resolutionsError }),
-    stateCoverage, ...(uncoveredIntervals.length && { uncoveredIntervals }),
+    schemaVersion: 2,
+    stage,
+    source,
+    sourceSha256: before,
+    ...(initialDigest.assetsSha256 ? { assetsSha256: initialDigest.assetsSha256 } : {}),
+    guideEdition: guideState.edition,
+    route: guideState.plan.visualPath,
+    checks: results,
+    sourceUnchanged: unchanged,
+    counts,
+    advisoryCount: advisories.length,
+    technicalPassed,
+    reviewResolved,
+    passed,
+    clean: passed && counts.renderReviews === 0,
+    status,
+    acceptedExceptions: tokenReport?.exceptions ?? [],
+    acceptedReviews,
+    unresolvedReviews,
+    ...(resolutionsError && { resolutionsError }),
+    stateCoverage,
+    ...(uncoveredIntervals.length && { uncoveredIntervals }),
     ...(stage === 'calibrate' && { deferredInCalibrate }),
-    coverage: { content: args.includes('--contract') ? 'explicit expectations only' : 'not checked: compare required facts across every frame', screenshots: frames.some(f => f.capture.internalScrollRegions > 0) ? 'document canvas only; internal scroll regions require separate captures' : frames.length === widthList.length && frames.every(f => f.capture.fullDocument) ? 'full documents' : 'requested frames or regions; not all page content' },
-    frames, ...(stateFrames.length && { stateFrames }), diagnostics, repeatCommand: repeat, next: nextMessage,
+    coverage: {
+      content: args.includes('--contract') ? 'explicit expectations only' : 'not checked: compare required facts across every frame',
+      screenshots: frames.some(f => f.capture.internalScrollRegions > 0)
+        ? 'document canvas only; internal scroll regions require separate captures'
+        : frames.length === widthList.length && frames.every(f => f.capture.fullDocument)
+          ? 'full documents'
+          : 'requested frames or regions; not all page content',
+    },
+    frames,
+    ...(stateFrames.length && { stateFrames }),
+    diagnostics,
+    advisories,
+    repeatCommand: repeat,
+    next: nextMessage,
     visualReview: 'Not verified by this command. A technical pass is not evidence of visual quality, correct facts or complete accessibility.',
   };
   const reportPath = join(directory, 'summary.json');
   writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
   const compact = []; let budget = 0;
-  for (const f of diagnostics) { const item = { check: f.check, severity: f.severity, code: f.code, width: f.width, ...(f.state && { state: f.state }), ...(f.theme && { theme: f.theme }), line: f.line, selector: f.selector, message: f.message, repair: f.repair }; const bytes = Buffer.byteLength(JSON.stringify(item)); if (budget + bytes > 6000) break; compact.push(item); budget += bytes; }
-  console.log(JSON.stringify({ ...report, report: reportPath, diagnostics: compact, remainingDiagnostics: diagnostics.length - compact.length }, null, 2));
+  for (const f of diagnostics) {
+    const item = { check: f.check, severity: f.severity, code: f.code, width: f.width, ...(f.state && { state: f.state }), ...(f.theme && { theme: f.theme }), line: f.line, selector: f.selector, message: f.message, repair: f.repair };
+    const bytes = Buffer.byteLength(JSON.stringify(item));
+    if (budget + bytes > 6000) break;
+    compact.push(item); budget += bytes;
+  }
+  const compactAdvisories = []; let advBudget = 0;
+  for (const f of advisories) {
+    const item = { check: f.check, severity: 'advisory', code: f.code, width: f.width, ...(f.state && { state: f.state }), selector: f.selector, ...(f.offlineNetwork !== undefined && { offlineNetwork: f.offlineNetwork }), message: f.message };
+    const bytes = Buffer.byteLength(JSON.stringify(item));
+    if (advBudget + bytes > 2500) break;
+    compactAdvisories.push(item); advBudget += bytes;
+  }
+  console.log(JSON.stringify({
+    ...report,
+    report: reportPath,
+    diagnostics: compact,
+    remainingDiagnostics: diagnostics.length - compact.length,
+    advisories: compactAdvisories,
+    ...(advisories.length > compactAdvisories.length ? { remainingAdvisories: advisories.length - compactAdvisories.length } : {}),
+  }, null, 2));
   return passed ? 0 : 1;
 }
 
+function emptyStateCoverage() {
+  return {
+    darkTheme: { declared: false, checked: false, frames: [] },
+    tabs: { total: 0, totalChecks: 0, checked: 0, keyboard: { applicable: false, tested: false, passed: null }, perWidth: [], frames: [] },
+  };
+}
+
+function populateKeyboardCoverage(stateCoverage, reportsByWidth) {
+  const keyboardReports = [...reportsByWidth.values()].map(r => r?.discoveredStates?.tabKeyboard).filter(Boolean);
+  const applicableKb = keyboardReports.filter(k => k.applicable);
+  if (applicableKb.length) {
+    const tested = applicableKb.every(k => k.tested);
+    const anyFailed = applicableKb.some(k => k.passed === false);
+    stateCoverage.tabs.keyboard = {
+      applicable: true,
+      tested,
+      passed: tested ? !anyFailed : (anyFailed ? false : null),
+    };
+  }
+}
+
+function collectAdvisoriesFromReport(report, check, width, stateLabel, advisories) {
+  for (const f of report.advisory ?? []) {
+    advisories.push({
+      ...f,
+      severity: 'advisory',
+      check,
+      width,
+      ...(stateLabel && { state: stateLabel }),
+      repair: repairs[f.code] ?? 'Advisory notice; review visually if relevant.',
+    });
+  }
+}
+
+// In-process orchestration over a SINGLE reusable Chromium instance.
+export async function verifyInProcess(argv) {
+  const ctx = parseVerifyContext(argv);
+  const results = [], diagnostics = [], advisories = [], frames = [], stateFrames = [], deferredInCalibrate = [];
+  const stateCoverage = emptyStateCoverage();
+
+  // Fail-fast: reject invalid or stale --resolutions BEFORE launching Chromium.
+  if (ctx.resolutionsError) {
+    results.push({ name: 'resolutions', exitCode: 1, error: ctx.resolutionsError, evidenceError: ctx.resolutionsError });
+    return finalizeReport(ctx, {
+      results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
+      tokenReport: null, activeTokenWarnings: 0, stateCoverage,
+    });
+  }
+
+  let browser = null;
+  let browserLaunchErr = null;
+  try {
+    browser = await launchBrowser({ prefix: 'craft-design-verify-' });
+  } catch (err) {
+    browserLaunchErr = err;
+  }
+
+  let tokenReport = null;
+  let activeTokenWarnings = 0;
+  const primaryStaticKeys = new Set();
+  const reportsByWidth = new Map();
+
+  try {
+    // 1. Primary tokens check (reusing browser if available).
+    {
+      const logPath = join(ctx.directory, 'tokens.log');
+      const check = { name: 'tokens', exitCode: null, error: null, signal: null, log: logPath };
+      results.push(check);
+      try {
+        const res = await runTokensCheck({
+          file: ctx.targetSpec,
+          widths: ctx.widthList,
+          mode: ctx.modeVal,
+          theme: ctx.explicitTheme,
+          strict: true,
+          json: true,
+          projectCss: ctx.projectCss,
+          logger: { log: () => {} },
+        }, browser);
+        check.exitCode = res.exitCode;
+        writeFileSync(logPath, res.logText);
+        tokenReport = res.report;
+        if (
+          tokenReport.schemaVersion !== 1 || tokenReport.source !== ctx.source ||
+          tokenReport.sourceSha256 !== ctx.before || !Array.isArray(tokenReport.findings) ||
+          JSON.stringify(tokenReport.widths) !== JSON.stringify(ctx.widthList) ||
+          typeof tokenReport.browserAvailable !== 'boolean'
+        ) {
+          throw new Error('Missing or mismatched token evidence.');
+        }
+        writeFileSync(join(ctx.directory, 'tokens.json'), JSON.stringify(tokenReport, null, 2) + '\n');
+        for (const f of tokenReport.findings) {
+          if (isStaticTokenFinding(f)) primaryStaticKeys.add(tokenFindingKey(f));
+          if (ctx.stage === 'calibrate' && (f.code === 'unused-token' || f.code === 'mutation-no-effect')) {
+            deferredInCalibrate.push({ ...f, check: 'tokens' });
+          } else {
+            activeTokenWarnings++;
+            diagnostics.push({ ...f, check: 'tokens', severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
+          }
+        }
+        if (!tokenReport.browserAvailable) {
+          throw new Error(browserLaunchErr ? `Token browser checks are incomplete: ${browserLaunchErr.message}` : 'Token browser checks are incomplete.');
+        }
+      } catch (error) {
+        if (check.exitCode === null) check.exitCode = error?.exitCode ?? 1;
+        if (!existsSync(logPath)) writeFileSync(logPath, error.message + '\n');
+        check.evidenceError = error.message;
+      }
+    }
+
+    // Helper to run an in-process inspect step against the shared browser.
+    const runInProcessShot = async (name, shotArgv, logPath) => {
+      const lines = [];
+      const logger = {
+        log: (...a) => lines.push(a.join(' ')),
+        error: (...a) => lines.push(a.join(' ')),
+      };
+      const check = { name, exitCode: null, error: null, signal: null, log: logPath };
+      results.push(check);
+      try {
+        if (!browser) {
+          const msg = browserLaunchErr?.message ?? 'no Chrome, Chromium, Edge or Brave found; set CHROME_PATH or review statically';
+          lines.push(msg);
+          check.exitCode = 3;
+          check.error = msg;
+          writeFileSync(logPath, lines.join('\n') + '\n');
+          return check;
+        }
+        const opts = parseShotArgs([...shotArgv, '--inspect']);
+        const res = await runShot({ ...opts, logger }, browser);
+        check.exitCode = res.exitCode;
+      } catch (error) {
+        check.exitCode = error?.exitCode ?? (error?.code === 'NO_BROWSER' || error?.code === 'NO_WEBSOCKET' ? 3 : 1);
+        check.error = error.message;
+        lines.push(error.message);
+      }
+      writeFileSync(logPath, lines.join('\n') + (lines.length ? '\n' : ''));
+      return check;
+    };
+
+    // 2. Primary inspect step across all requested widths.
+    {
+      const logPath = join(ctx.directory, 'inspect.log');
+      const check = await runInProcessShot('inspect', [ctx.targetSpec, ...ctx.inspectArgs, '--out', join(ctx.directory, 'frame.png'), '--strict'], logPath);
+      try {
+        for (const width of ctx.widthList) {
+          const png = join(ctx.directory, ctx.widthList.length > 1 ? `frame-${width}.png` : 'frame.png');
+          const reportPath = png.replace(/\.png$/, '.json');
+          const report = validateInspectFrame(reportPath, png, width, ctx.before);
+          reportsByWidth.set(width, report);
+          const strips = Array.isArray(report.strips) ? report.strips : [];
+          const errCount = report.findings.filter(f => f.severity === 'error').length;
+          const revFindings = report.findings.filter(f => f.severity === 'review');
+          const advCount = (report.advisory ?? []).length;
+          frames.push({
+            width, height: report.viewport.height, capture: report.capture, screenshot: png,
+            strips, uncoveredIntervals: report.uncoveredIntervals ?? [], report: reportPath,
+            sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+            errors: errCount, review: revFindings.length, advisory: advCount, reviewFindings: revFindings,
+          });
+          for (const f of report.findings) {
+            diagnostics.push({ ...f, check: 'inspect', width, repair: repairs[f.code] ?? 'Inspect this finding in the final PNG and correct confirmed defects.' });
+          }
+          collectAdvisoriesFromReport(report, 'inspect', width, null, advisories);
+        }
+      } catch (error) {
+        check.evidenceError = error.message;
+      }
+    }
+
+    // Union discoveredStates across ALL checked widths (not only firstReport).
+    const discovered = mergeDiscoveredStates(reportsByWidth);
+    stateCoverage.darkTheme.declared = Boolean(discovered.hasDarkTheme);
+    stateCoverage.tabs.total = discovered.tabs.length;
+    populateKeyboardCoverage(stateCoverage, reportsByWidth);
+
+    const hasAt = ctx.inspectArgs.includes('--at');
+    const hasThemeFlag = ctx.inspectArgs.includes('--theme');
+    const hasClickFlag = ctx.inspectArgs.includes('--click');
+
+    if (ctx.stage === 'full' && !hasAt && reportsByWidth.size > 0) {
+      // 3. Dark theme verification (tokens-dark + inspect-dark) reusing the SAME browser.
+      if (discovered.hasDarkTheme && !hasThemeFlag) {
+        {
+          const tokDarkLog = join(ctx.directory, 'tokens-dark.log');
+          const tokDarkCheck = { name: 'tokens-dark', exitCode: null, error: null, signal: null, log: tokDarkLog };
+          results.push(tokDarkCheck);
+          try {
+            const darkRes = await runTokensCheck({
+              file: ctx.targetSpec,
+              widths: ctx.widthList,
+              mode: ctx.modeVal,
+              theme: 'dark',
+              strict: true,
+              json: true,
+              projectCss: ctx.projectCss,
+              logger: { log: () => {} },
+            }, browser);
+            tokDarkCheck.exitCode = darkRes.exitCode;
+            writeFileSync(tokDarkLog, darkRes.logText);
+            const darkTok = darkRes.report;
+            if (darkTok.schemaVersion !== 1 || darkTok.sourceSha256 !== ctx.before || !darkTok.browserAvailable) {
+              throw new Error('Missing or mismatched dark token evidence.');
+            }
+            writeFileSync(join(ctx.directory, 'tokens-dark.json'), JSON.stringify(darkTok, null, 2) + '\n');
+            tokDarkCheck.hasFindings = darkTok.findings.length > 0;
+            for (const f of darkTok.findings) {
+              // Do not double-count static warnings already reported in the primary tokens check.
+              if (isStaticTokenFinding(f) && primaryStaticKeys.has(tokenFindingKey(f))) continue;
+              activeTokenWarnings++;
+              diagnostics.push({ ...f, check: 'tokens-dark', theme: 'dark', severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
+            }
+          } catch (error) {
+            if (tokDarkCheck.exitCode === null) tokDarkCheck.exitCode = error?.exitCode ?? 1;
+            if (!existsSync(tokDarkLog)) writeFileSync(tokDarkLog, error.message + '\n');
+            tokDarkCheck.evidenceError = error.message;
+          }
+        }
+
+        {
+          const darkOutBase = join(ctx.directory, ctx.widthList.length > 1 ? 'frame-dark.png' : `frame-dark-${ctx.widthList[0]}.png`);
+          const darkLog = join(ctx.directory, 'inspect-dark.log');
+          const darkCheck = await runInProcessShot('inspect-dark', [ctx.targetSpec, ...ctx.inspectArgs, '--theme', 'dark', '--out', darkOutBase, '--strict'], darkLog);
+          try {
+            let darkErrors = 0;
+            for (const width of ctx.widthList) {
+              const png = join(ctx.directory, `frame-dark-${width}.png`);
+              const reportPath = png.replace(/\.png$/, '.json');
+              const report = validateInspectFrame(reportPath, png, width, ctx.before);
+              const errCount = report.findings.filter(f => f.severity === 'error').length;
+              const revFindings = report.findings.filter(f => f.severity === 'review');
+              const advCount = (report.advisory ?? []).length;
+              darkErrors += errCount;
+              stateFrames.push({
+                state: 'dark-theme', width, height: report.viewport.height, capture: report.capture,
+                screenshot: png, strips: report.strips ?? [], uncoveredIntervals: report.uncoveredIntervals ?? [],
+                report: reportPath, sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+                errors: errCount, review: revFindings.length, advisory: advCount, reviewFindings: revFindings,
+              });
+              stateCoverage.darkTheme.frames.push({ width, screenshot: png, report: reportPath, errors: errCount, review: revFindings.length });
+              for (const f of report.findings) {
+                diagnostics.push({ ...f, check: 'inspect-dark', state: 'dark-theme', width, repair: repairs[f.code] ?? 'Inspect this finding in the dark-theme PNG and correct confirmed defects.' });
+              }
+              collectAdvisoriesFromReport(report, 'inspect-dark', width, 'dark-theme', advisories);
+            }
+            darkCheck.hasErrors = darkErrors > 0;
+            stateCoverage.darkTheme.checked = stateCoverage.darkTheme.frames.length === ctx.widthList.length;
+          } catch (error) {
+            darkCheck.evidenceError = error.message;
+          }
+        }
+      }
+
+      // 4. Inactive tabs across all checked widths reusing the SAME browser.
+      if (!hasClickFlag) {
+        for (const tabWidth of ctx.widthList) {
+          const widthTabs = reportsByWidth.get(tabWidth)?.discoveredStates?.tabs;
+          if (!Array.isArray(widthTabs) || !widthTabs.length) continue;
+          const inactiveTabs = [], seenTabSel = new Set();
+          for (const t of widthTabs) {
+            if (!t.selected && t.visible !== false && t.selector && !seenTabSel.has(t.selector)) {
+              seenTabSel.add(t.selector);
+              inactiveTabs.push(t);
+              if (inactiveTabs.length >= 6) break;
+            }
+          }
+          if (!inactiveTabs.length) {
+            stateCoverage.tabs.perWidth.push({ width: tabWidth, total: widthTabs.length, inactive: 0, checked: 0 });
+            continue;
+          }
+          stateCoverage.tabs.totalChecks += inactiveTabs.length;
+          const widthStat = { width: tabWidth, total: widthTabs.length, inactive: inactiveTabs.length, checked: 0 };
+          stateCoverage.tabs.perWidth.push(widthStat);
+          const tabInspectArgs = [];
+          for (let idx = 0; idx < ctx.inspectArgs.length; idx++) {
+            if (ctx.inspectArgs[idx] === '--width') { tabInspectArgs.push('--width', String(tabWidth)); idx++; }
+            else if (ctx.inspectArgs[idx] === '--contract') { idx++; }
+            else tabInspectArgs.push(ctx.inspectArgs[idx]);
+          }
+          if (!tabInspectArgs.includes('--strips-near-click')) tabInspectArgs.push('--strips-near-click');
+          for (let tIdx = 0; tIdx < inactiveTabs.length; tIdx++) {
+            const tab = inactiveTabs[tIdx], n = tIdx + 1;
+            const tabPng = join(ctx.directory, `state-tab-${n}-${tabWidth}.png`);
+            const tabLog = join(ctx.directory, `inspect-tab-${n}-${tabWidth}.log`);
+            const tabCheck = await runInProcessShot(`inspect-tab-${n}-${tabWidth}`, [ctx.targetSpec, ...tabInspectArgs, '--click', tab.selector, '--out', tabPng, '--strict'], tabLog);
+            try {
+              const reportPath = tabPng.replace(/\.png$/, '.json');
+              const report = validateInspectFrame(reportPath, tabPng, tabWidth, ctx.before);
+              const errCount = report.findings.filter(f => f.severity === 'error').length;
+              const revFindings = report.findings.filter(f => f.severity === 'review');
+              const advCount = (report.advisory ?? []).length;
+              tabCheck.hasErrors = errCount > 0;
+              stateFrames.push({
+                state: `tab-${n}`, tabIndex: tab.index, selector: tab.selector, width: tabWidth,
+                height: report.viewport.height, capture: report.capture, screenshot: tabPng,
+                strips: report.strips ?? [], ...(report.stripScope ? { stripScope: report.stripScope } : {}),
+                uncoveredIntervals: report.uncoveredIntervals ?? [],
+                report: reportPath, sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+                errors: errCount, review: revFindings.length, advisory: advCount, reviewFindings: revFindings,
+              });
+              stateCoverage.tabs.frames.push({ index: n, tabIndex: tab.index, selector: tab.selector, text: tab.text, width: tabWidth, screenshot: tabPng, report: reportPath, errors: errCount, review: revFindings.length });
+              stateCoverage.tabs.checked++;
+              widthStat.checked++;
+              for (const f of report.findings) {
+                diagnostics.push({ ...f, check: `inspect-tab-${n}-${tabWidth}`, state: `tab-${n}`, width: tabWidth, repair: repairs[f.code] ?? 'Inspect this finding in the tab state PNG and correct confirmed defects.' });
+              }
+              collectAdvisoriesFromReport(report, `inspect-tab-${n}-${tabWidth}`, tabWidth, `tab-${n}`, advisories);
+            } catch (error) {
+              tabCheck.evidenceError = error.message;
+            }
+          }
+        }
+      }
+    }
+  } finally {
+    if (browser) await browser.close();
+  }
+
+  return finalizeReport(ctx, {
+    results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
+    tokenReport, activeTokenWarnings, stateCoverage,
+  });
+}
+
+// Synchronous custom-runner path for mocked/injected unit-test runners.
+function verifyWithRunner(argv, run) {
+  const ctx = parseVerifyContext(argv);
+  const results = [], diagnostics = [], advisories = [], frames = [], stateFrames = [], deferredInCalibrate = [];
+  const stateCoverage = emptyStateCoverage();
+
+  // Fail-fast: reject invalid or stale --resolutions BEFORE invoking any runner.
+  if (ctx.resolutionsError) {
+    results.push({ name: 'resolutions', exitCode: 1, error: ctx.resolutionsError, evidenceError: ctx.resolutionsError });
+    return finalizeReport(ctx, {
+      results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
+      tokenReport: null, activeTokenWarnings: 0, stateCoverage,
+    });
+  }
+
+  const steps = [
+    ['tokens', ['check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, ...ctx.themeArgs, ...ctx.projectCssArgs, '--strict', '--json']],
+    ['inspect', [ctx.targetSpec, ...ctx.inspectArgs, '--out', join(ctx.directory, 'frame.png'), '--strict']],
+  ];
+  let tokenReport = null;
+  let activeTokenWarnings = 0;
+  const primaryStaticKeys = new Set();
+  const reportsByWidth = new Map();
+
+  for (const [name, options] of steps) {
+    const result = run(process.execPath, [join(ctx.scriptRoot, name + '.mjs'), ...options], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
+    const logPath = join(ctx.directory, name + '.log');
+    writeFileSync(logPath, (result.stdout ?? '') + (result.stderr ?? '') + (result.error ? '\n' + result.error.message : ''));
+    const check = { name, exitCode: result.status ?? null, error: result.error?.message ?? null, signal: result.signal ?? null, log: logPath };
+    results.push(check);
+    try {
+      if (name === 'tokens') {
+        tokenReport = JSON.parse(result.stdout);
+        if (tokenReport.schemaVersion !== 1 || tokenReport.source !== ctx.source || tokenReport.sourceSha256 !== ctx.before || !Array.isArray(tokenReport.findings) || JSON.stringify(tokenReport.widths) !== JSON.stringify(ctx.widthList) || typeof tokenReport.browserAvailable !== 'boolean') {
+          throw new Error('Missing or mismatched token evidence.');
+        }
+        writeFileSync(join(ctx.directory, 'tokens.json'), JSON.stringify(tokenReport, null, 2) + '\n');
+        for (const f of tokenReport.findings) {
+          if (isStaticTokenFinding(f)) primaryStaticKeys.add(tokenFindingKey(f));
+          if (ctx.stage === 'calibrate' && (f.code === 'unused-token' || f.code === 'mutation-no-effect')) {
+            deferredInCalibrate.push({ ...f, check: name });
+          } else {
+            activeTokenWarnings++;
+            diagnostics.push({ ...f, check: name, severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
+          }
+        }
+        if (!tokenReport.browserAvailable) throw new Error('Token browser checks are incomplete.');
+      } else {
+        for (const width of ctx.widthList) {
+          const png = join(ctx.directory, ctx.widthList.length > 1 ? 'frame-' + width + '.png' : 'frame.png');
+          const reportPath = png.replace(/\.png$/, '.json'), report = validateInspectFrame(reportPath, png, width, ctx.before);
+          reportsByWidth.set(width, report);
+          const strips = Array.isArray(report.strips) ? report.strips : [];
+          frames.push({
+            width, height: report.viewport.height, capture: report.capture, screenshot: png,
+            strips, uncoveredIntervals: report.uncoveredIntervals ?? [], report: reportPath,
+            sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+            errors: report.findings.filter(f => f.severity === 'error').length,
+            review: report.findings.filter(f => f.severity === 'review').length,
+            advisory: (report.advisory ?? []).length,
+            reviewFindings: report.findings.filter(f => f.severity === 'review'),
+          });
+          for (const f of report.findings) diagnostics.push({ ...f, check: name, width, repair: repairs[f.code] ?? 'Inspect this finding in the final PNG and correct confirmed defects.' });
+          collectAdvisoriesFromReport(report, name, width, null, advisories);
+        }
+      }
+    } catch (error) { check.evidenceError = error.message; }
+  }
+
+  const discovered = mergeDiscoveredStates(reportsByWidth);
+  stateCoverage.darkTheme.declared = Boolean(discovered.hasDarkTheme);
+  stateCoverage.tabs.total = discovered.tabs.length;
+  populateKeyboardCoverage(stateCoverage, reportsByWidth);
+
+  const hasAt = ctx.inspectArgs.includes('--at'), hasThemeFlag = ctx.inspectArgs.includes('--theme'), hasClickFlag = ctx.inspectArgs.includes('--click');
+  if (ctx.stage === 'full' && !hasAt && reportsByWidth.size > 0) {
+    if (discovered.hasDarkTheme && !hasThemeFlag) {
+      const tokDarkRes = run(process.execPath, [join(ctx.scriptRoot, 'tokens.mjs'), 'check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, '--theme', 'dark', ...ctx.projectCssArgs, '--strict', '--json'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
+      const tokDarkLog = join(ctx.directory, 'tokens-dark.log');
+      writeFileSync(tokDarkLog, (tokDarkRes.stdout ?? '') + (tokDarkRes.stderr ?? '') + (tokDarkRes.error ? '\n' + tokDarkRes.error.message : ''));
+      const tokDarkCheck = { name: 'tokens-dark', exitCode: tokDarkRes.status ?? null, error: tokDarkRes.error?.message ?? null, signal: tokDarkRes.signal ?? null, log: tokDarkLog };
+      results.push(tokDarkCheck);
+      try {
+        const darkTok = JSON.parse(tokDarkRes.stdout);
+        if (darkTok.schemaVersion !== 1 || darkTok.sourceSha256 !== ctx.before || !darkTok.browserAvailable) throw new Error('Missing or mismatched dark token evidence.');
+        writeFileSync(join(ctx.directory, 'tokens-dark.json'), JSON.stringify(darkTok, null, 2) + '\n');
+        tokDarkCheck.hasFindings = darkTok.findings.length > 0;
+        for (const f of darkTok.findings) {
+          if (isStaticTokenFinding(f) && primaryStaticKeys.has(tokenFindingKey(f))) continue;
+          activeTokenWarnings++;
+          diagnostics.push({ ...f, check: 'tokens-dark', theme: 'dark', severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
+        }
+      } catch (error) { tokDarkCheck.evidenceError = error.message; }
+
+      const darkOutBase = join(ctx.directory, ctx.widthList.length > 1 ? 'frame-dark.png' : `frame-dark-${ctx.widthList[0]}.png`);
+      const darkRes = run(process.execPath, [join(ctx.scriptRoot, 'inspect.mjs'), ctx.targetSpec, ...ctx.inspectArgs, '--theme', 'dark', '--out', darkOutBase, '--strict'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
+      const darkLog = join(ctx.directory, 'inspect-dark.log');
+      writeFileSync(darkLog, (darkRes.stdout ?? '') + (darkRes.stderr ?? '') + (darkRes.error ? '\n' + darkRes.error.message : ''));
+      const darkCheck = { name: 'inspect-dark', exitCode: darkRes.status ?? null, error: darkRes.error?.message ?? null, signal: darkRes.signal ?? null, log: darkLog };
+      results.push(darkCheck);
+      try {
+        let darkErrors = 0;
+        for (const width of ctx.widthList) {
+          const png = join(ctx.directory, `frame-dark-${width}.png`);
+          const reportPath = png.replace(/\.png$/, '.json'), report = validateInspectFrame(reportPath, png, width, ctx.before);
+          const errCount = report.findings.filter(f => f.severity === 'error').length;
+          const revFindings = report.findings.filter(f => f.severity === 'review');
+          darkErrors += errCount;
+          stateFrames.push({
+            state: 'dark-theme', width, height: report.viewport.height, capture: report.capture,
+            screenshot: png, strips: report.strips ?? [], uncoveredIntervals: report.uncoveredIntervals ?? [],
+            report: reportPath, sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+            errors: errCount, review: revFindings.length, advisory: (report.advisory ?? []).length, reviewFindings: revFindings,
+          });
+          stateCoverage.darkTheme.frames.push({ width, screenshot: png, report: reportPath, errors: errCount, review: revFindings.length });
+          for (const f of report.findings) diagnostics.push({ ...f, check: 'inspect-dark', state: 'dark-theme', width, repair: repairs[f.code] ?? 'Inspect this finding in the dark-theme PNG and correct confirmed defects.' });
+          collectAdvisoriesFromReport(report, 'inspect-dark', width, 'dark-theme', advisories);
+        }
+        darkCheck.hasErrors = darkErrors > 0;
+        stateCoverage.darkTheme.checked = stateCoverage.darkTheme.frames.length === ctx.widthList.length;
+      } catch (error) { darkCheck.evidenceError = error.message; }
+    }
+
+    if (!hasClickFlag) {
+      for (const tabWidth of ctx.widthList) {
+        const widthTabs = reportsByWidth.get(tabWidth)?.discoveredStates?.tabs;
+        if (!Array.isArray(widthTabs) || !widthTabs.length) continue;
+        const inactiveTabs = [], seenTabSel = new Set();
+        for (const t of widthTabs) {
+          if (!t.selected && t.visible !== false && t.selector && !seenTabSel.has(t.selector)) {
+            seenTabSel.add(t.selector);
+            inactiveTabs.push(t);
+            if (inactiveTabs.length >= 6) break;
+          }
+        }
+        if (!inactiveTabs.length) {
+          stateCoverage.tabs.perWidth.push({ width: tabWidth, total: widthTabs.length, inactive: 0, checked: 0 });
+          continue;
+        }
+        stateCoverage.tabs.totalChecks += inactiveTabs.length;
+        const widthStat = { width: tabWidth, total: widthTabs.length, inactive: inactiveTabs.length, checked: 0 };
+        stateCoverage.tabs.perWidth.push(widthStat);
+        const tabInspectArgs = [];
+        for (let idx = 0; idx < ctx.inspectArgs.length; idx++) {
+          if (ctx.inspectArgs[idx] === '--width') { tabInspectArgs.push('--width', String(tabWidth)); idx++; }
+          else if (ctx.inspectArgs[idx] === '--contract') { idx++; }
+          else tabInspectArgs.push(ctx.inspectArgs[idx]);
+        }
+        if (!tabInspectArgs.includes('--strips-near-click')) tabInspectArgs.push('--strips-near-click');
+        for (let tIdx = 0; tIdx < inactiveTabs.length; tIdx++) {
+          const tab = inactiveTabs[tIdx], n = tIdx + 1;
+          const tabPng = join(ctx.directory, `state-tab-${n}-${tabWidth}.png`);
+          const tabRes = run(process.execPath, [join(ctx.scriptRoot, 'inspect.mjs'), ctx.targetSpec, ...tabInspectArgs, '--click', tab.selector, '--out', tabPng, '--strict'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
+          const tabLog = join(ctx.directory, `inspect-tab-${n}-${tabWidth}.log`);
+          writeFileSync(tabLog, (tabRes.stdout ?? '') + (tabRes.stderr ?? '') + (tabRes.error ? '\n' + tabRes.error.message : ''));
+          const tabCheck = { name: `inspect-tab-${n}-${tabWidth}`, exitCode: tabRes.status ?? null, error: tabRes.error?.message ?? null, signal: tabRes.signal ?? null, log: tabLog };
+          results.push(tabCheck);
+          try {
+            const reportPath = tabPng.replace(/\.png$/, '.json'), report = validateInspectFrame(reportPath, tabPng, tabWidth, ctx.before);
+            const errCount = report.findings.filter(f => f.severity === 'error').length;
+            const revFindings = report.findings.filter(f => f.severity === 'review');
+            tabCheck.hasErrors = errCount > 0;
+            stateFrames.push({
+              state: `tab-${n}`, tabIndex: tab.index, selector: tab.selector, width: tabWidth,
+              height: report.viewport.height, capture: report.capture, screenshot: tabPng,
+              strips: report.strips ?? [], ...(report.stripScope ? { stripScope: report.stripScope } : {}),
+              uncoveredIntervals: report.uncoveredIntervals ?? [],
+              report: reportPath, sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+              errors: errCount, review: revFindings.length, advisory: (report.advisory ?? []).length, reviewFindings: revFindings,
+            });
+            stateCoverage.tabs.frames.push({ index: n, tabIndex: tab.index, selector: tab.selector, text: tab.text, width: tabWidth, screenshot: tabPng, report: reportPath, errors: errCount, review: revFindings.length });
+            stateCoverage.tabs.checked++;
+            widthStat.checked++;
+            for (const f of report.findings) diagnostics.push({ ...f, check: `inspect-tab-${n}-${tabWidth}`, state: `tab-${n}`, width: tabWidth, repair: repairs[f.code] ?? 'Inspect this finding in the tab state PNG and correct confirmed defects.' });
+            collectAdvisoriesFromReport(report, `inspect-tab-${n}-${tabWidth}`, tabWidth, `tab-${n}`, advisories);
+          } catch (error) { tabCheck.evidenceError = error.message; }
+        }
+      }
+    }
+  }
+
+  return finalizeReport(ctx, {
+    results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
+    tokenReport, activeTokenWarnings, stateCoverage,
+  });
+}
+
+// Default (no `run` injected): in-process orchestration over 1 shared Chromium instance (returns Promise<number>).
+// With custom `run` mock (e.g. unit tests): synchronous execution (returns number).
+export function verify(argv, run) {
+  if (typeof run === 'function') return verifyWithRunner(argv, run);
+  return verifyInProcess(argv);
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { process.exitCode = verify(process.argv.slice(2)); } catch (error) { console.error('verify: ' + error.message); process.exitCode = 2; }
+  void (async () => {
+    try { exitClean(await verify(process.argv.slice(2))); }
+    catch (error) { console.error('verify: ' + error.message); exitClean(2); }
+  })();
 }

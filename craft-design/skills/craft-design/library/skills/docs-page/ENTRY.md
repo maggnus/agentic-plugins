@@ -10,7 +10,6 @@ triggers:
   - "guide"
   - "tutorial"
   - "api reference"
-  - "文档"
 craft:
   mode: prototype
   platform: desktop
@@ -68,13 +67,4 @@ Produce a single, three-column documentation page in one HTML file.
 
 ## Output contract
 
-Emit between `<artifact>` tags:
-
-```
-<artifact identifier="docs-slug" type="text/html" title="Docs — Page Title">
-<!doctype html>
-<html>...</html>
-</artifact>
-```
-
-One sentence before the artifact, nothing after.
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

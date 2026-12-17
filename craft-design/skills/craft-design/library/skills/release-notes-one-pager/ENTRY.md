@@ -32,7 +32,7 @@ Produce a single-page release notes document in HTML.
 
 ```
 release-notes-one-pager/
-├── SKILL.md                    ← this file
+├── ENTRY.md                    ← this file
 ├── example.html                ← quality bar and style reference
 ├── assets/
 │   └── template.html           ← local seed file to copy to project index.html
@@ -93,15 +93,6 @@ If release version or date is missing, use `—` and label the field rather than
 
 Run `references/checklist.md`. Every P0 must pass.
 
-### Step 5 — Emit artifact
+### Step 5 — Write the HTML file
 
-Wrap output as:
-
-```
-<artifact identifier="release-notes-one-pager" type="text/html" title="Release Notes">
-<!doctype html>
-<html>...</html>
-</artifact>
-```
-
-One sentence before the artifact. Nothing after `</artifact>`.
+Write the completed self-contained HTML directly to `index.html` and verify it with `verify.mjs`.

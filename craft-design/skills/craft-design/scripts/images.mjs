@@ -14,39 +14,240 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const UA = 'craft-design/1.0 (https://github.com/maggnus/agentic-plugins)';
-const args = process.argv.slice(2);
-const flag = (name, fallback) => { const i = args.indexOf(name); return i >= 0 ? args.splice(i, 2)[1] : fallback; };
-const source = flag('--source', 'commons');
-const limit = Number(flag('--limit', 8));
-const minWidth = Number(flag('--min-width', 1000));
-const max = Number(flag('--max', 1600));
-const nameFlag = flag('--name');
-const [command, ...rest] = args;
+export const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_REDIRECTS = 5;
 
-function usage() {
-  console.error('usage: node images.mjs search "<query>" [--source commons|openverse] [--limit 8] [--min-width 1000]\n'
-    + '       node images.mjs get <ref|url> <artifact-dir> [--name <file-stem>] [--max 1600]');
-  process.exit(2);
+function fatalError(message) {
+  const err = new Error(message);
+  err.noRetry = true;
+  return err;
+}
+
+function parseIpv4(ip) {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const nums = parts.map(p => (/^\d{1,3}$/.test(p) ? Number(p) : NaN));
+  if (nums.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return nums;
+}
+
+export function isBlockedIpv4(ip) {
+  const octets = parseIpv4(ip);
+  if (!octets) return true;
+  const [a, b, c] = octets;
+  if (a === 0) return true;                             // 0.0.0.0/8 ("this" network)
+  if (a === 10) return true;                            // 10.0.0.0/8 (RFC 1918)
+  if (a === 100 && b >= 64 && b <= 127) return true;    // 100.64.0.0/10 (CGNAT)
+  if (a === 127) return true;                           // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true;              // 169.254.0.0/16 (link-local / cloud metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true;     // 172.16.0.0/12 (RFC 1918)
+  if (a === 192 && b === 0 && c === 0) return true;     // 192.0.0.0/24 (IETF protocol)
+  if (a === 192 && b === 0 && c === 2) return true;     // 192.0.2.0/24 (TEST-NET-1)
+  if (a === 192 && b === 168) return true;              // 192.168.0.0/16 (RFC 1918)
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 (benchmark)
+  if (a === 198 && b === 51 && c === 100) return true;  // 198.51.100.0/24 (TEST-NET-2)
+  if (a === 203 && b === 0 && c === 113) return true;   // 203.0.113.0/24 (TEST-NET-3)
+  if (a >= 224) return true;                            // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
+  return false;
+}
+
+function expandIpv6(rawIp) {
+  const ip = rawIp.split('%')[0].toLowerCase();
+  const halves = ip.split('::');
+  if (halves.length > 2) return null;
+  const parsePart = part => {
+    if (!part) return [];
+    const tokens = part.split(':');
+    const out = [];
+    for (let idx = 0; idx < tokens.length; idx++) {
+      const tok = tokens[idx];
+      if (tok.includes('.')) {
+        if (idx !== tokens.length - 1) return null;
+        const v4 = parseIpv4(tok);
+        if (!v4) return null;
+        out.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[\da-f]{1,4}$/.test(tok)) return null;
+        out.push(parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+  const left = parsePart(halves[0]);
+  const right = halves.length === 2 ? parsePart(halves[1]) : [];
+  if (!left || !right) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...Array(missing).fill(0), ...right];
+}
+
+export function isBlockedIpv6(ip) {
+  const g = expandIpv6(ip);
+  if (!g) return true;
+  const allZero = g.every(x => x === 0);
+  if (allZero) return true;                                                     // ::/128 unspecified
+  if (g.slice(0, 7).every(x => x === 0) && g[7] === 1) return true;             // ::1/128 loopback
+  // ::ffff:0:0/96 (IPv4-mapped), ::/96 (IPv4-compatible), or ::ffff:0:0:0/96 (RFC 2765 IPv4-translated)
+  if (
+    (g.slice(0, 5).every(x => x === 0) && (g[5] === 0xffff || g[5] === 0)) ||
+    (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0)
+  ) {
+    const v4 = `${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`;
+    return isBlockedIpv4(v4);
+  }
+  // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
+  if (g[0] === 0x0064 && g[1] === 0xff9b) {
+    if (g[2] === 1) return true;
+    if (g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+      const v4 = `${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`;
+      return isBlockedIpv4(v4);
+    }
+  }
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;   // 100::/64 discard
+  if ((g[0] & 0xfe00) === 0xfc00) return true;                                  // fc00::/7 unique local
+  if ((g[0] & 0xffc0) === 0xfe80) return true;                                  // fe80::/10 link-local
+  if ((g[0] & 0xffc0) === 0xfec0) return true;                                  // fec0::/10 site-local
+  if ((g[0] & 0xff00) === 0xff00) return true;                                  // ff00::/8 multicast
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;                          // 2001:db8::/32 documentation
+  if (g[0] === 0x2001 && g[1] === 0x0000) return true;                          // 2001::/32 Teredo
+  if (g[0] === 0x2002) {                                                        // 2002::/16 6to4
+    const v4 = `${g[1] >> 8}.${g[1] & 0xff}.${g[2] >> 8}.${g[2] & 0xff}`;
+    if (isBlockedIpv4(v4)) return true;
+  }
+  return false;
+}
+
+export function isBlockedIp(ip) {
+  const clean = String(ip ?? '').split('%')[0];
+  const family = isIP(clean);
+  if (family === 4) return isBlockedIpv4(clean);
+  if (family === 6) return isBlockedIpv6(clean);
+  return true;
+}
+
+export async function assertSafeUrl(rawUrl, resolver = lookup) {
+  let u;
+  try { u = new URL(rawUrl); } catch { throw fatalError(`invalid URL: ${rawUrl}`); }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw fatalError(`unsupported URL protocol: ${u.protocol}`);
+  }
+  if (u.username || u.password) {
+    throw fatalError('URLs with embedded credentials are not allowed');
+  }
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === 'metadata.google.internal' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    throw fatalError(`refused private/local host: ${host || '(empty)'}`);
+  }
+  if (isIP(host)) {
+    if (isBlockedIp(host)) throw fatalError(`refused private/loopback/link-local IP: ${host}`);
+    return u;
+  }
+  let records;
+  try {
+    records = await resolver(host, { all: true, verbatim: true });
+  } catch (err) {
+    throw new Error(`DNS lookup failed for ${host}: ${err.message}`);
+  }
+  if (!Array.isArray(records) || !records.length) {
+    throw new Error(`DNS lookup returned no addresses for ${host}`);
+  }
+  for (const rec of records) {
+    if (isBlockedIp(rec.address)) {
+      throw fatalError(`refused host ${host} resolving to private/loopback/link-local IP ${rec.address}`);
+    }
+  }
+  return u;
+}
+
+async function readBoundedBuffer(res, maxBytes = MAX_IMAGE_BYTES) {
+  const cl = res.headers.get('content-length');
+  if (cl !== null) {
+    const expected = Number(cl);
+    if (Number.isFinite(expected) && expected > maxBytes) {
+      await res.body?.cancel().catch(() => {});
+      throw fatalError(`response exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit (${expected} bytes)`);
+    }
+  }
+  if (!res.body) return Buffer.alloc(0);
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of res.body) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.byteLength;
+    if (total > maxBytes) {
+      await res.body?.cancel().catch(() => {});
+      throw fatalError(`response exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit`);
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total);
+}
+
+export async function fetchSafe(url, { json = true, maxBytes = MAX_IMAGE_BYTES, resolver = lookup, fetchImpl = fetch } = {}) {
+  let current = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    await assertSafeUrl(current, resolver);
+    const res = await fetchImpl(current, {
+      headers: { 'User-Agent': UA },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(20000),
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      await res.body?.cancel().catch(() => {});
+      if (!location) throw fatalError(`redirect HTTP ${res.status} without Location header`);
+      if (hop === MAX_REDIRECTS) throw fatalError(`too many redirects (>${MAX_REDIRECTS})`);
+      current = new URL(location, current).href;
+      continue;
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`HTTP ${res.status}`);
+    }
+    if (!json) {
+      const ct = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!ct.startsWith('image/')) {
+        await res.body?.cancel().catch(() => {});
+        throw fatalError(`expected image/* Content-Type, got ${ct || '(none)'}`);
+      }
+      return readBoundedBuffer(res, maxBytes);
+    }
+    const buf = await readBoundedBuffer(res, maxBytes);
+    const data = JSON.parse(buf.toString('utf8'));
+    if (data?.error) throw new Error(data.error.info || data.error.code);
+    return data;
+  }
+  throw fatalError(`too many redirects (>${MAX_REDIRECTS})`);
 }
 
 async function fetchRetry(url, { json = true, tries = 3 } = {}) {
   let last;
   for (let i = 0; i < tries; i++) {
     try {
-      const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20000) });
-      if (res.ok) {
-        if (!json) return Buffer.from(await res.arrayBuffer());
-        const data = await res.json();
-        if (!data.error) return data;
-        last = new Error(data.error.info || data.error.code);
-      } else last = new Error(`HTTP ${res.status}`);
-    } catch (err) { last = err; }
+      return await fetchSafe(url, { json });
+    } catch (err) {
+      if (err?.noRetry) throw err;
+      last = err;
+    }
     await new Promise(ok => setTimeout(ok, 1500 * (i + 1)));
   }
-  throw new Error(`${new URL(url).host}: ${last.message}`);
+  let hostLabel = url;
+  try { hostLabel = new URL(url).host; } catch {}
+  throw new Error(`${hostLabel}: ${last.message}`);
 }
 
 const text = html => String(html ?? '').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/\s+/g, ' ').trim();
@@ -54,7 +255,7 @@ const text = html => String(html ?? '').replace(/<[^>]*>/g, '').replace(/&amp;/g
 const freeLicense = name => /^(cc0|public domain|pd\b|pd-|cc[ -]by(-sa)?[ -][\d.]+)/i.test(name) && !/\b(nc|nd)\b/i.test(name);
 
 const COMMONS = 'https://commons.wikimedia.org/w/api.php?format=json&formatversion=2&action=query';
-async function commonsInfo(titles) {
+async function commonsInfo(titles, max) {
   const url = `${COMMONS}&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=${max}`
     + `&iiextmetadatafilter=LicenseShortName|Artist|LicenseUrl|ObjectName&titles=${encodeURIComponent(titles.join('|'))}`;
   const pages = (await fetchRetry(url)).query?.pages ?? [];
@@ -68,10 +269,10 @@ async function commonsInfo(titles) {
     };
   });
 }
-async function commonsSearch(query) {
+async function commonsSearch(query, { limit, max }) {
   const url = `${COMMONS}&list=search&srnamespace=6&srlimit=${Math.min(limit * 4, 50)}&srsearch=${encodeURIComponent(query)}`;
   const titles = ((await fetchRetry(url)).query?.search ?? []).map(r => r.title).filter(t => /\.(jpe?g|png|webp)$/i.test(t));
-  return titles.length ? commonsInfo(titles) : [];
+  return titles.length ? commonsInfo(titles, max) : [];
 }
 
 const OPENVERSE = 'https://api.openverse.org/v1/images/';
@@ -81,13 +282,14 @@ const openverseItem = r => ({
   licenseUrl: r.license_url ?? '', author: r.creator || 'unknown', page: r.foreign_landing_url, file: r.url,
   fileWidth: r.width, fileHeight: r.height, source: `Openverse (${r.source})`,
 });
-async function openverseSearch(query) {
+async function openverseSearch(query, { limit }) {
   const url = `${OPENVERSE}?q=${encodeURIComponent(query)}&license_type=commercial,modification&page_size=${Math.min(limit * 2, 20)}&mature=false`;
   return ((await fetchRetry(url, { tries: 2 })).results ?? []).map(openverseItem);
 }
 
-async function search(query) {
-  const results = (source === 'openverse' ? await openverseSearch(query) : await commonsSearch(query))
+async function search(query, opts) {
+  const { source, limit, minWidth, max } = opts;
+  const results = (source === 'openverse' ? await openverseSearch(query, { limit }) : await commonsSearch(query, { limit, max }))
     .filter(r => /^image\/(jpeg|png|webp)$/.test(r.mime) && freeLicense(r.license) && (!r.width || r.width >= minWidth))
     .slice(0, limit);
   if (!results.length) {
@@ -112,7 +314,7 @@ function dimensions(path) {
   } catch {}
   return null;
 }
-function shrink(path, width) {
+function shrink(path, width, max) {
   for (const [cmd, argv] of [['sips', ['--resampleWidth', String(max), path]], ['magick', [path, '-resize', `${max}x>`, path]], ['convert', [path, '-resize', `${max}x>`, path]]]) {
     if (width <= max) return true;
     try { execFileSync(cmd, argv, { stdio: 'ignore' }); return true; } catch {}
@@ -120,12 +322,26 @@ function shrink(path, width) {
   return false;
 }
 
-async function get(ref, dir) {
+export function validateOpenverseId(rawId) {
+  const id = String(rawId ?? '');
+  if (!id || id === '.' || id === '..' || !/^[A-Za-z0-9._-]+$/.test(id)) {
+    throw fatalError(`invalid openverse ref: openverse:${id}`);
+  }
+  return id;
+}
+
+async function get(ref, dir, opts) {
+  const { nameFlag, max, usage } = opts;
   if (!ref || !dir) usage();
   let item;
-  if (ref.startsWith('commons:')) [item] = await commonsInfo([ref.slice(8)]);
-  else if (ref.startsWith('openverse:')) item = openverseItem(await fetchRetry(`${OPENVERSE}${ref.slice(10)}/`));
-  else if (/^https?:\/\//.test(ref)) item = { ref, title: '', file: ref, license: '', author: '', page: ref, source: new URL(ref).host };
+  if (ref.startsWith('commons:')) [item] = await commonsInfo([ref.slice(8)], max);
+  else if (ref.startsWith('openverse:')) {
+    const id = validateOpenverseId(ref.slice(10));
+    item = openverseItem(await fetchRetry(`${OPENVERSE}${encodeURIComponent(id)}/`));
+  } else if (/^https?:\/\//i.test(ref)) {
+    const u = await assertSafeUrl(ref);
+    item = { ref, title: '', file: u.href, license: '', author: '', page: u.href, source: u.host };
+  }
   if (!item?.file) throw new Error(`not found: ${ref}`);
   if (item.license && !freeLicense(item.license)) throw new Error(`license ${item.license} does not allow commercial use and modification`);
   const imgDir = join(resolve(dir), 'img');
@@ -138,7 +354,7 @@ async function get(ref, dir) {
   writeFileSync(tmp, await fetchRetry(item.file, { json: false }));
   renameSync(tmp, path);
   let size = dimensions(path) ?? (item.fileWidth ? [item.fileWidth, item.fileHeight] : null);
-  if (size && size[0] > max && shrink(path, size[0])) size = dimensions(path) ?? size;
+  if (size && size[0] > max && shrink(path, size[0], max)) size = dimensions(path) ?? size;
   const rel = `img/${path.slice(imgDir.length + 1)}`;
   const credits = join(imgDir, 'CREDITS.md');
   if (!existsSync(credits)) writeFileSync(credits, '# Image credits\n\n');
@@ -151,11 +367,45 @@ async function get(ref, dir) {
   if (item.license && !/^(cc0|public domain|pd)/i.test(item.license)) console.log(`  visible credit required: ${item.author}, ${item.license}`);
 }
 
-try {
-  if (command === 'search' && rest[0]) await search(rest.join(' '));
-  else if (command === 'get') await get(rest[0], rest[1]);
-  else usage();
-} catch (err) {
-  console.error(`images: ${err.message}`);
-  process.exit(1);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const usage = () => {
+    console.error('usage: node images.mjs search "<query>" [--source commons|openverse] [--limit 8] [--min-width 1000]\n'
+      + '       node images.mjs get <ref|url> <artifact-dir> [--name <file-stem>] [--max 1600]');
+    process.exit(2);
+  };
+  const flag = (name, fallback) => {
+    const i = args.indexOf(name);
+    if (i < 0) return fallback;
+    if (args[i + 1] === undefined || args[i + 1].startsWith('--')) {
+      console.error(`missing value for ${name}`);
+      process.exit(2);
+    }
+    return args.splice(i, 2)[1];
+  };
+  const source = flag('--source', 'commons');
+  const limit = Number(flag('--limit', 8));
+  const minWidth = Number(flag('--min-width', 1000));
+  const max = Number(flag('--max', 1600));
+  const nameFlag = flag('--name');
+  const unknown = args.filter(a => a.startsWith('--'));
+  if (
+    unknown.length ||
+    !['commons', 'openverse'].includes(source) ||
+    !Number.isFinite(limit) || limit < 1 ||
+    !Number.isFinite(minWidth) || minWidth < 0 ||
+    !Number.isFinite(max) || max < 1
+  ) {
+    if (unknown.length) console.error(`unknown option: ${unknown.join(' ')}`);
+    usage();
+  }
+  const [command, ...rest] = args;
+  try {
+    if (command === 'search' && rest[0]) await search(rest.join(' '), { source, limit, minWidth, max });
+    else if (command === 'get') await get(rest[0], rest[1], { nameFlag, max, usage });
+    else usage();
+  } catch (err) {
+    console.error(`images: ${err.message}`);
+    process.exit(1);
+  }
 }

@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // Inspect the same browser state that shot.mjs captures; no second renderer.
 // CLI: node inspect.mjs <file-or-url> [shot options] [--fit] [--strict]
-// Produces a PNG and a .json report per viewport. Review findings need judgment.
-import { spawnSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
+// Produces a PNG and a .json report per viewport. Review findings need judgment;
+// advisory items are non-blocking heuristics.
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { exitClean } from './cdp.mjs';
 
 // Serialized into Chromium. Keep this function independent of module scope.
-export function measureLayout({ fit = false, width = innerWidth, height = innerHeight, maxFindings = 200 } = {}) {
-  const findings = [], seen = new Set(), fontSamples = new Map();
+export function measureLayout({ fit = false, width = innerWidth, height = innerHeight, maxFindings = 200, maxAdvisory = 100 } = {}) {
+  const findings = [], advisory = [], seen = new Set(), seenAdvisory = new Set(), fontSamples = new Map();
   let truncated = false, textCount = 0, complexBackgrounds = 0;
   const style = el => getComputedStyle(el);
   const box = r => ({ x: Math.round(r.x * 10) / 10, y: Math.round(r.y * 10) / 10,
@@ -32,12 +33,31 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     }
     return true;
   };
+  const isSrOnly = el => {
+    for (let p = el; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      const s = style(p);
+      if (s.clip === 'rect(0px, 0px, 0px, 0px)' || /^inset\(\s*50%/i.test(s.clipPath || '')) return true;
+      if ((s.position === 'absolute' || s.position === 'fixed') && /(hidden|clip)/.test(s.overflowX) && /(hidden|clip)/.test(s.overflowY)) {
+        const r = p.getBoundingClientRect();
+        if (r.width <= 1.5 && r.height <= 1.5) return true;
+      }
+    }
+    return false;
+  };
   const add = (code, severity, el, message, evidence = {}, rect = el.getBoundingClientRect()) => {
     const sel = selector(el), key = code + '|' + sel;
     if (seen.has(key)) return;
     seen.add(key);
     if (findings.length >= maxFindings) { truncated = true; return; }
     findings.push({ code, severity, selector: sel,
+      craftId: el.closest('[data-craft-id]')?.getAttribute('data-craft-id') ?? null,
+      message, rect: box(rect), evidence });
+  };
+  const addAdvisory = (code, el, message, evidence = {}, rect = el.getBoundingClientRect()) => {
+    const sel = selector(el), key = code + '|' + sel;
+    if (seenAdvisory.has(key) || advisory.length >= maxAdvisory) return;
+    seenAdvisory.add(key);
+    advisory.push({ code, severity: 'advisory', selector: sel,
       craftId: el.closest('[data-craft-id]')?.getAttribute('data-craft-id') ?? null,
       message, rect: box(rect), evidence });
   };
@@ -113,11 +133,18 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     }
   }
   const occlusion = (el, r, isControl = false) => {
+    const ownCaption = el.localName === 'caption' ? el : el.closest('table > caption');
+    const ownTable = ownCaption ? ownCaption.closest('table') : null;
     const sampleOcclusion = rect => {
       const pts = [.2, .5, .8].map(t => [rect.left + rect.width * t, rect.top + rect.height * .5])
         .filter(([x, y]) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight);
       const blks = pts.map(([x, y]) => document.elementFromPoint(x, y))
-        .filter(top => top && top !== el && !el.contains(top) && !top.contains(el));
+        .filter(top => {
+          if (!top || top === el || el.contains(top) || top.contains(el)) return false;
+          // Avoid false positives when Blink hit-testing on <table><caption> lands on cells/siblings of the same table.
+          if (ownTable && (top === ownTable || ownTable.contains(top))) return false;
+          return true;
+        });
       return { pts, blks };
     };
     if (inViewport(r)) {
@@ -198,7 +225,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const el = node.parentElement;
-    if (!el || !node.textContent.trim() || el.closest('script,style,noscript,svg') || !visible(el)) continue;
+    if (!el || !node.textContent.trim() || el.closest('script,style,noscript,svg') || !visible(el) || isSrOnly(el)) continue;
     textCount++;
     const range = document.createRange(); range.selectNodeContents(node);
     const s = style(el);
@@ -215,7 +242,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
   }
   let internalScrollCount = 0;
   for (const el of document.querySelectorAll('body *')) {
-    if (!visible(el)) continue;
+    if (!visible(el) || isSrOnly(el)) continue;
     const s = style(el), r = el.getBoundingClientRect();
     const scrollX = /^(auto|scroll)$/.test(s.overflowX) && el.scrollWidth > el.clientWidth + 1;
     const scrollY = /^(auto|scroll)$/.test(s.overflowY) && el.scrollHeight > el.clientHeight + 1;
@@ -250,7 +277,24 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
           }
         }
       }
-      if (innerWidth <= 768 && (targetRect.width < 44 || targetRect.height < 44)) add('small-target', 'review', el,
+      // WCAG 2.5.8 Inline exception: links flowing inline inside prose/text blocks are exempt from 44px target size.
+      const proseContainer = el.localName === 'a' && s.display === 'inline'
+        ? el.closest('p, li, td, blockquote, figcaption')
+        : null;
+      let isInlineProseLink = false;
+      if (proseContainer) {
+        if (proseContainer.localName === 'li' && el.closest('nav')) {
+          const nonLinkText = [...proseContainer.childNodes]
+            .filter(n => n !== el && !(n.nodeType === 1 && n.contains(el)))
+            .map(n => n.textContent || '')
+            .join('')
+            .trim();
+          isInlineProseLink = nonLinkText.length > 0;
+        } else {
+          isInlineProseLink = true;
+        }
+      }
+      if (!isInlineProseLink && innerWidth <= 768 && (targetRect.width < 44 || targetRect.height < 44)) add('small-target', 'review', el,
         'Target is smaller than the skill’s 44 px touch guideline; check spacing and the intended platform.');
       if (fit && outside(r)) add('outside-frame', 'error', el, 'Control is outside the required single-screen frame.');
       occlusion(el, r, true);
@@ -322,18 +366,25 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
       }
     }
   }
-  const h1El = [...document.querySelectorAll('h1')].find(el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
+  // Subjective aesthetic heuristics -> non-blocking advisory[] (never fails verify with needs-review).
+  const h1El = [...document.querySelectorAll('h1')].find(el => el.getClientRects().length > 0 && visible(el) && !isSrOnly(el));
   if (h1El && document.querySelectorAll('section, article').length >= 3 && root.scrollHeight > height * 1.2) {
     const firstScreenHeadings = [...document.querySelectorAll('h1, h2')].filter(el => {
       const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && r.top < height && getComputedStyle(el).visibility !== 'hidden';
+      return r.width > 0 && r.height > 0 && r.top < height && visible(el) && !isSrOnly(el);
     });
-    const bodyPara = [...document.querySelectorAll('p')].find(el => el.getBoundingClientRect().height > 0 && el.innerText.trim().length > 0 && getComputedStyle(el).visibility !== 'hidden');
-    if (firstScreenHeadings.length && bodyPara) {
+    const bodyParaSizes = [...document.querySelectorAll('p')]
+      .filter(el => el.getBoundingClientRect().height > 0 && el.innerText.trim().length > 0 && visible(el) && !isSrOnly(el))
+      .map(el => parseFloat(getComputedStyle(el).fontSize) || 0)
+      .filter(px => px > 0)
+      .sort((a, b) => a - b);
+    if (firstScreenHeadings.length && bodyParaSizes.length) {
+      const mid = Math.floor(bodyParaSizes.length / 2);
+      const bodyPx = bodyParaSizes.length % 2 ? bodyParaSizes[mid] : (bodyParaSizes[mid - 1] + bodyParaSizes[mid]) / 2;
       const maxHeadingPx = Math.max(...firstScreenHeadings.map(el => parseFloat(getComputedStyle(el).fontSize) || 0));
-      const bodyPx = parseFloat(getComputedStyle(bodyPara).fontSize) || 16;
       if (bodyPx > 0 && maxHeadingPx / bodyPx < 1.75) {
-        add('flat-hierarchy', 'review', h1El, `Display-to-body ratio (${(maxHeadingPx / bodyPx).toFixed(2)}x) is below 1.75x.`);
+        addAdvisory('flat-hierarchy', h1El, `Display-to-body ratio (${(maxHeadingPx / bodyPx).toFixed(2)}x) is below 1.75x.`,
+          { maxHeadingPx, medianBodyPx: bodyPx, paragraphCount: bodyParaSizes.length });
       }
     }
   }
@@ -341,14 +392,14 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
   for (const el of document.querySelectorAll('body *')) {
     if (crampedCount >= 5) break;
     const s = getComputedStyle(el);
-    if (s.textTransform !== 'uppercase' || s.visibility === 'hidden' || s.display === 'none') continue;
+    if (s.textTransform !== 'uppercase' || s.visibility === 'hidden' || s.display === 'none' || isSrOnly(el)) continue;
     const fs = parseFloat(s.fontSize) || 16;
     if (fs > 14) continue;
     const ls = s.letterSpacing === 'normal' ? 0 : (parseFloat(s.letterSpacing) || 0);
     if (ls >= 0.3) continue;
     const direct = [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim();
     if (direct.replace(/[^\p{L}]/gu, '').length > 6 && el.getClientRects().length > 0) {
-      add('cramped-uppercase', 'review', el, 'Small uppercase text (<=14px) has letter-spacing below 0.3px.');
+      addAdvisory('cramped-uppercase', el, 'Small uppercase text (<=14px) has letter-spacing below 0.3px.');
       crampedCount++;
     }
   }
@@ -373,7 +424,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     for (let i = 0; i < topSections.length; i++) {
       if (isUniformCardGrid(topSections[i])) {
         streak++;
-        if (streak === 3) add('card-grid-monotony', 'review', topSections[i - 2], 'Three or more consecutive sections use uniform multi-column card grids.');
+        if (streak === 3) addAdvisory('card-grid-monotony', topSections[i - 2], 'Three or more consecutive sections use uniform multi-column card grids.');
       } else {
         streak = 0;
       }
@@ -419,7 +470,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
           }
           if (surfaceParent) {
             bleedKeys.add(structKey);
-            add('canvas-bleed-through', 'review', el, 'Nested region inside --surface reuses the outer canvas color; keep it transparent with 1px solid var(--border) dividers or use a subtle --surface-2 (L_bg <= L_surface2 <= L_surface).', { parent: selector(surfaceParent) }, r);
+            addAdvisory('canvas-bleed-through', el, 'Nested region inside --surface reuses the outer canvas color; keep it transparent with 1px solid var(--border) dividers or use a subtle --surface-2 (L_bg <= L_surface2 <= L_surface).', { parent: selector(surfaceParent) }, r);
             bleedCount++;
           }
         }
@@ -442,7 +493,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
           }
           if (elevatedParent) {
             sunkenKeys.add(structKey);
-            add('sunken-inner-surface', 'review', el, 'Nested neutral container inside an elevated card is darker than the page canvas (L_el < L_bg); keep it transparent or use L_bg <= L_surface2 <= L_surface.', { parent: selector(elevatedParent) }, r);
+            addAdvisory('sunken-inner-surface', el, 'Nested neutral container inside an elevated card is darker than the page canvas (L_el < L_bg); keep it transparent or use L_bg <= L_surface2 <= L_surface.', { parent: selector(elevatedParent) }, r);
             sunkenCount++;
           }
         }
@@ -467,7 +518,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
           });
           if (!hasCrispBorder) {
             weakKeys.add(structKey);
-            add('weak-surface-separation', 'review', el, 'Container surface differs from its parent by less than 0.026 OKLab L without a crisp border or shadow.',
+            addAdvisory('weak-surface-separation', el, 'Container surface differs from its parent by less than 0.026 OKLab L without a crisp border or shadow.',
               { deltaL: Math.round(Math.abs(elL - parentL) * 1000) / 1000 }, r);
             weakCount++;
           }
@@ -500,10 +551,28 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
       }
       return null;
     };
-    for (const btn of document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]')) {
-      if (btn.getAttribute('role') === 'tab' || !visible(btn)) continue;
+    const isFilterOrTabGroup = group => {
+      if (!group) return false;
+      const role = (group.getAttribute('role') || '').toLowerCase();
+      if (['tablist', 'radiogroup', 'listbox', 'menu', 'menubar'].includes(role)) return true;
+      if (group.hasAttribute('data-filters') || group.hasAttribute('data-filter-group') || group.hasAttribute('data-tabs')) return true;
+      const hint = `${group.getAttribute('aria-label') || ''} ${typeof group.className === 'string' ? group.className : ''} ${group.id || ''}`;
+      return /\b(?:filters?|filter-bar|filter-group|segmented|tabs?|tablist|chips?|pills?|toggles?|view-switch(?:er)?|sort-bar)\b/i.test(hint);
+    };
+    const isFilterOrTabControl = btn => {
+      const role = (btn.getAttribute('role') || '').toLowerCase();
+      if (['tab', 'radio', 'switch', 'option', 'menuitem', 'checkbox'].includes(role)) return true;
+      if (btn.hasAttribute('aria-pressed') || btn.hasAttribute('aria-selected') || btn.hasAttribute('aria-checked')) return true;
+      if (btn.hasAttribute('data-filter') || btn.hasAttribute('data-tab') || btn.hasAttribute('data-view')) return true;
+      if (btn.closest('[role="tablist"], [role="radiogroup"], [role="listbox"], [role="menu"], [data-tabs], .tabs, [data-filters], [data-filter-group]')) return true;
+      return isFilterOrTabGroup(btn.parentElement);
+    };
+    for (const btn of document.querySelectorAll('button, a[href], [role="button"], input[type="submit"], input[type="button"]')) {
+      if (!visible(btn) || isFilterOrTabControl(btn)) continue;
       const br = btn.getBoundingClientRect();
       if (br.height < 34 || br.width < 110) continue;
+      // Exclude full-card wrapper links from button CTA detection.
+      if (btn.localName === 'a' && (br.height > 96 || btn.querySelector('h1, h2, h3, h4, article, section, table'))) continue;
       const btnBg = colour(style(btn).backgroundColor);
       if (btnBg[3] < 0.85) continue;
       const containerL = bgLOf(btn.parentElement);
@@ -521,7 +590,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
         const dist = Math.hypot(dx, dy);
         if (sameParent || (sameCard && dist <= 28)) {
           const target = (sameParent ? a.parent : a.card) || b.btn;
-          if (!reportedGroups.has(target)) {
+          if (!reportedGroups.has(target) && !isFilterOrTabGroup(target)) {
             reportedGroups.add(target);
             add('competing-solid-actions', 'review', target, 'Multiple solid high-contrast action buttons appear in the same group; keep at most one solid CTA and outline secondary/destructive buttons.');
             competingCount++;
@@ -531,222 +600,393 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     }
   }
   let primSvgCount = 0, svgOverlapCount = 0, svgCollisionCount = 0;
-    const segHitsBox = (seg, x1, y1, x2, y2) => {
-      const dx = seg.x2 - seg.x1, dy = seg.y2 - seg.y1;
-      let t0 = 0, t1 = 1;
-      const clip = (p, q) => {
-        if (p === 0) return q >= 0;
-        const r = q / p;
-        if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
-        else { if (r < t0) return false; if (r < t1) t1 = r; }
-        return true;
-      };
-      return clip(-dx, seg.x1 - x1) && clip(dx, x2 - seg.x1) && clip(-dy, seg.y1 - y1) && clip(dy, y2 - seg.y1);
+  const segHitsBox = (seg, x1, y1, x2, y2) => {
+    const dx = seg.x2 - seg.x1, dy = seg.y2 - seg.y1;
+    let t0 = 0, t1 = 1;
+    const clip = (p, q) => {
+      if (p === 0) return q >= 0;
+      const r = q / p;
+      if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+      else { if (r < t0) return false; if (r < t1) t1 = r; }
+      return true;
     };
-    for (const svg of document.querySelectorAll('svg')) {
-      if (svg.getAttribute('aria-hidden') === 'true' || !visible(svg)) continue;
-      const sr = svg.getBoundingClientRect();
-      if (sr.width < 100 || sr.height < 40) continue;
-      if (primSvgCount < 3) {
-        let flaggedPrim = false;
-        if (sr.width >= 220 && sr.height >= 130) {
-          const primitives = svg.querySelectorAll('path, line, polyline, polygon, rect, circle, ellipse, text, use').length;
-          if (primitives < 12) {
-            add('primitive-svg', 'review', svg, `Large diagram/chart SVG has only ${primitives} primitives; enrich with gridlines, stroke hierarchy, hatching/bands, and callouts.`, { primitives }, sr);
+    return clip(-dx, seg.x1 - x1) && clip(dx, x2 - seg.x1) && clip(-dy, seg.y1 - y1) && clip(dy, y2 - seg.y1);
+  };
+  for (const svg of document.querySelectorAll('svg')) {
+    if (svg.getAttribute('aria-hidden') === 'true' || !visible(svg)) continue;
+    const sr = svg.getBoundingClientRect();
+    if (sr.width < 100 || sr.height < 40) continue;
+    if (primSvgCount < 3) {
+      let flaggedPrim = false;
+      if (sr.width >= 220 && sr.height >= 130) {
+        const primitives = svg.querySelectorAll('path, line, polyline, polygon, rect, circle, ellipse, text, use').length;
+        if (primitives < 12) {
+          addAdvisory('primitive-svg', svg, `Large diagram/chart SVG has only ${primitives} primitives; enrich with gridlines, stroke hierarchy, hatching/bands, and callouts.`, { primitives }, sr);
+          primSvgCount++; flaggedPrim = true;
+        } else {
+          const rects = svg.querySelectorAll('rect').length;
+          const nonRectShapes = svg.querySelectorAll('path, circle, ellipse, polygon, polyline').length;
+          const lines = svg.querySelectorAll('line').length;
+          const geoCount = rects + nonRectShapes + lines;
+          if (geoCount > 0 && rects / geoCount > 0.8 && nonRectShapes === 0 && lines < 3) {
+            addAdvisory('primitive-svg', svg, 'Large diagram/chart SVG is box-only (mostly <rect> without paths, curves, circles, or >= 3 lines); enrich with structural geometry.', { rects, geoCount, lines }, sr);
             primSvgCount++; flaggedPrim = true;
-          } else {
-            const rects = svg.querySelectorAll('rect').length;
-            const nonRectShapes = svg.querySelectorAll('path, circle, ellipse, polygon, polyline').length;
-            const lines = svg.querySelectorAll('line').length;
-            const geoCount = rects + nonRectShapes + lines;
-            if (geoCount > 0 && rects / geoCount > 0.8 && nonRectShapes === 0 && lines < 3) {
-              add('primitive-svg', 'review', svg, 'Large diagram/chart SVG is box-only (mostly <rect> without paths, curves, circles, or >= 3 lines); enrich with structural geometry.', { rects, geoCount, lines }, sr);
-              primSvgCount++; flaggedPrim = true;
-            }
-          }
-        }
-        if (!flaggedPrim) {
-          const vb = svg.viewBox?.baseVal;
-          const scale = vb && vb.width > 0 && vb.height > 0 ? Math.min(sr.width / vb.width, sr.height / vb.height) : 1;
-          for (const t of svg.querySelectorAll('text')) {
-            if (t.closest('svg') !== svg || !t.textContent?.trim() || !visible(t)) continue;
-            const tr = t.getBoundingClientRect();
-            if (tr.width <= 0 || tr.height <= 0) continue;
-            const fsAttr = parseFloat(style(t).fontSize) || 0;
-            const screenFs = fsAttr > 0 ? fsAttr * scale : tr.height;
-            const effectivePx = Math.min(screenFs, tr.height);
-            if (effectivePx < 9.5) {
-              add('primitive-svg', 'review', svg, `SVG contains unreadable tiny <text> label (~${Math.round(effectivePx * 10) / 10}px < 9.5px).`, { text: t.textContent.trim().slice(0, 40), screenFontPx: Math.round(screenFs * 10) / 10 }, sr);
-              primSvgCount++;
-              break;
-            }
           }
         }
       }
-      if (sr.width >= 180 && sr.height >= 80 && (svgOverlapCount < 3 || svgCollisionCount < 3)) {
-        const textNodes = [];
+      if (!flaggedPrim) {
+        const vb = svg.viewBox?.baseVal;
+        const scale = vb && vb.width > 0 && vb.height > 0 ? Math.min(sr.width / vb.width, sr.height / vb.height) : 1;
         for (const t of svg.querySelectorAll('text')) {
           if (t.closest('svg') !== svg || !t.textContent?.trim() || !visible(t)) continue;
           const tr = t.getBoundingClientRect();
-          if (tr.width > 0 && tr.height > 0) {
-            const ts = style(t);
-            const poFirst = (ts.paintOrder || '').trim().toLowerCase().split(/\s+/)[0];
-            const ctm = typeof t.getScreenCTM === 'function' ? t.getScreenCTM() : null;
-            const ctmScale = ctm ? Math.min(Math.hypot(ctm.a, ctm.b), Math.hypot(ctm.c, ctm.d)) : 1;
-            const haloW = (parseFloat(ts.strokeWidth) || 0) * (ctmScale > 0 ? ctmScale : 1);
-            const haloOp = parseFloat(ts.strokeOpacity);
-            let textAncestorOp = 1;
-            for (let p = t; p && p !== svg.parentElement; p = p.parentElement) {
-              const po = parseFloat(style(p).opacity);
-              if (!Number.isNaN(po)) textAncestorOp *= po;
-            }
-            const strokeCol = ts.stroke && ts.stroke !== 'none' && ts.stroke !== 'transparent' ? colour(ts.stroke) : null;
-            const fillCol = ts.fill && ts.fill !== 'none' && ts.fill !== 'transparent' ? colour(ts.fill) : null;
-            const haloAlpha = strokeCol ? strokeCol[3] * (Number.isNaN(haloOp) ? 1 : haloOp) * textAncestorOp : 0;
-            const noDash = !ts.strokeDasharray || ts.strokeDasharray === 'none';
-            const distinctColor = Boolean(strokeCol && (!fillCol || Math.abs(strokeCol[0] - fillCol[0]) + Math.abs(strokeCol[1] - fillCol[1]) + Math.abs(strokeCol[2] - fillCol[2]) > 24));
-            const hasStrokeHalo = poFirst === 'stroke' && haloW >= 2 && haloAlpha >= 0.85 && noDash && distinctColor;
-            textNodes.push({ el: t, r: tr, text: t.textContent.trim().slice(0, 40), hasStrokeHalo });
-          }
-        }
-        if (svgOverlapCount < 3 && textNodes.length >= 2) {
-          let overlapped = false;
-          for (let i = 0; i < textNodes.length && !overlapped; i++) {
-            for (let j = i + 1; j < textNodes.length; j++) {
-              const a = textNodes[i].r, b = textNodes[j].r;
-              const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-              const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-              if (ox > 3 && oy > 3) {
-                add('svg-label-overlap', 'review', svg, 'Two SVG <text> labels overlap each other.', { first: textNodes[i].text, second: textNodes[j].text, overlapX: Math.round(ox * 10) / 10, overlapY: Math.round(oy * 10) / 10 }, sr);
-                svgOverlapCount++;
-                overlapped = true;
-                break;
-              }
-            }
-          }
-        }
-        if (svgCollisionCount < 3 && textNodes.length >= 1) {
-          const rectInfos = [];
-          for (const rect of svg.querySelectorAll('rect')) {
-            if (rect.closest('svg') !== svg || !visible(rect)) continue;
-            const rr = rect.getBoundingClientRect();
-            if (rr.width <= 0 || rr.height <= 0) continue;
-            const rs = style(rect);
-            const fillOp = parseFloat(rs.fillOpacity);
-            let ancestorOp = 1;
-            for (let p = rect; p && p !== svg.parentElement; p = p.parentElement) {
-              const po = parseFloat(style(p).opacity);
-              if (!Number.isNaN(po)) ancestorOp *= po;
-            }
-            const fillAlpha = colour(rs.fill)[3] * (Number.isNaN(fillOp) ? 1 : fillOp) * ancestorOp;
-            const opaqueFill = Boolean(rs.fill && rs.fill !== 'none' && rs.fill !== 'transparent' && rs.fill !== 'rgba(0, 0, 0, 0)' && fillAlpha >= 0.85);
-            const strokeW = parseFloat(rs.strokeWidth) || 0;
-            const strokeOp = parseFloat(rs.strokeOpacity);
-            const strokeAlpha = rs.stroke && rs.stroke !== 'none' && rs.stroke !== 'transparent'
-              ? colour(rs.stroke)[3] * (Number.isNaN(strokeOp) ? 1 : strokeOp) * ancestorOp : 0;
-            const hasStroke = Boolean(strokeW > 0 && strokeAlpha > 0.25);
-            rectInfos.push({ el: rect, r: rr, opaqueFill, hasStroke });
-          }
-          const lineSegs = [];
-          for (const line of svg.querySelectorAll('line')) {
-            if (line.closest('svg') !== svg || !visible(line)) continue;
-            const ls = style(line);
-            const strokeW = parseFloat(ls.strokeWidth) || 0;
-            const strokeOp = parseFloat(ls.strokeOpacity);
-            let lineAncestorOp = 1;
-            for (let p = line; p && p !== svg.parentElement; p = p.parentElement) {
-              const po = parseFloat(style(p).opacity);
-              if (!Number.isNaN(po)) lineAncestorOp *= po;
-            }
-            if (!ls.stroke || ls.stroke === 'none' || ls.stroke === 'transparent' || strokeW <= 0) continue;
-            const strokeAlpha = colour(ls.stroke)[3] * (Number.isNaN(strokeOp) ? 1 : strokeOp) * lineAncestorOp;
-            if (strokeAlpha < 0.4) continue;
-            if (ls.strokeDasharray && ls.strokeDasharray !== 'none') continue;
-            const ctm = typeof line.getScreenCTM === 'function' ? line.getScreenCTM() : null;
-            if (!ctm) continue;
-            const lx1 = line.x1?.baseVal?.value ?? 0, ly1 = line.y1?.baseVal?.value ?? 0;
-            const lx2 = line.x2?.baseVal?.value ?? 0, ly2 = line.y2?.baseVal?.value ?? 0;
-            const x1 = ctm.a * lx1 + ctm.c * ly1 + ctm.e, y1 = ctm.b * lx1 + ctm.d * ly1 + ctm.f;
-            const x2 = ctm.a * lx2 + ctm.c * ly2 + ctm.e, y2 = ctm.b * lx2 + ctm.d * ly2 + ctm.f;
-            if (Math.hypot(x2 - x1, y2 - y1) > 20) lineSegs.push({ el: line, x1, y1, x2, y2 });
-          }
-          for (const tn of textNodes) {
-            const labelPills = rectInfos.filter(ri => ri.opaqueFill &&
-              ri.r.left <= tn.r.left + 1 && ri.r.right >= tn.r.right - 1 &&
-              ri.r.top <= tn.r.top + 1 && ri.r.bottom >= tn.r.bottom - 1 &&
-              Boolean(ri.el.compareDocumentPosition(tn.el) & Node.DOCUMENT_POSITION_FOLLOWING));
-            const shielded = obstacleEl =>
-              (tn.hasStrokeHalo && Boolean(obstacleEl.compareDocumentPosition(tn.el) & Node.DOCUMENT_POSITION_FOLLOWING)) ||
-              labelPills.some(pill => Boolean(obstacleEl.compareDocumentPosition(pill.el) & Node.DOCUMENT_POSITION_FOLLOWING));
-            let hit = null;
-            for (const ri of rectInfos) {
-              if (!ri.hasStroke || ri.r.width < 16 || ri.r.height < 16) continue;
-              if (ri.r.width >= sr.width * 0.96 && ri.r.height >= sr.height * 0.96) continue;
-              if (shielded(ri.el)) continue;
-              if (tn.r.right <= ri.r.left + 1 || tn.r.left >= ri.r.right - 1 || tn.r.bottom <= ri.r.top + 1 || tn.r.top >= ri.r.bottom - 1) continue;
-              if (tn.r.left >= ri.r.left + 1 && tn.r.right <= ri.r.right - 1 && tn.r.top >= ri.r.top + 1 && tn.r.bottom <= ri.r.bottom - 1) continue;
-              const hitsHorizWall = (tn.r.left < ri.r.left - 0.5 && tn.r.right > ri.r.left + 2) || (tn.r.left < ri.r.right - 2 && tn.r.right > ri.r.right + 0.5);
-              const hitsVertWall = (tn.r.top < ri.r.top - 0.5 && tn.r.bottom > ri.r.top + 2) || (tn.r.top < ri.r.bottom - 2 && tn.r.bottom > ri.r.bottom + 0.5);
-              if (hitsHorizWall || hitsVertWall) {
-                hit = { kind: 'rect-border', text: tn.text };
-                break;
-              }
-            }
-            if (!hit && lineSegs.length) {
-              const cx1 = tn.r.left + Math.min(4, tn.r.width * 0.2), cx2 = tn.r.right - Math.min(4, tn.r.width * 0.2);
-              const cy1 = tn.r.top + Math.min(3, tn.r.height * 0.2), cy2 = tn.r.bottom - Math.min(3, tn.r.height * 0.2);
-              if (cx2 > cx1 && cy2 > cy1 && lineSegs.some(seg => !shielded(seg.el) && segHitsBox(seg, cx1, cy1, cx2, cy2))) {
-                hit = { kind: 'solid-line', text: tn.text };
-              }
-            }
-            if (hit) {
-              add('svg-label-collision', 'review', svg, 'SVG <text> label crosses a structural <rect> border or solid <line> without an opaque <rect> pill or paint-order: stroke halo.', hit, sr);
-              svgCollisionCount++;
-              break;
-            }
+          if (tr.width <= 0 || tr.height <= 0) continue;
+          const fsAttr = parseFloat(style(t).fontSize) || 0;
+          const screenFs = fsAttr > 0 ? fsAttr * scale : tr.height;
+          const effectivePx = Math.min(screenFs, tr.height);
+          if (effectivePx < 9.5) {
+            addAdvisory('primitive-svg', svg, `SVG contains unreadable tiny <text> label (~${Math.round(effectivePx * 10) / 10}px < 9.5px).`, { text: t.textContent.trim().slice(0, 40), screenFontPx: Math.round(screenFs * 10) / 10 }, sr);
+            primSvgCount++;
+            break;
           }
         }
       }
     }
+    if (sr.width >= 180 && sr.height >= 80 && (svgOverlapCount < 3 || svgCollisionCount < 3)) {
+      const textNodes = [];
+      for (const t of svg.querySelectorAll('text')) {
+        if (t.closest('svg') !== svg || !t.textContent?.trim() || !visible(t)) continue;
+        const tr = t.getBoundingClientRect();
+        if (tr.width > 0 && tr.height > 0) {
+          const ts = style(t);
+          const poFirst = (ts.paintOrder || '').trim().toLowerCase().split(/\s+/)[0];
+          const ctm = typeof t.getScreenCTM === 'function' ? t.getScreenCTM() : null;
+          const ctmScale = ctm ? Math.min(Math.hypot(ctm.a, ctm.b), Math.hypot(ctm.c, ctm.d)) : 1;
+          const haloW = (parseFloat(ts.strokeWidth) || 0) * (ctmScale > 0 ? ctmScale : 1);
+          const haloOp = parseFloat(ts.strokeOpacity);
+          let textAncestorOp = 1;
+          for (let p = t; p && p !== svg.parentElement; p = p.parentElement) {
+            const po = parseFloat(style(p).opacity);
+            if (!Number.isNaN(po)) textAncestorOp *= po;
+          }
+          const strokeCol = ts.stroke && ts.stroke !== 'none' && ts.stroke !== 'transparent' ? colour(ts.stroke) : null;
+          const fillCol = ts.fill && ts.fill !== 'none' && ts.fill !== 'transparent' ? colour(ts.fill) : null;
+          const haloAlpha = strokeCol ? strokeCol[3] * (Number.isNaN(haloOp) ? 1 : haloOp) * textAncestorOp : 0;
+          const noDash = !ts.strokeDasharray || ts.strokeDasharray === 'none';
+          const distinctColor = Boolean(strokeCol && (!fillCol || Math.abs(strokeCol[0] - fillCol[0]) + Math.abs(strokeCol[1] - fillCol[1]) + Math.abs(strokeCol[2] - fillCol[2]) > 24));
+          const hasStrokeHalo = poFirst === 'stroke' && haloW >= 2 && haloAlpha >= 0.85 && noDash && distinctColor;
+          textNodes.push({ el: t, r: tr, text: t.textContent.trim().slice(0, 40), hasStrokeHalo });
+        }
+      }
+      if (svgOverlapCount < 3 && textNodes.length >= 2) {
+        let overlapped = false;
+        for (let i = 0; i < textNodes.length && !overlapped; i++) {
+          for (let j = i + 1; j < textNodes.length; j++) {
+            const a = textNodes[i].r, b = textNodes[j].r;
+            const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+            const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+            if (ox > 3 && oy > 3) {
+              add('svg-label-overlap', 'review', svg, 'Two SVG <text> labels overlap each other.', { first: textNodes[i].text, second: textNodes[j].text, overlapX: Math.round(ox * 10) / 10, overlapY: Math.round(oy * 10) / 10 }, sr);
+              svgOverlapCount++;
+              overlapped = true;
+              break;
+            }
+          }
+        }
+      }
+      if (svgCollisionCount < 3 && textNodes.length >= 1) {
+        const rectInfos = [];
+        for (const rect of svg.querySelectorAll('rect')) {
+          if (rect.closest('svg') !== svg || !visible(rect)) continue;
+          const rr = rect.getBoundingClientRect();
+          if (rr.width <= 0 || rr.height <= 0) continue;
+          const rs = style(rect);
+          const fillOp = parseFloat(rs.fillOpacity);
+          let ancestorOp = 1;
+          for (let p = rect; p && p !== svg.parentElement; p = p.parentElement) {
+            const po = parseFloat(style(p).opacity);
+            if (!Number.isNaN(po)) ancestorOp *= po;
+          }
+          const fillAlpha = colour(rs.fill)[3] * (Number.isNaN(fillOp) ? 1 : fillOp) * ancestorOp;
+          const opaqueFill = Boolean(rs.fill && rs.fill !== 'none' && rs.fill !== 'transparent' && rs.fill !== 'rgba(0, 0, 0, 0)' && fillAlpha >= 0.85);
+          const strokeW = parseFloat(rs.strokeWidth) || 0;
+          const strokeOp = parseFloat(rs.strokeOpacity);
+          const strokeAlpha = rs.stroke && rs.stroke !== 'none' && rs.stroke !== 'transparent'
+            ? colour(rs.stroke)[3] * (Number.isNaN(strokeOp) ? 1 : strokeOp) * ancestorOp : 0;
+          const hasStroke = Boolean(strokeW > 0 && strokeAlpha > 0.25);
+          rectInfos.push({ el: rect, r: rr, opaqueFill, hasStroke });
+        }
+        const lineSegs = [];
+        for (const line of svg.querySelectorAll('line')) {
+          if (line.closest('svg') !== svg || !visible(line)) continue;
+          const ls = style(line);
+          const strokeW = parseFloat(ls.strokeWidth) || 0;
+          const strokeOp = parseFloat(ls.strokeOpacity);
+          let lineAncestorOp = 1;
+          for (let p = line; p && p !== svg.parentElement; p = p.parentElement) {
+            const po = parseFloat(style(p).opacity);
+            if (!Number.isNaN(po)) lineAncestorOp *= po;
+          }
+          if (!ls.stroke || ls.stroke === 'none' || ls.stroke === 'transparent' || strokeW <= 0) continue;
+          const strokeAlpha = colour(ls.stroke)[3] * (Number.isNaN(strokeOp) ? 1 : strokeOp) * lineAncestorOp;
+          if (strokeAlpha < 0.4) continue;
+          if (ls.strokeDasharray && ls.strokeDasharray !== 'none') continue;
+          const ctm = typeof line.getScreenCTM === 'function' ? line.getScreenCTM() : null;
+          if (!ctm) continue;
+          const lx1 = line.x1?.baseVal?.value ?? 0, ly1 = line.y1?.baseVal?.value ?? 0;
+          const lx2 = line.x2?.baseVal?.value ?? 0, ly2 = line.y2?.baseVal?.value ?? 0;
+          const x1 = ctm.a * lx1 + ctm.c * ly1 + ctm.e, y1 = ctm.b * lx1 + ctm.d * ly1 + ctm.f;
+          const x2 = ctm.a * lx2 + ctm.c * ly2 + ctm.e, y2 = ctm.b * lx2 + ctm.d * ly2 + ctm.f;
+          if (Math.hypot(x2 - x1, y2 - y1) > 20) lineSegs.push({ el: line, x1, y1, x2, y2 });
+        }
+        for (const tn of textNodes) {
+          const labelPills = rectInfos.filter(ri => ri.opaqueFill &&
+            ri.r.left <= tn.r.left + 1 && ri.r.right >= tn.r.right - 1 &&
+            ri.r.top <= tn.r.top + 1 && ri.r.bottom >= tn.r.bottom - 1 &&
+            Boolean(ri.el.compareDocumentPosition(tn.el) & Node.DOCUMENT_POSITION_FOLLOWING));
+          const shielded = obstacleEl =>
+            (tn.hasStrokeHalo && Boolean(obstacleEl.compareDocumentPosition(tn.el) & Node.DOCUMENT_POSITION_FOLLOWING)) ||
+            labelPills.some(pill => Boolean(obstacleEl.compareDocumentPosition(pill.el) & Node.DOCUMENT_POSITION_FOLLOWING));
+          let hit = null;
+          for (const ri of rectInfos) {
+            if (!ri.hasStroke || ri.r.width < 16 || ri.r.height < 16) continue;
+            if (ri.r.width >= sr.width * 0.96 && ri.r.height >= sr.height * 0.96) continue;
+            if (shielded(ri.el)) continue;
+            if (tn.r.right <= ri.r.left + 1 || tn.r.left >= ri.r.right - 1 || tn.r.bottom <= ri.r.top + 1 || tn.r.top >= ri.r.bottom - 1) continue;
+            if (tn.r.left >= ri.r.left + 1 && tn.r.right <= ri.r.right - 1 && tn.r.top >= ri.r.top + 1 && tn.r.bottom <= ri.r.bottom - 1) continue;
+            const hitsHorizWall = (tn.r.left < ri.r.left - 0.5 && tn.r.right > ri.r.left + 2) || (tn.r.left < ri.r.right - 2 && tn.r.right > ri.r.right + 0.5);
+            const hitsVertWall = (tn.r.top < ri.r.top - 0.5 && tn.r.bottom > ri.r.top + 2) || (tn.r.top < ri.r.bottom - 2 && tn.r.bottom > ri.r.bottom + 0.5);
+            if (hitsHorizWall || hitsVertWall) {
+              hit = { kind: 'rect-border', text: tn.text };
+              break;
+            }
+          }
+          if (!hit && lineSegs.length) {
+            const cx1 = tn.r.left + Math.min(4, tn.r.width * 0.2), cx2 = tn.r.right - Math.min(4, tn.r.width * 0.2);
+            const cy1 = tn.r.top + Math.min(3, tn.r.height * 0.2), cy2 = tn.r.bottom - Math.min(3, tn.r.height * 0.2);
+            if (cx2 > cx1 && cy2 > cy1 && lineSegs.some(seg => !shielded(seg.el) && segHitsBox(seg, cx1, cy1, cx2, cy2))) {
+              hit = { kind: 'solid-line', text: tn.text };
+            }
+          }
+          if (hit) {
+            add('svg-label-collision', 'review', svg, 'SVG <text> label crosses a structural <rect> border or solid <line> without an opaque <rect> pill or paint-order: stroke halo.', hit, sr);
+            svgCollisionCount++;
+            break;
+          }
+        }
+      }
+    }
+  }
   if (root.scrollWidth > width + 1) add('horizontal-overflow', 'error', root, 'Document is wider than the requested viewport.',
     { scrollWidth: root.scrollWidth, viewportWidth: width });
   if (fit && root.scrollHeight > height + 1) add('vertical-overflow', 'error', root, 'Document is taller than the required frame.',
     { scrollHeight: root.scrollHeight, viewportHeight: height });
   let hasDarkCss = false;
-  const scanDarkRules = list => {
+  const fontFaceSources = [];
+  const scanSheetRules = list => {
     for (const rule of list || []) {
-      if (hasDarkCss) return;
-      if (rule instanceof CSSStyleRule && /\[data-theme\s*=\s*["']?dark["']?\]/i.test(rule.selectorText) && rule.style.length > 0) {
-        hasDarkCss = true; return;
+      if (rule instanceof CSSStyleRule && !hasDarkCss && /\[data-theme\s*=\s*["']?dark["']?\]/i.test(rule.selectorText) && rule.style.length > 0) {
+        hasDarkCss = true;
+      } else if (rule instanceof CSSFontFaceRule) {
+        const fam = (rule.style.getPropertyValue('font-family') || '').trim().replace(/^["']|["']$/g, '');
+        const src = rule.style.getPropertyValue('src') || '';
+        fontFaceSources.push({ family: fam, src });
       }
-      if (rule.cssRules) scanDarkRules(rule.cssRules);
+      if (rule.cssRules) scanSheetRules(rule.cssRules);
     }
   };
   for (const sheet of document.styleSheets) {
-    try { scanDarkRules(sheet.cssRules); } catch {}
-    if (hasDarkCss) break;
+    try { scanSheetRules(sheet.cssRules); } catch {}
   }
   const hasThemeToggle = Boolean(document.querySelector('[data-theme-toggle], [data-set-theme], button[aria-label*="dark" i], button[aria-label*="theme" i], button[aria-label*="тема" i], button[aria-label*="темн" i], button[aria-label*="тёмн" i]'));
   const tabSeen = new Set(), tabs = [];
   for (const el of document.querySelectorAll('[role="tab"], [role="tablist"] button, .tabs button, [data-tabs] button, button[aria-controls], button[data-tab], button[data-view], a[role="tab"]')) {
     if (tabSeen.has(el)) continue;
     tabSeen.add(el);
+    const hasExplicitTabSignal =
+      el.getAttribute('role') === 'tab' ||
+      el.hasAttribute('aria-selected') ||
+      el.hasAttribute('data-tab') ||
+      el.hasAttribute('data-view') ||
+      Boolean(el.closest('[role="tablist"], .tabs, [data-tabs]'));
+    if (!hasExplicitTabSignal) {
+      const ctrlIds = (el.getAttribute('aria-controls') || '').trim().split(/\s+/).filter(Boolean);
+      const controlsTabpanel = ctrlIds.some(id => document.getElementById(id)?.getAttribute('role') === 'tabpanel');
+      if (!controlsTabpanel) continue;
+    }
     const selected = el.getAttribute('aria-selected') === 'true' || el.classList.contains('active') || el.classList.contains('is-active') || el.getAttribute('data-state') === 'active' || el.getAttribute('aria-pressed') === 'true';
     tabs.push({ index: tabs.length, text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 80), selector: selector(el), selected, visible: visible(el) });
   }
   return { viewport: { width, height }, layoutViewport: { width: innerWidth, height: innerHeight }, document: { width: root.scrollWidth, height: root.scrollHeight },
-    fit, findings, truncated, discoveredStates: { hasDarkTheme: hasDarkCss || hasThemeToggle, tabs }, coverage: { textNodes: textCount, complexBackgroundsSkipped: complexBackgrounds },
+    fit, findings, advisory, truncated, discoveredStates: { hasDarkTheme: hasDarkCss || hasThemeToggle, tabs }, coverage: { textNodes: textCount, complexBackgroundsSkipped: complexBackgrounds },
     fontSamples: [...fontSamples.values()], fontFaces: [...document.fonts].map(f => ({ family: f.family, status: f.status, weight: f.weight })),
+    fontFaceSources,
     limitations: ['Heuristic text/box checks, not a complete accessibility or visual-quality audit.',
       'Occlusion samples visible hit targets; transparent and pointer-events:none overlays may need manual review.',
       'Text metrics are not glyph outlines; small vertical excess is tolerated.',
-      'Shadow DOM, iframe contents, canvas/SVG text, pseudo-elements, complex backgrounds and images of text need manual review.'] };
+      'Shadow DOM, iframe contents, canvas text, pseudo-elements, complex backgrounds and images of text need manual review.'] };
 }
 
-export async function inspectPage(send, options) {
-  const result = await send('Runtime.evaluate', { expression: `(${measureLayout.toString()})(${JSON.stringify(options)})`, returnByValue: true });
+export async function checkTabKeyboard(send, report) {
+  report.discoveredStates.tabKeyboard = { applicable: false, tested: false, passed: null, tablists: [] };
+  try {
+    const tabSetup = await send('Runtime.evaluate', {
+      expression: `(() => {
+        const isVis = el => {
+          if (!el.getClientRects().length) return false;
+          for (let p = el; p; p = p.parentElement) {
+            const s = getComputedStyle(p);
+            if (s.visibility === 'hidden' || s.visibility === 'collapse' || Number(s.opacity) === 0 || s.contentVisibility === 'hidden') return false;
+          }
+          return true;
+        };
+        const sel = el => {
+          if (el.id) return '#' + CSS.escape(el.id);
+          const parts = [];
+          for (let p = el; p && p.nodeType === 1; p = p.parentElement) {
+            const tag = p.localName;
+            const sibs = p.parentElement ? [...p.parentElement.children].filter(e => e.localName === tag) : [p];
+            parts.unshift(tag + (sibs.length > 1 ? ':nth-of-type(' + (sibs.indexOf(p) + 1) + ')' : ''));
+            if (p === document.body) break;
+          }
+          return parts.join(' > ');
+        };
+        const lists = [];
+        for (const list of document.querySelectorAll('[role="tablist"]')) {
+          if (!isVis(list)) continue;
+          const tabs = [...list.querySelectorAll('[role="tab"]')].filter(t =>
+            t.closest('[role="tablist"]') === list &&
+            isVis(t) &&
+            !t.disabled &&
+            t.getAttribute('aria-disabled') !== 'true'
+          );
+          if (tabs.length < 2) continue;
+          const r = list.getBoundingClientRect();
+          const startSelectedIdx = tabs.findIndex(t => t.getAttribute('aria-selected') === 'true');
+          const startActiveIdx = startSelectedIdx >= 0 ? startSelectedIdx : 0;
+          lists.push({
+            list,
+            tabs,
+            vertical: list.getAttribute('aria-orientation') === 'vertical',
+            startSelectedIdx,
+            startActiveIdx,
+            selector: sel(list),
+            craftId: list.closest('[data-craft-id]')?.getAttribute('data-craft-id') ?? null,
+            rect: { x: Math.round(r.x * 10) / 10, y: Math.round(r.y * 10) / 10, width: Math.round(r.width * 10) / 10, height: Math.round(r.height * 10) / 10 },
+            tabCount: tabs.length,
+          });
+        }
+        window.__craftTabProbes = lists;
+        return lists.map((item, idx) => ({
+          idx,
+          vertical: item.vertical,
+          atEnd: item.startActiveIdx === item.tabs.length - 1,
+          selector: item.selector,
+          craftId: item.craftId,
+          rect: item.rect,
+          tabCount: item.tabCount,
+        }));
+      })()`,
+      returnByValue: true,
+    });
+    const infos = tabSetup.result?.value ?? [];
+    if (infos.length) {
+      const listResults = [];
+      for (const info of infos) {
+        const fwd = info.vertical
+          ? { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40 }
+          : { key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 };
+        const bwd = info.vertical
+          ? { key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38, nativeVirtualKeyCode: 38 }
+          : { key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37, nativeVirtualKeyCode: 37 };
+        await send('Runtime.evaluate', {
+          expression: `(() => {
+            const p = window.__craftTabProbes?.[${info.idx}];
+            if (p) p.tabs[p.startActiveIdx].focus({ preventScroll: true });
+          })()`,
+        });
+        const firstKey = info.atEnd ? bwd : fwd;
+        const secondKey = info.atEnd ? fwd : bwd;
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', ...firstKey });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', ...firstKey });
+        const step1Res = await send('Runtime.evaluate', {
+          expression: `(() => {
+            const p = window.__craftTabProbes?.[${info.idx}];
+            if (!p) return null;
+            const focusIdx = p.tabs.indexOf(document.activeElement);
+            const selIdx = p.tabs.findIndex(t => t.getAttribute('aria-selected') === 'true');
+            const moved = (focusIdx >= 0 && focusIdx !== p.startActiveIdx) || (selIdx >= 0 && selIdx !== p.startSelectedIdx);
+            return { moved, focusIdx, selIdx };
+          })()`,
+          returnByValue: true,
+        });
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', ...secondKey });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', ...secondKey });
+        const step2Res = await send('Runtime.evaluate', {
+          expression: `(() => {
+            const p = window.__craftTabProbes?.[${info.idx}];
+            if (!p) return null;
+            const focusIdx = p.tabs.indexOf(document.activeElement);
+            const selIdx = p.tabs.findIndex(t => t.getAttribute('aria-selected') === 'true');
+            return { focusIdx, selIdx };
+          })()`,
+          returnByValue: true,
+        });
+        await send('Runtime.evaluate', {
+          expression: `(() => {
+            const p = window.__craftTabProbes?.[${info.idx}];
+            if (!p) return;
+            const curSel = p.tabs.findIndex(t => t.getAttribute('aria-selected') === 'true');
+            if (p.startSelectedIdx >= 0 && curSel !== p.startSelectedIdx) p.tabs[p.startSelectedIdx].click();
+            if (document.activeElement && typeof document.activeElement.blur === 'function') document.activeElement.blur();
+          })()`,
+        });
+        const s1 = step1Res.result?.value;
+        const s2 = step2Res.result?.value;
+        const step1Moved = Boolean(s1?.moved);
+        const step2Moved = Boolean(s1 && s2 && ((s2.focusIdx >= 0 && s2.focusIdx !== s1.focusIdx) || (s2.selIdx >= 0 && s2.selIdx !== s1.selIdx)));
+        const movedForward = info.atEnd ? step2Moved : step1Moved;
+        const movedBackward = info.atEnd ? step1Moved : step2Moved;
+        const passed = movedForward && movedBackward;
+        listResults.push({
+          selector: info.selector,
+          tabCount: info.tabCount,
+          vertical: info.vertical,
+          movedForward,
+          movedBackward,
+          passed,
+        });
+        if (!passed) {
+          report.findings.push({
+            code: 'tab-keyboard-navigation',
+            severity: 'review',
+            selector: info.selector,
+            craftId: info.craftId,
+            rect: info.rect,
+            message: `Tabs inside [role="tablist"] do not respond to ${info.vertical ? 'ArrowDown/ArrowUp' : 'ArrowRight/ArrowLeft'} keyboard navigation in both directions.`,
+            evidence: { tabCount: info.tabCount, vertical: info.vertical, movedForward, movedBackward },
+          });
+        }
+      }
+      await send('Runtime.evaluate', { expression: 'delete window.__craftTabProbes;' });
+      report.discoveredStates.tabKeyboard = {
+        applicable: true,
+        tested: true,
+        passed: listResults.every(r => r.passed),
+        tablists: listResults,
+      };
+    }
+  } catch (err) {
+    report.limitations.push('Tab keyboard navigation check unavailable: ' + err.message);
+  }
+}
+
+export async function inspectPage(send, options = {}) {
+  const { networkFailures = [], skipTabKeyboard = false, ...layoutOpts } = options;
+  const result = await send('Runtime.evaluate', { expression: `(${measureLayout.toString()})(${JSON.stringify(layoutOpts)})`, returnByValue: true });
   if (result.exceptionDetails || !result.result?.value) throw new Error('layout inspection failed: ' + (result.exceptionDetails?.text ?? 'no report'));
   const report = result.result.value;
+  if (!Array.isArray(report.advisory)) report.advisory = [];
   report.fonts = [];
   try {
     await send('DOM.enable'); await send('CSS.enable');
@@ -759,168 +999,73 @@ export async function inspectPage(send, options) {
     }
   } catch (err) { report.limitations.push('Actual fonts unavailable: ' + err.message); }
   delete report.fontSamples;
-  for (const face of report.fontFaces.filter(f => f.status === 'error')) report.findings.push({ code: 'font-load-error', severity: 'review',
-    selector: null, craftId: null, rect: null, message: 'A declared font failed to load; compare requested and actual fonts.', evidence: face });
-  report.discoveredStates.tabKeyboard = { applicable: false, tested: false, passed: null, tablists: [] };
-  if (!options.skipTabKeyboard) {
-    try {
-      const tabSetup = await send('Runtime.evaluate', {
-        expression: `(() => {
-          const isVis = el => {
-            if (!el.getClientRects().length) return false;
-            for (let p = el; p; p = p.parentElement) {
-              const s = getComputedStyle(p);
-              if (s.visibility === 'hidden' || s.visibility === 'collapse' || Number(s.opacity) === 0 || s.contentVisibility === 'hidden') return false;
-            }
-            return true;
-          };
-          const sel = el => {
-            if (el.id) return '#' + CSS.escape(el.id);
-            const parts = [];
-            for (let p = el; p && p.nodeType === 1; p = p.parentElement) {
-              const tag = p.localName;
-              const sibs = p.parentElement ? [...p.parentElement.children].filter(e => e.localName === tag) : [p];
-              parts.unshift(tag + (sibs.length > 1 ? ':nth-of-type(' + (sibs.indexOf(p) + 1) + ')' : ''));
-              if (p === document.body) break;
-            }
-            return parts.join(' > ');
-          };
-          const lists = [];
-          for (const list of document.querySelectorAll('[role="tablist"]')) {
-            if (!isVis(list)) continue;
-            const tabs = [...list.querySelectorAll('[role="tab"]')].filter(t =>
-              t.closest('[role="tablist"]') === list &&
-              isVis(t) &&
-              !t.disabled &&
-              t.getAttribute('aria-disabled') !== 'true'
-            );
-            if (tabs.length < 2) continue;
-            const r = list.getBoundingClientRect();
-            const startSelectedIdx = tabs.findIndex(t => t.getAttribute('aria-selected') === 'true');
-            const startActiveIdx = startSelectedIdx >= 0 ? startSelectedIdx : 0;
-            lists.push({
-              list,
-              tabs,
-              vertical: list.getAttribute('aria-orientation') === 'vertical',
-              startSelectedIdx,
-              startActiveIdx,
-              selector: sel(list),
-              craftId: list.closest('[data-craft-id]')?.getAttribute('data-craft-id') ?? null,
-              rect: { x: Math.round(r.x * 10) / 10, y: Math.round(r.y * 10) / 10, width: Math.round(r.width * 10) / 10, height: Math.round(r.height * 10) / 10 },
-              tabCount: tabs.length,
-            });
-          }
-          window.__craftTabProbes = lists;
-          return lists.map((item, idx) => ({
-            idx,
-            vertical: item.vertical,
-            atEnd: item.startActiveIdx === item.tabs.length - 1,
-            selector: item.selector,
-            craftId: item.craftId,
-            rect: item.rect,
-            tabCount: item.tabCount,
-          }));
-        })()`,
-        returnByValue: true,
+
+  const fontFaceSources = Array.isArray(report.fontFaceSources) ? report.fontFaceSources : [];
+  delete report.fontFaceSources;
+  const OFFLINE_NET_ERR = /ERR_(?:INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|FAILED|TUNNEL_CONNECTION_FAILED|PROXY_CONNECTION_FAILED|CONNECTION_REFUSED|ADDRESS_UNREACHABLE|NETWORK_ACCESS_DENIED|NETWORK_CHANGED|TIMED_OUT|CONNECTION_TIMED_OUT|CONNECTION_RESET|CONNECTION_CLOSED)/i;
+  const externalOfflineFontFailures = networkFailures.filter(f =>
+    /^https?:\/\//i.test(f.url || '') &&
+    OFFLINE_NET_ERR.test(f.errorText || '') &&
+    (f.type === 'Font' || f.type === 'Stylesheet' || /\.(?:woff2?|ttf|otf|eot)(?:$|\?)/i.test(f.url || ''))
+  );
+  for (const face of report.fontFaces.filter(f => f.status === 'error')) {
+    const fam = String(face.family ?? '').trim().replace(/^["']|["']$/g, '').toLowerCase();
+    const matchingRules = fontFaceSources.filter(r => r.family.toLowerCase() === fam);
+    const urls = matchingRules.flatMap(r => [...r.src.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/gi)].map(m => m[1] ?? m[2] ?? m[3] ?? ''));
+    const hasOnlyLocalOrDataSrc = urls.length > 0 && urls.every(u => /^(?:data:|file:)/i.test(u) || !/^https?:\/\//i.test(u));
+    const matchedErrors = externalOfflineFontFailures.filter(err =>
+      !urls.length || urls.some(u => /^https?:\/\//i.test(u) && (err.url === u || err.url.startsWith(u.split('?')[0])))
+      || err.type === 'Font'
+    );
+    const offlineNetwork = matchedErrors.length > 0 && !hasOnlyLocalOrDataSrc;
+    if (offlineNetwork) {
+      report.advisory.push({
+        code: 'font-load-error',
+        severity: 'advisory',
+        offlineNetwork: true,
+        selector: null,
+        craftId: null,
+        rect: null,
+        message: 'A declared external font failed to load due to offline/sandbox network failure.',
+        evidence: { ...face, offlineNetwork: true, networkErrors: matchedErrors.slice(0, 5) },
       });
-      const infos = tabSetup.result?.value ?? [];
-      if (infos.length) {
-        const listResults = [];
-        for (const info of infos) {
-          const fwd = info.vertical
-            ? { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40 }
-            : { key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 };
-          const bwd = info.vertical
-            ? { key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38, nativeVirtualKeyCode: 38 }
-            : { key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37, nativeVirtualKeyCode: 37 };
-          await send('Runtime.evaluate', {
-            expression: `(() => {
-              const p = window.__craftTabProbes?.[${info.idx}];
-              if (p) p.tabs[p.startActiveIdx].focus({ preventScroll: true });
-            })()`,
-          });
-          const firstKey = info.atEnd ? bwd : fwd;
-          const secondKey = info.atEnd ? fwd : bwd;
-          await send('Input.dispatchKeyEvent', { type: 'keyDown', ...firstKey });
-          await send('Input.dispatchKeyEvent', { type: 'keyUp', ...firstKey });
-          const step1Res = await send('Runtime.evaluate', {
-            expression: `(() => {
-              const p = window.__craftTabProbes?.[${info.idx}];
-              if (!p) return null;
-              const focusIdx = p.tabs.indexOf(document.activeElement);
-              const selIdx = p.tabs.findIndex(t => t.getAttribute('aria-selected') === 'true');
-              const moved = (focusIdx >= 0 && focusIdx !== p.startActiveIdx) || (selIdx >= 0 && selIdx !== p.startSelectedIdx);
-              return { moved, focusIdx, selIdx };
-            })()`,
-            returnByValue: true,
-          });
-          await send('Input.dispatchKeyEvent', { type: 'keyDown', ...secondKey });
-          await send('Input.dispatchKeyEvent', { type: 'keyUp', ...secondKey });
-          const step2Res = await send('Runtime.evaluate', {
-            expression: `(() => {
-              const p = window.__craftTabProbes?.[${info.idx}];
-              if (!p) return null;
-              const focusIdx = p.tabs.indexOf(document.activeElement);
-              const selIdx = p.tabs.findIndex(t => t.getAttribute('aria-selected') === 'true');
-              return { focusIdx, selIdx };
-            })()`,
-            returnByValue: true,
-          });
-          await send('Runtime.evaluate', {
-            expression: `(() => {
-              const p = window.__craftTabProbes?.[${info.idx}];
-              if (!p) return;
-              const curSel = p.tabs.findIndex(t => t.getAttribute('aria-selected') === 'true');
-              if (p.startSelectedIdx >= 0 && curSel !== p.startSelectedIdx) p.tabs[p.startSelectedIdx].click();
-              if (document.activeElement && typeof document.activeElement.blur === 'function') document.activeElement.blur();
-            })()`,
-          });
-          const s1 = step1Res.result?.value;
-          const s2 = step2Res.result?.value;
-          const step1Moved = Boolean(s1?.moved);
-          const step2Moved = Boolean(s1 && s2 && ((s2.focusIdx >= 0 && s2.focusIdx !== s1.focusIdx) || (s2.selIdx >= 0 && s2.selIdx !== s1.selIdx)));
-          const movedForward = info.atEnd ? step2Moved : step1Moved;
-          const movedBackward = info.atEnd ? step1Moved : step2Moved;
-          const passed = movedForward && movedBackward;
-          listResults.push({
-            selector: info.selector,
-            tabCount: info.tabCount,
-            vertical: info.vertical,
-            movedForward,
-            movedBackward,
-            passed,
-          });
-          if (!passed) {
-            report.findings.push({
-              code: 'tab-keyboard-navigation',
-              severity: 'review',
-              selector: info.selector,
-              craftId: info.craftId,
-              rect: info.rect,
-              message: `Tabs inside [role="tablist"] do not respond to ${info.vertical ? 'ArrowDown/ArrowUp' : 'ArrowRight/ArrowLeft'} keyboard navigation in both directions.`,
-              evidence: { tabCount: info.tabCount, vertical: info.vertical, movedForward, movedBackward },
-            });
-          }
-        }
-        await send('Runtime.evaluate', { expression: 'delete window.__craftTabProbes;' });
-        report.discoveredStates.tabKeyboard = {
-          applicable: true,
-          tested: true,
-          passed: listResults.every(r => r.passed),
-          tablists: listResults,
-        };
-      }
-    } catch (err) {
-      report.limitations.push('Tab keyboard navigation check unavailable: ' + err.message);
+    } else {
+      report.findings.push({
+        code: 'font-load-error',
+        severity: 'review',
+        offlineNetwork: false,
+        selector: null,
+        craftId: null,
+        rect: null,
+        message: 'A declared font failed to load; compare requested and actual fonts.',
+        evidence: { ...face, offlineNetwork: false },
+      });
     }
   }
-  report.summary = { errors: report.findings.filter(f => f.severity === 'error').length,
-    review: report.findings.filter(f => f.severity === 'review').length };
+
+  report.discoveredStates.tabKeyboard = { applicable: false, tested: false, passed: null, tablists: [] };
+  if (!skipTabKeyboard) {
+    await checkTabKeyboard(send, report);
+  }
+  report.summary = {
+    errors: report.findings.filter(f => f.severity === 'error').length,
+    review: report.findings.filter(f => f.severity === 'review').length,
+    advisory: report.advisory.length,
+  };
   return report;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const result = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'shot.mjs'), ...process.argv.slice(2), '--inspect'], { stdio: 'inherit' });
-  if (result.error) console.error(result.error.message);
-  process.exitCode = result.status ?? 1;
+  void (async () => {
+    try {
+      const { parseShotArgs, runShot } = await import('./shot.mjs');
+      const opts = parseShotArgs([...process.argv.slice(2), '--inspect']);
+      const result = await runShot(opts);
+      exitClean(result.exitCode);
+    } catch (err) {
+      const code = err?.exitCode ?? (err?.code === 'NO_BROWSER' || err?.code === 'NO_WEBSOCKET' ? 3 : 1);
+      console.error(err?.userMessage ?? `inspect failed: ${err.message}`);
+      exitClean(code);
+    }
+  })();
 }

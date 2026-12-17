@@ -4,6 +4,7 @@
 //   node preview.mjs [root] [--port 4178] [--host 127.0.0.1]
 
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, watch, createReadStream } from 'node:fs';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 
@@ -47,7 +48,14 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 const rawRoot = resolve(args[0] || 'design');
 mkdirSync(rawRoot, { recursive: true });
 const root = realpathSync(rawRoot);
+const rootId = createHash('sha256').update(root).digest('hex');
+const rootName = basename(root) || 'Design Board';
 const encodePath = p => String(p).split('/').map(encodeURIComponent).join('/');
+
+function hasHiddenOrSkippedSegment(relPath) {
+  const parts = String(relPath).split(/[/\\]+/).filter(Boolean);
+  return parts.some(seg => (seg.startsWith('.') && seg !== '.') || seg === 'node_modules');
+}
 
 function inside(rel, allowMissingIndex = false) {
   let decoded;
@@ -57,6 +65,7 @@ function inside(rel, allowMissingIndex = false) {
     return null;
   }
   if (decoded.includes('\0')) return null;
+  if (hasHiddenOrSkippedSegment(decoded)) return null;
   const candidate = resolve(root, '.' + sep + decoded);
   if (candidate !== root && !candidate.startsWith(root + sep)) return null;
   let real;
@@ -66,6 +75,7 @@ function inside(rel, allowMissingIndex = false) {
     return null;
   }
   if (real !== root && !real.startsWith(root + sep)) return null;
+  if (real !== root && hasHiddenOrSkippedSegment(relative(root, real))) return null;
   let st;
   try {
     st = statSync(real);
@@ -82,6 +92,7 @@ function inside(rel, allowMissingIndex = false) {
       return null;
     }
     if (!realIdx.startsWith(root + sep)) return null;
+    if (hasHiddenOrSkippedSegment(relative(root, realIdx))) return null;
     try {
       return statSync(realIdx).isFile() ? realIdx : null;
     } catch {
@@ -102,8 +113,15 @@ function htmlFiles(dir = root, out = []) {
       continue;
     }
     if (!real.startsWith(root + sep)) continue;
+    if (hasHiddenOrSkippedSegment(relative(root, real))) continue;
+    let st;
+    try {
+      st = statSync(real);
+    } catch {
+      continue;
+    }
     if (entry.isDirectory()) htmlFiles(full, out);
-    else if (/\.html?$/i.test(entry.name) && statSync(real).isFile()) {
+    else if (/\.html?$/i.test(entry.name) && st.isFile()) {
       out.push(relative(root, full).split(sep).join('/'));
     }
   }
@@ -179,7 +197,7 @@ function boardState() {
           });
         });
         return {
-          root,
+          rootName,
           mode: 'manifest',
           title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : fallbackTitle,
           files,
@@ -190,7 +208,7 @@ function boardState() {
     } catch {}
   }
   return {
-    root,
+    rootName,
     mode: 'auto',
     title: fallbackTitle,
     files,
@@ -283,7 +301,7 @@ header.topbar{display:flex;align-items:center;gap:10px;padding:8px 14px;border-b
   <div class="empty" id="empty" ${initial.files.length ? 'hidden' : ''}>
     <div class="empty-card">
       <h2>No HTML files yet</h2>
-      <p>Watching <code>${esc(root)}</code>. Frames appear automatically when the first HTML artifact is written.</p>
+      <p>Watching <code>${esc(rootName)}</code>. Frames appear automatically when the first HTML artifact is written.</p>
     </div>
   </div>
 </main>
@@ -939,7 +957,14 @@ new EventSource('/events').onmessage = () => {
 const clients = new Set();
 function broadcast(payload) {
   const data = `data: ${JSON.stringify(payload)}\n\n`;
-  for (const res of clients) res.write(data);
+  for (const res of [...clients]) {
+    try {
+      res.write(data);
+    } catch {
+      clients.delete(res);
+      try { res.destroy(); } catch {}
+    }
+  }
 }
 
 let timer = null;
@@ -984,11 +1009,40 @@ function send(res, status, body, type = 'text/html; charset=utf-8') {
   res.end(body);
 }
 
+function isAllowedHost(hostHeader) {
+  if (!hostHeader || typeof hostHeader !== 'string') return false;
+  const h = hostHeader.trim().toLowerCase();
+  let hostname;
+  if (h.startsWith('[')) {
+    const close = h.indexOf(']');
+    if (close < 0) return false;
+    const rest = h.slice(close + 1);
+    if (rest && !/^:\d+$/.test(rest)) return false;
+    hostname = h.slice(0, close + 1);
+  } else {
+    const parts = h.split(':');
+    if (parts.length > 2) return false;
+    if (parts.length === 2 && !/^\d+$/.test(parts[1])) return false;
+    hostname = parts[0];
+  }
+  const allowed = new Set(['localhost', '127.0.0.1', '[::1]']);
+  const bound = host.toLowerCase();
+  allowed.add(bound.includes(':') && !bound.startsWith('[') ? `[${bound}]` : bound);
+  return allowed.has(hostname);
+}
+
 const server = createServer((req, res) => {
-  const url = new URL(req.url, 'http://localhost');
+  if (!isAllowedHost(req.headers.host)) return send(res, 403, 'Forbidden host', 'text/plain');
+  let url;
+  try {
+    url = new URL(req.url || '/', 'http://localhost');
+  } catch {
+    return send(res, 400, 'Bad Request', 'text/plain');
+  }
+  if (url.origin !== 'http://localhost') return send(res, 400, 'Bad Request', 'text/plain');
   const path = url.pathname;
   if (path === '/') return send(res, 200, indexPage());
-  if (path === '/api/info') return send(res, 200, JSON.stringify({ app: 'craft-design-preview', root }), 'application/json');
+  if (path === '/api/info') return send(res, 200, JSON.stringify({ app: 'craft-design-preview', rootId, rootName }), 'application/json');
   if (path === '/api/board') return send(res, 200, JSON.stringify(boardState()), 'application/json');
   if (path === '/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
@@ -1006,31 +1060,44 @@ const server = createServer((req, res) => {
   if (path.startsWith('/raw/')) {
     const abs = inside(path.slice(5), true);
     if (!abs) return send(res, 404, 'Not found', 'text/plain');
-    res.writeHead(200, { 'content-type': TYPES[extname(abs).toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-store' });
-    return createReadStream(abs).pipe(res);
+    const stream = createReadStream(abs);
+    stream.on('open', () => {
+      if (!res.headersSent) {
+        res.writeHead(200, { 'content-type': TYPES[extname(abs).toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-store' });
+      }
+      stream.pipe(res);
+    });
+    stream.on('error', () => {
+      if (!res.headersSent) send(res, 404, 'Not found', 'text/plain');
+      else res.destroy();
+    });
+    res.on('close', () => stream.destroy());
+    return;
   }
   send(res, 404, 'Not found', 'text/plain');
 });
 
+const urlHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+
 async function existing(p) {
   try {
-    const r = await fetch(`http://${host}:${p}/api/info`, { signal: AbortSignal.timeout(800) });
+    const r = await fetch(`http://${urlHost}:${p}/api/info`, { signal: AbortSignal.timeout(800) });
     const info = await r.json();
-    return info.app === 'craft-design-preview' ? info.root : null;
+    return info.app === 'craft-design-preview' ? (info.rootId ?? null) : null;
   } catch {
     return null;
   }
 }
 
 function announce(p, running) {
-  const base = `http://${host}:${p}/`;
+  const base = `http://${urlHost}:${p}/`;
   console.log(`craft-design preview${running ? ' already running' : ''}: ${base}  (root: ${root})`);
   console.log(`artifacts open at ${base}view/<path under root>, for example ${base}view/<slug>/index.html`);
   for (const file of htmlFiles().slice(0, 12)) console.log(`  ${base}view/${encodePath(file)}`);
 }
 
 async function listen(p, attempts = 20) {
-  if (await existing(p) === root) { announce(p, true); process.exit(0); }
+  if (await existing(p) === rootId) { announce(p, true); process.exit(0); }
   const onListening = () => { server.off('error', onError); announce(server.address().port, false); };
   const onError = err => {
     server.off('listening', onListening);

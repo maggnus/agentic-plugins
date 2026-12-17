@@ -1,12 +1,12 @@
 # Mobile app layouts
 
-**6 paste-ready screen archetypes.** Drop into `<main class="content">` of `assets/template.html`. Don't write screens from scratch — pick the closest archetype, paste, swap copy.
+**6 screen archetype sketches.** Adapt the structure and semantic HTML to your visual contract and `:root` tokens—never copy fake phone frames, Dynamic Island markup, or generic `.ph-img` boxes.
 
 ## Pre-flight
 
-1. **Read `assets/template.html`** at minimum through the `<style>` block — every class below is defined there. The Dynamic Island, status bar, home indicator, and tab bar are already drawn; do not re-implement them inline.
-2. **Pick exactly one archetype.** A mobile screen does one job. Mixing "feed + checkout + profile" into one mock is the #1 reason mobile prototypes feel fake.
-3. **If the archetype implies a tab bar, keep it; otherwise delete the entire `<nav class="tabbar">` block.** Onboarding, detail, and checkout screens generally don't show one.
+1. **Ground classes and tokens in your own `<style>` block** inside `/* tokens:start */ ... /* tokens:end */`.
+2. **Match the brief's scope.** Single-task briefs keep one focused job; multi-view briefs wire real interactive tab/view transitions in plain JS.
+3. **Match navigation to task type.** Show a thumb-zone bottom bar with `env(safe-area-inset-bottom)` clearance for multi-destination screens (Feed, Profile, Focus); omit bottom tabs on linear or focused tasks (Detail, Onboarding, Checkout).
 
 ## Class inventory
 
@@ -78,10 +78,10 @@ Top: greeting + title. Body: 4–6 list rows, hairline-separated. Tab bar: yes.
 
 ## Archetype B — Detail (single item)
 
-Hero image up top, eyebrow + title + meta, body text, primary action floating at the bottom. Tab bar: no.
+Hero media up top (real localized `<img>` or concept-driven SVG/composition), eyebrow + title + meta, body text, primary action at the bottom. Tab bar: no.
 
 ```html
-<div class="ph-img wide" style="border-radius: 0; aspect-ratio: 4/3;" data-craft-id="hero">[ Hero image ]</div>
+<figure class="media-hero" data-craft-id="hero"><!-- Real localized <img> with width/height or concept artwork --></figure>
 
 <section class="pad" style="padding-top: 18px;" data-craft-id="meta">
   <span class="pill">Studio session</span>
@@ -102,11 +102,11 @@ Hero image up top, eyebrow + title + meta, body text, primary action floating at
 
 ## Archetype C — Onboarding (1 of N)
 
-Illustration block + headline + subhead + paginator + primary CTA. Tab bar: no. Status bar still visible.
+Visual composition + headline + subhead + progress indicator + primary CTA. Tab bar: no.
 
 ```html
-<section class="pad stack" style="height: 100%; padding-top: 24px; padding-bottom: 24px; gap: 24px;" data-craft-id="onboarding">
-  <div class="ph-img square" style="aspect-ratio: 1/1; max-width: 240px; margin: 0 auto;">[ Illustration ]</div>
+<section class="pad stack" style="min-height: 100%; padding-top: 24px; padding-bottom: 24px; gap: 24px;" data-craft-id="onboarding">
+  <div class="onboarding-visual" style="aspect-ratio: 1/1; max-width: 240px; margin: 0 auto;"><!-- Domain illustration or real localized image --></div>
 
   <div style="text-align: center;">
     <p class="meta" style="margin: 0 0 6px;">STEP 2 OF 4</p>
@@ -129,7 +129,7 @@ Illustration block + headline + subhead + paginator + primary CTA. Tab bar: no. 
 </section>
 ```
 
-> Drop the `<nav class="tabbar">` block from the seed for this archetype.
+> Omit bottom tab navigation for focused onboarding flows.
 
 ## Archetype D — Profile (someone's page)
 
@@ -202,7 +202,7 @@ Stacked card sections (item summary → details → totals), bottom-fixed CTA. T
 
 <section class="pad" data-craft-id="item">
   <div class="card row" style="gap: 14px; align-items: flex-start;">
-    <div class="ph-img square" style="width: 64px; height: 64px; aspect-ratio: 1; border-radius: 10px;"></div>
+    <div class="item-thumb" style="width: 64px; height: 64px; border-radius: 10px;"><!-- Localized thumbnail or mark --></div>
     <div style="flex: 1;">
       <div class="h3">Filebase Team · annual</div>
       <p class="meta" style="margin: 4px 0 0;">$4 / seat / month, billed yearly</p>

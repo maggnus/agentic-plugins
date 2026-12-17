@@ -4,14 +4,13 @@ description: |
   A multi-screen mobile onboarding flow rendered as three phone frames
   side by side — splash, value-prop, sign-in. Status bar, swipe dots,
   primary CTA. Use when the brief mentions "mobile onboarding", "iOS
-  onboarding", "phone signup", or "移动端引导".
+  onboarding", "phone signup".
 triggers:
   - "mobile onboarding"
   - "ios onboarding"
   - "android onboarding"
   - "phone signup"
   - "app onboarding"
-  - "移动端引导"
 craft:
   mode: prototype
   platform: mobile
@@ -47,7 +46,4 @@ Produce a three-screen mobile onboarding flow on a single HTML page.
 
 ## Output contract
 
-```
-<artifact identifier="mobile-onboarding-name" type="text/html" title="Mobile Onboarding">
-<!doctype html>...</artifact>
-```
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

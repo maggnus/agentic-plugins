@@ -1,10 +1,11 @@
 ---
 name: mobile-app
 description: |
-  A mobile-app screen rendered inside a pixel-accurate iPhone 15 Pro frame
-  on the page. Built by copying the seed `assets/template.html` and pasting
-  one screen archetype from `references/layouts.md`. Use when the brief asks
-  for "mobile app", "iOS app", "Android app", "phone screen", or "app UI".
+  Full-bleed responsive mobile web interface designed first for 390px phone
+  viewports and adapting cleanly to desktop widths. Covers feeds, detail views,
+  onboarding, profiles, checkout/forms, and focused single-tool screens. Use
+  when the brief asks for "mobile app", "iOS app", "Android app", "phone screen",
+  or "app UI".
 triggers:
   - "mobile app"
   - "ios app"
@@ -12,8 +13,6 @@ triggers:
   - "phone screen"
   - "app ui"
   - "app mockup"
-  - "移动端"
-  - "手机 app"
 craft:
   mode: prototype
   platform: mobile
@@ -28,77 +27,61 @@ craft:
     requires: [state-coverage, animation-discipline]
 ---
 
-> **craft-design adaptation.** Read the workflow below with these mandatory overrides (superseding Steps 0–5 and Hard rules): DO NOT read or copy `assets/template.html` (no fake iPhone bezel, Dynamic Island, status-bar clock, or battery), DO NOT use `.ph-img` placeholder boxes, DO NOT force `Display in serif` or serif display headings, DO NOT freeze multi-view briefs into a single static screen when tabs/views are requested, and DO NOT wrap output in `<artifact>` tags. Deliver a full-bleed responsive mobile web interface at `390px` (compact header `<= 56px`, thumb-zone bottom navigation with `padding-bottom` clearance, all touch targets `>= 44×44px`) that adapts cleanly to `1440px`, uses typography and an economical palette from the subject's visual contract (neutral base + one restrained focal `--accent`, adding series or status colors only for distinct data or real alerts, with whitespace, type scale, and hairline rules carrying structure), and keeps surfaces clean without nested grey boxes.
+> **craft-design adaptation.** Deliver a full-bleed responsive mobile web interface at `390px` (compact header `<= 56px`, thumb-zone bottom navigation with `env(safe-area-inset-bottom)` clearance when top-level sections warrant tabs, all touch targets `>= 44×44px`) that adapts cleanly to `1440px`. Do not draw fake phone bezels, Dynamic Island, or OS status-bar chrome inside the screen, do not freeze multi-view briefs into a single static screen when interactive views or tabs are requested, and write a normal self-contained HTML file (no wrapper tags). Follow the subject's visual contract for typography and an economical palette (neutral base + one restrained focal `--accent`, adding extra hues only for distinct data or real alerts), with whitespace, type scale, and hairline rules carrying structure.
 
 # Mobile App Skill
 
-Produce a single mobile-app screen mockup, framed inside a real-feeling iPhone 15 Pro device.
+Produce a self-contained, full-bleed responsive mobile web interface (`index.html`) crafted for `390px` viewports and adapting cleanly to desktop (`1440px`).
 
 ## Resource map
 
 ```
 mobile-app/
-├── SKILL.md                ← you're reading this
-├── assets/
-│   └── template.html       ← seed: device frame + screen primitives (READ FIRST)
+├── ENTRY.md                 ← you're reading this
 └── references/
-    ├── layouts.md          ← 6 screen archetypes (Feed / Detail / Onboarding / Profile / Checkout / Focus)
-    └── checklist.md        ← P0/P1/P2 self-review (anti-fake-device)
+    ├── layouts.md           ← 6 screen archetypes (Feed / Detail / Onboarding / Profile / Checkout / Focus)
+    └── checklist.md         ← P0/P1/P2 self-review
 ```
 
 ## Workflow
 
-### Step 0 — Pre-flight
+### Step 1 — Ground in the visual contract
 
-1. **Read `assets/template.html`** end-to-end through the `<style>` block. The Dynamic Island, status bar SVG icons, home indicator, side rails, and tab bar are all already drawn in HTML/SVG — do not re-implement them inline on each screen.
-2. **Read `references/layouts.md`** so you know which 6 archetypes exist.
-3. **Read the active DESIGN.md** — map its tokens to the six `:root` variables in the seed.
+Read the active `DESIGN.md` / `tokens.css` (or project brand contract). Bind every palette color, display/body/mono font stack, spacing step, and corner radius to `:root` CSS variables inside `/* tokens:start */ ... /* tokens:end */`. Follow the contract's display typography—do not force serif headings on utilitarian or sans-led apps.
 
-### Step 1 — Copy the seed
+### Step 2 — Choose screen archetype(s) and navigation
 
-Copy `assets/template.html` to the project root as `index.html`. Replace the six `:root` variables with the active design system's tokens. Replace the page `<title>` and the caption above the device.
+Select the archetype(s) in `references/layouts.md` that fit the brief:
 
-### Step 2 — Pick exactly one archetype
-
-| Brief language | Use |
+| Brief language | Archetype |
 |---|---|
 | feed, inbox, timeline, list, messages, notifications | A — Feed |
-| article, post, item, recipe, song, product, song detail | B — Detail |
+| article, post, item, recipe, song, product, detail view | B — Detail |
 | sign-up, welcome, intro, walkthrough, tour | C — Onboarding |
-| profile, account, user page, someone's bio | D — Profile |
-| checkout, payment, order, form, settings step | E — Checkout |
-| timer, map, dashboard widget, single big number | F — Focus / hero card |
+| profile, account, user page, bio | D — Profile |
+| checkout, payment, order, form, settings step | E — Checkout / form |
+| timer, map, tracker, focused single tool | F — Focus / hero card |
 
-A mobile screen does **one job**. If the brief seems to combine two, ship one screen and offer the other as a follow-up.
+- If the brief asks for a single focused screen, keep one clear job per screen.
+- If the brief requests multiple views, tabs, or interactive flows, wire real tab/view switching in plain JS instead of freezing into one static screen.
+- Show a thumb-zone bottom navigation bar (`padding-bottom: max(12px, env(safe-area-inset-bottom))`) for multi-destination apps (Feed, Focus, Profile); omit bottom tabs on focused modal/linear tasks (Detail, Onboarding, Checkout) and pad main content so fixed bars never overlap the last interactive control.
 
-### Step 3 — Paste and fill
+### Step 3 — Build full-bleed and responsive
 
-Copy the archetype block from `layouts.md` into `<main class="content">`, replacing the placeholder card. Fill bracketed text with real, specific copy from the brief. **Drop the `<nav class="tabbar">` block entirely** for archetypes that don't show one (B, C, E).
+- Render directly in the viewport—never draw fake iPhone bezels, Dynamic Island notches, simulated status bars (clock/signal/battery), or home indicators inside the artifact. If a presentation device frame is ever needed externally, `library/frames/` handles framing outside the screen HTML.
+- Keep the mobile header compact (`<= 56px`, one row), body copy `>= 15px`, and every interactive control (`button`, `a`, `input`, tab, list row) at least `44×44px` on `<= 768px`.
+- Adapt cleanly to `1440px` (e.g., centered readable column, side navigation rail, or master-detail layout) with zero horizontal overflow at both `390px` and `1440px`.
+- Use real localized images or concept-driven art-directed compositions—never generic grey `.ph-img` boxes or remote hotlinks.
+- Tag major landmarks, headers, controls, and views with `data-craft-id="slug"`.
 
 ### Step 4 — Self-check
 
-Run through `references/checklist.md`. Pay extra attention to:
-- Frame still has the Dynamic Island, status bar SVGs, and home indicator
-- Tap targets ≥ 44px
-- One accent, used ≤ 2× on the screen
-- Display headings still use `var(--font-display)` (serif)
+Run through `references/checklist.md` and then verify with `verify.mjs` at `390,1440`:
+- Full-bleed responsive screen with zero simulated OS chrome or device bezels
+- Every touch target `>= 44×44px`, body text `>= 15px`, safe-area clearance on fixed bottom bars
+- Economical palette from `:root` tokens (one restrained focal `--accent`, clean surfaces without nested grey boxes)
+- Interactive tabs, toggles, forms, and primary actions work cleanly
 
-### Step 5 — Emit the artifact
+## Output contract
 
-```
-<artifact identifier="mobile-slug" type="text/html" title="Mobile — Screen Name">
-<!doctype html>
-<html>...</html>
-</artifact>
-```
-
-One sentence before describing what's there. Stop after `</artifact>`.
-
-## Hard rules
-
-- **The phone is real.** Dynamic Island gap, SVG status icons, home indicator. The seed protects all three — don't rewrite the frame.
-- **Single screen, single job.** No multi-tab tours, no spliced flows.
-- **Accent budget = 2.** One active tab + one primary action is the default.
-- **Numerics in mono** via `.num` class.
-- **Display in serif** via `var(--font-display)`.
-- **No external images** — use `.ph-img` placeholders.
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

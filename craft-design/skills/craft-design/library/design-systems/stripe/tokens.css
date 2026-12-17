@@ -10,7 +10,7 @@
  * Stripe-flavored artifact should paste the `:root { … }` block
  * verbatim into the first `<style>` of the artifact, then reference
  * every value through `var(--name)` — never re-author the hex
- * inline. The fixture in `components.html` is the round-trip proof
+ * inline. Rendered components are the round-trip proof
  * that the token block alone is sufficient to render a recognisably
  * Stripe page.
  *
@@ -58,7 +58,7 @@
  * Brand-specific extensions (Layer C):
  *   None. The dark brand section (`#1c1e54`) and ruby/magenta
  *   gradient accents from DESIGN.md are *decorative* — they exist
- *   only as one-off inline expressions in components.html, derived
+ *   only as one-off inline expressions in component styles, derived
  *   from `--accent` via `color-mix(...)`. They are not promoted to
  *   tokens because no cross-component rule needs to reference them
  *   by name; promoting them would force every other brand to declare
@@ -98,7 +98,7 @@
    * One border weight for everything: card edges, dividers,
    * containers. DESIGN.md's purple/magenta/dashed border variants
    * are *decorative* (drop-zones, themed badges), not row
-   * separators — they live inline in components.html and do not
+   * separators — they live inline in component styles and do not
    * earn a slot in the schema. `--border-soft` aliases. */
   --border:      #e5edf5;
   --border-soft: var(--border);  /* alias — Stripe has one border weight */
@@ -188,7 +188,7 @@
    * `--leading-tight` is the headline rhythm — 1.10 matches
    * DESIGN.md's section-heading line-height. The 1.03 / 1.15
    * variations for individual display sizes are tuned in
-   * components.html overrides; this token is the default.
+   * component styles may override; this token is the default.
    *
    * `--tracking-display` is brand-defining: Stripe compresses
    * display sizes with negative letter-spacing (-1.4px at 56px →

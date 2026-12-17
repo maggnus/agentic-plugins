@@ -18,111 +18,90 @@
 // may end in ?query and/or #fragment, so a state (a tab, the back of a card,
 // an open menu) can be shot. Set CHROME_PATH to choose the browser.
 
-import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, statSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { inspectPage } from './inspect.mjs';
+import { launchBrowser, findBrowser, sha256, timed, exitClean, collectLocalAssets, computeSourceDigest } from './cdp.mjs';
+import { inspectPage, checkTabKeyboard } from './inspect.mjs';
 import { validateContract, waitForExpectations, evaluateExpectations } from './contract.mjs';
 import { validateScenario, applyScenario } from './scenario.mjs';
 
-const args = process.argv.slice(2);
-const flag = (name, fallback) => {
-  const i = args.indexOf(name);
-  if (i < 0) return fallback;
-  if (args[i + 1] === undefined || args[i + 1].startsWith('--')) { console.error(`missing value for ${name}`); process.exit(2); }
-  return args.splice(i, 2)[1];
-};
-const clicks = [];
-for (let i = args.indexOf('--click'); i >= 0; i = args.indexOf('--click')) {
-  if (args[i + 1] === undefined || args[i + 1].startsWith('--')) { console.error('missing value for --click'); process.exit(2); }
-  clicks.push(args.splice(i, 2)[1]);
-}
-const bool = name => { const i = args.indexOf(name); return i >= 0 ? (args.splice(i, 1), true) : false; };
-const widths = String(flag('--width', '1440')).split(',').map(Number);
-const heightFlag = flag('--height');
-const wait = Number(flag('--wait', 1500));
-const at = flag('--at', '');
-const full = bool('--full');
-const stripsFlag = bool('--strips');
-const inspect = bool('--inspect');
-const fit = bool('--fit');
-const strict = bool('--strict');
-const mode = flag('--mode', 'auto');
-const theme = flag('--theme');
-const contractPath = flag('--contract');
-const scenarioPath = flag('--scenario');
-const outFlag = flag('--out');
-const target = args[0];
-const unknown = args.filter(a => a.startsWith('--'));
-if (unknown.length) { console.error(`unknown option: ${unknown.join(' ')}`); process.exit(2); }
-if (!target || args.length > 1 || widths.some(w => !(Number.isFinite(w) && w > 0)) || heightFlag !== undefined && !(Number.isFinite(Number(heightFlag)) && Number(heightFlag) > 0) || !Number.isFinite(wait) || wait < 0 || (fit || strict || contractPath) && !inspect || !['auto', 'desktop', 'mobile'].includes(mode) || (theme !== undefined && !['dark', 'light'].includes(theme))) {
-  console.error('usage: node shot.mjs <file-or-url> [--width 1440,390] [--height 900] [--mode auto|desktop|mobile] [--theme dark|light] [--full] [--scenario fixture.json] [--at <y|selector>] [--click <selector>]... [--out shot.png] [--inspect [--fit] [--strict] [--contract file.json]]');
-  process.exit(2);
-}
-let contract = null, contractBytes;
-try {
-  if (contractPath) { contractBytes = readFileSync(contractPath); contract = validateContract(JSON.parse(contractBytes.toString('utf8'))); }
-} catch (error) { console.error(`invalid contract: ${error.message}`); process.exit(2); }
-let scenario = null, scenarioBytes;
-try {
-  if (scenarioPath) { scenarioBytes = readFileSync(scenarioPath); scenario = validateScenario(JSON.parse(scenarioBytes.toString('utf8'))); }
-} catch (error) { console.error(`invalid scenario: ${error.message}`); process.exit(2); }
+const USAGE = 'usage: node shot.mjs <file-or-url> [--width 1440,390] [--height 900] [--mode auto|desktop|mobile] [--theme dark|light] [--full] [--strips] [--strips-near-click] [--scenario fixture.json] [--at <y|selector>] [--click <selector>]... [--out shot.png] [--inspect [--fit] [--strict] [--contract file.json]]';
+const MAX_CAPTURE_HEIGHT = 16000;
 
-const isUrl = /^[a-z][a-z\d+.-]*:\/\//i.test(target);
-const [, file, suffix = ''] = isUrl ? [null, target, ''] : target.match(/^([^?#]*)(.*)$/);
-let sourceFile;
-try { sourceFile = !isUrl ? resolve(file) : new URL(target).protocol === 'file:' ? fileURLToPath(target) : null; }
-catch (error) { console.error(`invalid source: ${error.message}`); process.exit(2); }
-if (sourceFile && !existsSync(sourceFile)) { console.error(`not found: ${sourceFile}`); process.exit(2); }
-// The preview's /view/ page is a shell around an iframe; shoot the artifact itself.
-const url = isUrl ? target.replace(/^(http:\/\/(?:127\.0\.0\.1|localhost):\d+)\/view\//, '$1/raw/') : pathToFileURL(resolve(file)).href + suffix;
-
-function findBrowser() {
-  if (process.env.CHROME_PATH && existsSync(process.env.CHROME_PATH)) return process.env.CHROME_PATH;
-  const mac = ['Google Chrome', 'Chromium', 'Microsoft Edge', 'Brave Browser', 'Google Chrome Canary']
-    .flatMap(app => [`/Applications/${app}.app/Contents/MacOS/${app}`, `${process.env.HOME}/Applications/${app}.app/Contents/MacOS/${app}`]);
-  for (const path of mac) if (existsSync(path)) return path;
-  for (const name of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge', 'microsoft-edge-stable', 'brave-browser']) {
-    try { return execFileSync('which', [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch {}
-  }
-  return null;
+function cliError(message, exitCode = 2) {
+  const err = new Error(message);
+  err.exitCode = exitCode;
+  err.userMessage = message;
+  return err;
 }
 
-const shotDir = join(tmpdir(), 'craft-design-shots');
-const stem = isUrl ? new URL(target).pathname.split('/').filter(Boolean).slice(-2).join('-').replace(/\.[^.]+$/, '') || 'page'
-  : resolve(file).split(/[\\/]/).slice(-2).join('-').replace(/\.[^.]+$/, '');
-function outPath(width, height) {
-  if (outFlag) return resolve(widths.length > 1 ? outFlag.replace(/(\.png)?$/i, `-${width}.png`) : outFlag);
-  mkdirSync(shotDir, { recursive: true });
-  const where = (clicks.length || suffix ? '-state' : '') + (full ? '-full' : at ? `-at-${String(at).replace(/[^\w-]+/g, '')}` : '');
-  return join(shotDir, `${stem}-${width}x${height}${where}-${Date.now()}.png`);
-}
-// A report named like its contract would otherwise destroy the expectations.
-// Also refuse aliases/hardlinks to either input, before launching the browser.
-if (outFlag) {
-  const inputs = [...(sourceFile ? [sourceFile] : []), ...(contractPath ? [contractPath] : []), ...(scenarioPath ? [scenarioPath] : [])];
-  const sameFile = (a, b) => {
-    if (resolve(a) === resolve(b)) return true;
-    if (!existsSync(a) || !existsSync(b)) return false;
-    const x = statSync(a), y = statSync(b);
-    return x.dev === y.dev && x.ino === y.ino;
+export function parseShotArgs(argv) {
+  const args = [...argv];
+  const flag = (name, fallback) => {
+    const i = args.indexOf(name);
+    if (i < 0) return fallback;
+    if (args[i + 1] === undefined || args[i + 1].startsWith('--')) throw cliError(`missing value for ${name}`, 2);
+    return args.splice(i, 2)[1];
   };
-  for (const width of widths) {
-    const out = outPath(width, 0);
-    for (const result of [out, ...(inspect || scenario ? [out.replace(/\.png$/i, '') + '.json'] : [])]) {
-      if (inputs.some(input => sameFile(result, input))) {
-        console.error(`output would overwrite an input: ${result}`); process.exit(2);
-      }
-    }
+  const clicks = [];
+  for (let i = args.indexOf('--click'); i >= 0; i = args.indexOf('--click')) {
+    if (args[i + 1] === undefined || args[i + 1].startsWith('--')) throw cliError('missing value for --click', 2);
+    clicks.push(args.splice(i, 2)[1]);
   }
+  const bool = name => { const i = args.indexOf(name); return i >= 0 ? (args.splice(i, 1), true) : false; };
+  const widths = String(flag('--width', '1440')).split(',').map(Number);
+  const heightFlag = flag('--height');
+  const wait = Number(flag('--wait', 1500));
+  const at = flag('--at', '');
+  const full = bool('--full');
+  const strips = bool('--strips');
+  const stripsNearClick = bool('--strips-near-click');
+  const inspect = bool('--inspect');
+  const fit = bool('--fit');
+  const strict = bool('--strict');
+  const projectCss = bool('--project-css');
+  const mode = flag('--mode', 'auto');
+  const theme = flag('--theme');
+  const contractPath = flag('--contract');
+  const scenarioPath = flag('--scenario');
+  const out = flag('--out');
+  const target = args[0];
+  const unknown = args.filter(a => a.startsWith('--'));
+  if (unknown.length) throw cliError(`unknown option: ${unknown.join(' ')}`, 2);
+  if (
+    !target || args.length > 1 ||
+    widths.some(w => !(Number.isFinite(w) && w > 0)) ||
+    (heightFlag !== undefined && !(Number.isFinite(Number(heightFlag)) && Number(heightFlag) > 0)) ||
+    !Number.isFinite(wait) || wait < 0 ||
+    ((fit || strict || contractPath) && !inspect) ||
+    !['auto', 'desktop', 'mobile'].includes(mode) ||
+    (theme !== undefined && !['dark', 'light'].includes(theme))
+  ) {
+    throw cliError(USAGE, 2);
+  }
+  return {
+    target,
+    widths,
+    height: heightFlag !== undefined ? Number(heightFlag) : undefined,
+    wait,
+    at,
+    clicks,
+    full,
+    strips,
+    stripsNearClick,
+    inspect,
+    fit,
+    strict,
+    projectCss,
+    mode,
+    theme,
+    contractPath,
+    scenarioPath,
+    out,
+  };
 }
-
-const browser = findBrowser();
-if (!browser) { console.error('no Chrome, Chromium, Edge or Brave found; set CHROME_PATH or review statically'); process.exit(3); }
-if (typeof WebSocket !== 'function') { console.error('Node 22 or newer is required (global WebSocket)'); process.exit(3); }
 
 // Measured inside the page against the requested width: a phone viewport grows
 // to fit wide content, so the layout width alone hides overflow.
@@ -150,55 +129,65 @@ const MEASURE = width => `(() => {
   return JSON.stringify({ internalScrollRegions, innerWidth, viewport: w, page: document.documentElement.scrollHeight, scrollWidth: document.documentElement.scrollWidth, overflow: out });
 })()`;
 
-const profile = mkdtempSync(join(tmpdir(), 'craft-design-chrome-'));
-const chrome = spawn(browser, [
-  '--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check',
-  '--mute-audio', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank',
-], { stdio: ['ignore', 'ignore', 'pipe'] });
-
-function cleanup() {
-  try { chrome.kill('SIGKILL'); } catch {}
-  try { rmSync(profile, { recursive: true, force: true }); } catch {}
-}
-function fail(message) { console.error(`screenshot failed: ${message}`); cleanup(); process.exit(1); }
-const timer = setTimeout(() => fail('timed out after 60 s'), 60000);
-
-const endpoint = await new Promise((resolvePromise, reject) => {
-  let log = '';
-  chrome.stderr.on('data', chunk => {
-    log += chunk;
-    const match = log.match(/DevTools listening on (ws:\/\/\S+)/);
-    if (match) resolvePromise(match[1]);
-  });
-  chrome.on('exit', code => reject(new Error(`browser exited (${code}): ${log.trim().split('\n').slice(-2).join(' ')}`)));
-}).catch(err => fail(err.message));
-
-const socket = new WebSocket(endpoint);
-await new Promise((ok, ko) => { socket.onopen = ok; socket.onerror = () => ko(new Error('cannot connect to the browser')); }).catch(err => fail(err.message));
-let seq = 0;
-const pending = new Map();
-const listeners = [];
-socket.onmessage = event => {
-  const msg = JSON.parse(event.data);
-  if (msg.id && pending.has(msg.id)) {
-    const { ok, ko } = pending.get(msg.id);
-    pending.delete(msg.id);
-    msg.error ? ko(new Error(msg.error.message)) : ok(msg.result);
-  } else if (msg.method) for (const l of listeners) l(msg);
-};
-const send = (method, params = {}, sessionId) => new Promise((ok, ko) => {
-  const id = ++seq;
-  pending.set(id, { ok, ko });
-  socket.send(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) }));
-});
-const once = (method, sessionId) => new Promise(ok => listeners.push(msg => { if (msg.method === method && msg.sessionId === sessionId) ok(msg.params); }));
-
-const SCROLL = `(() => {
+const SCROLL_EXPR = at => `(() => {
   const at = ${JSON.stringify(at)};
   const el = /^\\d+$/.test(at) ? null : document.querySelector(at);
   if (!el && !/^\\d+$/.test(at)) return 'no element matches ' + at;
   window.scrollTo({ top: el ? el.getBoundingClientRect().top + scrollY : Number(at), behavior: 'instant' });
   return '';
+})()`;
+
+const CLICK_REGION_EXPR = selector => `(() => {
+  const el = document.querySelector(${JSON.stringify(selector)});
+  if (!el) return null;
+  const isVisible = node => {
+    if (!node || !node.getClientRects || !node.getClientRects().length) return false;
+    const st = getComputedStyle(node);
+    return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
+  };
+  let minY = Infinity, maxY = -Infinity;
+  const include = node => {
+    if (!isVisible(node)) return false;
+    const r = node.getBoundingClientRect();
+    if (r.height <= 0 || r.width <= 0) return false;
+    const top = r.top + window.scrollY;
+    const bottom = r.bottom + window.scrollY;
+    if (top < minY) minY = top;
+    if (bottom > maxY) maxY = bottom;
+    return true;
+  };
+  include(el);
+  let panelIncluded = false;
+  const ctrlIds = (el.getAttribute('aria-controls') || '').trim().split(/\\s+/).filter(Boolean);
+  for (const id of ctrlIds) {
+    const panel = document.getElementById(id);
+    if (panel && include(panel)) panelIncluded = true;
+  }
+  if (!panelIncluded) {
+    const tablist = el.closest('[role="tablist"], .tabs, [data-tabs]');
+    if (tablist) {
+      include(tablist);
+      const scopes = [tablist.parentElement, el.closest('section, article, main > div')].filter(Boolean);
+      for (const scope of scopes) {
+        for (const p of scope.querySelectorAll('[role="tabpanel"]')) {
+          if (include(p)) panelIncluded = true;
+        }
+        if (panelIncluded) break;
+      }
+    }
+  }
+  if (!panelIncluded) {
+    const container = el.closest('section, article, main > div');
+    if (container && isVisible(container)) {
+      const cr = container.getBoundingClientRect();
+      const docH = Math.max(document.documentElement.scrollHeight, 1);
+      if (cr.height > 0 && cr.height <= Math.max(innerHeight * 3, docH * 0.6)) {
+        include(container);
+      }
+    }
+  }
+  if (!Number.isFinite(minY) || !Number.isFinite(maxY) || maxY <= minY) return null;
+  return { minY, maxY };
 })()`;
 
 // After a click or a #fragment, wait for the transitions and animations it started (finite
@@ -208,8 +197,6 @@ const SETTLE = `new Promise(ok => requestAnimationFrame(() => requestAnimationFr
   new Promise(ok => setTimeout(ok, 3000)),
 ])).then(() => new Promise(ok => setTimeout(ok, 100)))`;
 
-const MAX_CAPTURE_HEIGHT = 16000;
-let inspectionFailed = false;
 // Resizing the viewport to the page height changes vh layouts and triggers lazy
 // images after measurement. Visit the page at the requested viewport instead,
 // let those images settle, then measure and capture without resizing.
@@ -229,6 +216,72 @@ const PREPARE_FULL = `(async () => {
   return [...document.images].filter(img => !img.complete || !img.naturalWidth).length;
 })()`;
 
+const HOVER_CONTRAST_FN = `function() {
+  const r = this.getBoundingClientRect();
+  const st = getComputedStyle(this);
+  if (r.width <= 0 || r.height <= 0 || st.visibility === 'hidden' || st.display === 'none') return null;
+  if (!this.innerText || !this.innerText.trim()) return null;
+  if (st.backgroundImage !== 'none' || st.mixBlendMode !== 'normal' || st.filter !== 'none') return null;
+  const parse = c => {
+    if (!c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)') return [0, 0, 0, 0];
+    const m = c.match(/rgba?\\((\\d+(?:\\.\\d+)?),\\s*(\\d+(?:\\.\\d+)?),\\s*(\\d+(?:\\.\\d+)?)(?:,\\s*([\\d.]+))?\\)/);
+    if (m) return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]];
+    const cv = window.__craftColorCanvas || (window.__craftColorCanvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }));
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1);
+    const d = ctx.getImageData(0, 0, 1, 1).data;
+    return [d[0], d[1], d[2], d[3] / 255];
+  };
+  const over = (fg, bg) => {
+    const a = fg[3];
+    return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
+  };
+  const ancestors = [];
+  for (let p = this.parentElement; p; p = p.parentElement) {
+    const ps = getComputedStyle(p);
+    if (ps.backgroundImage !== 'none' || ps.mixBlendMode !== 'normal' || ps.filter !== 'none') return null;
+    ancestors.unshift(ps);
+  }
+  let parentBg = [255, 255, 255, 1];
+  for (const ps of ancestors) {
+    const pOp = parseFloat(ps.opacity);
+    const op = Number.isNaN(pOp) ? 1 : Math.max(0, Math.min(1, pOp));
+    const pCol = parse(ps.backgroundColor);
+    parentBg = over([pCol[0], pCol[1], pCol[2], pCol[3] * op], parentBg);
+  }
+  const elOpRaw = parseFloat(st.opacity);
+  const elOp = Number.isNaN(elOpRaw) ? 1 : Math.max(0, Math.min(1, elOpRaw));
+  const bg = parse(st.backgroundColor);
+  const fg = parse(st.color);
+  if (!bg || !fg) return null;
+  // Exact CSS Porter-Duff compositing: element bg & fg inside group, then group opacity over real parentBg.
+  const effBg = over([bg[0], bg[1], bg[2], bg[3] * elOp], parentBg);
+  const aOut = fg[3] + bg[3] * (1 - fg[3]);
+  const grpRgb = aOut > 0
+    ? [
+        (fg[0] * fg[3] + bg[0] * bg[3] * (1 - fg[3])) / aOut,
+        (fg[1] * fg[3] + bg[1] * bg[3] * (1 - fg[3])) / aOut,
+        (fg[2] * fg[3] + bg[2] * bg[3] * (1 - fg[3])) / aOut,
+      ]
+    : [0, 0, 0];
+  const effFg = over([grpRgb[0], grpRgb[1], grpRgb[2], aOut * elOp], parentBg);
+  const lum = ([R, G, B]) => [R, G, B].map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }).reduce((a, b, i) => a + b * [0.2126, 0.7152, 0.0722][i], 0);
+  const L1 = lum(effFg), L2 = lum(effBg);
+  const ratio = (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05);
+  const selector = el => {
+    if (el.id) return '#' + CSS.escape(el.id);
+    const parts = [];
+    for (let p = el; p && p.nodeType === 1; p = p.parentElement) {
+      const tag = p.localName;
+      const sibs = p.parentElement ? [...p.parentElement.children].filter(e => e.localName === tag) : [p];
+      parts.unshift(tag + (sibs.length > 1 ? ':nth-of-type(' + (sibs.indexOf(p) + 1) + ')' : ''));
+      if (p === document.body) break;
+    }
+    return parts.join(' > ');
+  };
+  return { ratio, opacity: elOp, sel: selector(this), craftId: this.getAttribute('data-craft-id') || null };
+}`;
+
 async function checkHoverContrast(s) {
   const findings = [];
   let injected = false;
@@ -246,68 +299,37 @@ async function checkHoverContrast(s) {
     });
     injected = true;
     const { root: docRoot } = await s('DOM.getDocument', { depth: 0 });
-    const { nodeIds } = await s('DOM.querySelectorAll', { nodeId: docRoot.nodeId, selector: 'button, a[href]' });
+    // Prioritize buttons/role=button before links so long nav bars do not starve action buttons; test up to 24 total (including outlined/ghost/text controls).
+    const { nodeIds: btnIds } = await s('DOM.querySelectorAll', { nodeId: docRoot.nodeId, selector: 'button, [role="button"]' });
+    const { nodeIds: linkIds } = await s('DOM.querySelectorAll', { nodeId: docRoot.nodeId, selector: 'a[href]' });
+    const seenNodes = new Set();
+    const candidateIds = [];
+    for (const id of [...btnIds, ...linkIds]) {
+      if (!seenNodes.has(id)) { seenNodes.add(id); candidateIds.push(id); }
+    }
     let tested = 0;
-    for (const nodeId of nodeIds) {
-      if (tested >= 8) break;
+    for (const nodeId of candidateIds) {
+      if (tested >= 24) break;
       const { object } = await s('DOM.resolveNode', { nodeId });
       if (!object?.objectId) continue;
       const rest = await s('Runtime.callFunctionOn', {
         objectId: object.objectId,
-        functionDeclaration: `function() {
-          const r = this.getBoundingClientRect();
-          const st = getComputedStyle(this);
-          if (r.width <= 0 || r.height <= 0 || st.visibility === 'hidden' || st.display === 'none') return null;
-          if (!this.innerText || !this.innerText.trim()) return null;
-          const parse = c => {
-            if (!c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)') return [0, 0, 0, 0];
-            const m = c.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
-            if (m) return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]];
-            const cv = window.__craftColorCanvas || (window.__craftColorCanvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }));
-            const ctx = cv.getContext('2d', { willReadFrequently: true });
-            ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1);
-            const d = ctx.getImageData(0, 0, 1, 1).data;
-            return [d[0], d[1], d[2], d[3] / 255];
-          };
-          const bg = parse(st.backgroundColor), fg = parse(st.color);
-          if (!bg || !fg || bg[3] < 0.9 || fg[3] < 0.9) return null;
-          const lum = ([R, G, B]) => [R, G, B].map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }).reduce((a, b, i) => a + b * [0.2126, 0.7152, 0.0722][i], 0);
-          const L1 = lum(fg), L2 = lum(bg);
-          const ratio = (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05);
-          const sel = this.tagName.toLowerCase() + (this.id ? '#' + this.id : '');
-          return { ratio, sel, craftId: this.getAttribute('data-craft-id') || null };
-        }`,
+        functionDeclaration: HOVER_CONTRAST_FN,
         returnByValue: true,
       });
       const base = rest.result?.value;
-      if (!base) continue;
+      if (!base || base.opacity === 0) continue;
       tested++;
       if (base.ratio < 4.5) continue;
       try {
         await s('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover'] });
         const hov = await s('Runtime.callFunctionOn', {
           objectId: object.objectId,
-          functionDeclaration: `function() {
-            const st = getComputedStyle(this);
-            const parse = c => {
-            if (!c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)') return [0, 0, 0, 0];
-            const m = c.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
-            if (m) return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]];
-            const cv = window.__craftColorCanvas || (window.__craftColorCanvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }));
-            const ctx = cv.getContext('2d', { willReadFrequently: true });
-            ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1);
-            const d = ctx.getImageData(0, 0, 1, 1).data;
-            return [d[0], d[1], d[2], d[3] / 255];
-          };
-            const bg = parse(st.backgroundColor), fg = parse(st.color);
-            if (!bg || !fg || bg[3] < 0.5) return null;
-            const lum = ([R, G, B]) => [R, G, B].map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }).reduce((a, b, i) => a + b * [0.2126, 0.7152, 0.0722][i], 0);
-            const L1 = lum(fg), L2 = lum(bg);
-            return (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05);
-          }`,
+          functionDeclaration: HOVER_CONTRAST_FN,
           returnByValue: true,
         });
-        const hoverRatio = hov.result?.value;
+        const hovered = hov.result?.value;
+        const hoverRatio = hovered?.ratio;
         if (typeof hoverRatio === 'number' && hoverRatio < 3.0) {
           findings.push({
             code: 'hover-contrast-loss',
@@ -315,6 +337,7 @@ async function checkHoverContrast(s) {
             selector: base.sel,
             craftId: base.craftId,
             message: `Contrast drops from ${base.ratio.toFixed(2)} to ${hoverRatio.toFixed(2)} on :hover.`,
+            evidence: { baseRatio: Math.round(base.ratio * 100) / 100, hoverRatio: Math.round(hoverRatio * 100) / 100, hoverOpacity: hovered.opacity },
           });
         }
       } finally {
@@ -324,74 +347,245 @@ async function checkHoverContrast(s) {
   } catch {} finally {
     if (injected) {
       await s('Runtime.evaluate', {
-        expression: `document.querySelectorAll('style[data-craft-no-transition]').forEach(el => el.remove())`,
+        expression: `new Promise(ok => {
+          void document.documentElement.offsetHeight;
+          document.querySelectorAll('style[data-craft-no-transition]').forEach(el => el.remove());
+          requestAnimationFrame(() => ok(true));
+        })`,
+        awaitPromise: true,
       }).catch(() => {});
     }
   }
   return findings;
 }
 
-async function shoot(width) {
-  const mobile = mode === 'mobile' || mode === 'auto' && width < 600;
-  const height = Number(heightFlag ?? (mobile ? 844 : 900));
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  const s = (method, params) => send(method, params, sessionId);
-  const metricsFor = h => ({ width, height: h, deviceScaleFactor: 1, mobile, screenWidth: width, screenHeight: height });
-  const runtime = { errors: [], truncated: false };
-  const collectRuntime = msg => {
-    if (msg.sessionId !== sessionId) return;
-    let entry;
-    if (msg.method === 'Runtime.exceptionThrown') {
-      const e = msg.params.exceptionDetails;
-      entry = { kind: 'exception', message: e.exception?.description ?? e.text, url: e.url ?? null, line: e.lineNumber ?? null };
-    } else if (msg.method === 'Runtime.consoleAPICalled' && ['error', 'assert'].includes(msg.params.type)) {
-      entry = { kind: 'console', message: msg.params.args.map(a => a.value ?? a.description ?? '').join(' ') };
-    }
-    if (entry) {
-      entry.message = String(entry.message).slice(0, 2000);
-      if (runtime.errors.length < 100) runtime.errors.push(entry); else runtime.truncated = true;
-    }
+export async function runShot(rawOpts, sharedBrowser = null) {
+  const opts = {
+    widths: [1440],
+    height: undefined,
+    wait: 1500,
+    at: '',
+    clicks: [],
+    full: false,
+    strips: false,
+    stripsNearClick: false,
+    inspect: false,
+    fit: false,
+    strict: false,
+    projectCss: false,
+    mode: 'auto',
+    theme: undefined,
+    contractPath: undefined,
+    scenarioPath: undefined,
+    out: undefined,
+    logger: null,
+    ...rawOpts,
   };
-  if (inspect) { listeners.push(collectRuntime); await s('Runtime.enable'); }
-  await s('Page.enable');
-  await s('Emulation.setDeviceMetricsOverride', metricsFor(height));
-  if (mobile) await s('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-  const loaded = once('Page.loadEventFired', sessionId);
-  const nav = await s('Page.navigate', { url });
-  if (nav.errorText) throw new Error(`${nav.errorText} (${url})`);
-  let loadTimer;
+  const log = opts.logger?.log ?? ((...a) => console.log(...a));
+  const logErr = opts.logger?.error ?? ((...a) => console.error(...a));
+  const { target, widths, height: heightFlag, wait, at, clicks, full, strips: stripsFlag, stripsNearClick, inspect, fit, strict, projectCss, mode, theme, contractPath, scenarioPath, out: outFlag } = opts;
+
+  let contract = null, contractBytes;
   try {
-    await Promise.race([loaded, new Promise(ok => { loadTimer = setTimeout(ok, 20000); })]);
-  } finally {
-    clearTimeout(loadTimer);
+    if (contractPath) { contractBytes = readFileSync(contractPath); contract = validateContract(JSON.parse(contractBytes.toString('utf8'))); }
+  } catch (error) { throw cliError(`invalid contract: ${error.message}`, 2); }
+  let scenario = null, scenarioBytes;
+  try {
+    if (scenarioPath) { scenarioBytes = readFileSync(scenarioPath); scenario = validateScenario(JSON.parse(scenarioBytes.toString('utf8'))); }
+  } catch (error) { throw cliError(`invalid scenario: ${error.message}`, 2); }
+
+  const isUrl = /^[a-z][a-z\d+.-]*:\/\//i.test(target);
+  const [, file, suffix = ''] = isUrl ? [null, target, ''] : target.match(/^([^?#]*)(.*)$/);
+  let sourceFile;
+  try { sourceFile = !isUrl ? resolve(file) : new URL(target).protocol === 'file:' ? fileURLToPath(target) : null; }
+  catch (error) { throw cliError(`invalid source: ${error.message}`, 2); }
+  if (sourceFile && !existsSync(sourceFile)) throw cliError(`not found: ${sourceFile}`, 2);
+  // The preview's /view/ page is a shell around an iframe; shoot the artifact itself.
+  const url = isUrl ? target.replace(/^(http:\/\/(?:127\.0\.0\.1|localhost):\d+)\/view\//, '$1/raw/') : pathToFileURL(resolve(file)).href + suffix;
+
+  const shotDir = join(tmpdir(), 'craft-design-shots');
+  const stem = isUrl ? new URL(target).pathname.split('/').filter(Boolean).slice(-2).join('-').replace(/\.[^.]+$/, '') || 'page'
+    : resolve(file).split(/[\\/]/).slice(-2).join('-').replace(/\.[^.]+$/, '');
+  const outPath = (width, height) => {
+    if (outFlag) return resolve(widths.length > 1 ? outFlag.replace(/(\.png)?$/i, `-${width}.png`) : outFlag);
+    mkdirSync(shotDir, { recursive: true });
+    const where = (clicks.length || suffix ? '-state' : '') + (full ? '-full' : at ? `-at-${String(at).replace(/[^\w-]+/g, '')}` : '');
+    return join(shotDir, `${stem}-${width}x${height}${where}-${Date.now()}.png`);
+  };
+
+  // A report named like its contract would otherwise destroy the expectations.
+  // Also refuse aliases/hardlinks to either input, before launching the browser.
+  if (outFlag) {
+    const inputs = [...(sourceFile ? [sourceFile] : []), ...(contractPath ? [contractPath] : []), ...(scenarioPath ? [scenarioPath] : [])];
+    const sameFile = (a, b) => {
+      if (resolve(a) === resolve(b)) return true;
+      if (!existsSync(a) || !existsSync(b)) return false;
+      const x = statSync(a), y = statSync(b);
+      return x.dev === y.dev && x.ino === y.ino;
+    };
+    for (const width of widths) {
+      const out = outPath(width, 0);
+      for (const result of [out, ...(inspect || scenario ? [out.replace(/\.png$/i, '') + '.json'] : [])]) {
+        if (inputs.some(input => sameFile(result, input))) {
+          throw cliError(`output would overwrite an input: ${result}`, 2);
+        }
+      }
+    }
   }
-  await s('Runtime.evaluate', { expression: 'document.fonts ? document.fonts.ready.then(() => true) : true', awaitPromise: true });
-  let themeSwitch = null, themeToggleSelector = null;
-  if (theme) {
-    if (theme === 'dark') {
-      const currentTheme = (await s('Runtime.evaluate', { expression: `document.documentElement.getAttribute('data-theme')`, returnByValue: true })).result.value;
-      if (currentTheme === 'dark') {
-        themeSwitch = 'already-dark';
-      } else {
-        const THEME_TIER1 = '[data-theme-toggle], [data-set-theme="dark"], [aria-pressed][aria-label*="dark" i], [aria-pressed][aria-label*="theme" i], [aria-pressed][aria-label*="тема" i], [aria-pressed][aria-label*="тёмн" i], [aria-pressed][aria-label*="темн" i]';
-        const THEME_TIER2 = 'button[aria-label*="dark" i], button[aria-label*="тёмн" i], button[aria-label*="темн" i], button[aria-label*="theme" i], button[aria-label*="тема" i]';
-        const togglePrep = (await s('Runtime.evaluate', {
+
+  let browser = sharedBrowser;
+  let ownsBrowser = false;
+  if (!browser) {
+    if (!findBrowser()) throw cliError('no Chrome, Chromium, Edge or Brave found; set CHROME_PATH or review statically', 3);
+    if (typeof WebSocket !== 'function') throw cliError('Node 22 or newer is required (global WebSocket)', 3);
+    browser = await launchBrowser({ prefix: 'craft-design-chrome-' });
+    ownsBrowser = true;
+  }
+
+  // Dynamic timeout scaled to viewport count, capture depth, strips, waits and contracts.
+  const perWidthMs = 45000 + wait + (full ? 35000 : 0) + ((stripsFlag || stripsNearClick || inspect) ? 20000 : 0)
+    + clicks.length * 5000 + (contract?.timeoutMs ?? 0) + (scenario?.timeoutMs ?? 0);
+  const totalTimeoutMs = Math.min(600000, Math.max(60000, widths.length * perWidthMs));
+
+  let inspectionFailed = false;
+  const frameResults = [];
+
+  async function shootWidth(width) {
+    const mobile = mode === 'mobile' || (mode === 'auto' && width < 600);
+    const height = Number(heightFlag ?? (mobile ? 844 : 900));
+    const page = await browser.openPage();
+    const s = page.send;
+    const metricsFor = h => ({ width, height: h, deviceScaleFactor: 1, mobile, screenWidth: width, screenHeight: height });
+    const runtime = { errors: [], truncated: false };
+    const requests = new Map();
+    const networkFailures = [];
+    try {
+      if (inspect) {
+        page.on(msg => {
+          let entry;
+          if (msg.method === 'Runtime.exceptionThrown') {
+            const e = msg.params.exceptionDetails;
+            entry = { kind: 'exception', message: e.exception?.description ?? e.text, url: e.url ?? null, line: e.lineNumber ?? null };
+          } else if (msg.method === 'Runtime.consoleAPICalled' && ['error', 'assert'].includes(msg.params.type)) {
+            entry = { kind: 'console', message: msg.params.args.map(a => a.value ?? a.description ?? '').join(' ') };
+          } else if (msg.method === 'Network.requestWillBeSent') {
+            requests.set(msg.params.requestId, { url: msg.params.request?.url ?? '', type: msg.params.type ?? '' });
+          } else if (msg.method === 'Network.loadingFailed') {
+            const req = requests.get(msg.params.requestId) ?? {};
+            const reqUrl = req.url ?? '';
+            const errorText = String(msg.params.errorText ?? '');
+            const reqType = msg.params.type ?? req.type ?? '';
+            if (reqUrl && errorText) networkFailures.push({ url: reqUrl, type: reqType, errorText });
+          }
+          if (entry) {
+            entry.message = String(entry.message).slice(0, 2000);
+            if (runtime.errors.length < 100) runtime.errors.push(entry); else runtime.truncated = true;
+          }
+        });
+        await s('Runtime.enable');
+        await s('Network.enable');
+      }
+      await s('Page.enable');
+      await s('Emulation.setDeviceMetricsOverride', metricsFor(height));
+      if (mobile) await s('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+      const loaded = page.once('Page.loadEventFired', 20000);
+      const nav = await s('Page.navigate', { url });
+      if (nav.errorText) throw new Error(`${nav.errorText} (${url})`);
+      await loaded.catch(() => {});
+      await s('Runtime.evaluate', { expression: 'document.fonts ? Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 5000))]).then(() => true) : true', awaitPromise: true });
+
+      let themeSwitch = null, themeToggleSelector = null;
+      if (theme) {
+        if (theme === 'dark') {
+          const currentTheme = (await s('Runtime.evaluate', { expression: `document.documentElement.getAttribute('data-theme')`, returnByValue: true })).result.value;
+          if (currentTheme === 'dark') {
+            themeSwitch = 'already-dark';
+          } else {
+            const THEME_TIER1 = '[data-theme-toggle], [data-set-theme="dark"], [aria-pressed][aria-label*="dark" i], [aria-pressed][aria-label*="theme" i], [aria-pressed][aria-label*="тема" i], [aria-pressed][aria-label*="тёмн" i], [aria-pressed][aria-label*="темн" i]';
+            const THEME_TIER2 = 'button[aria-label*="dark" i], button[aria-label*="тёмн" i], button[aria-label*="темн" i], button[aria-label*="theme" i], button[aria-label*="тема" i]';
+            const togglePrep = (await s('Runtime.evaluate', {
+              expression: `(async () => {
+                const visible = el => {
+                  const st = getComputedStyle(el);
+                  return Boolean(el.getClientRects().length) && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0;
+                };
+                const notDialogOrSettings = el => {
+                  if (el.getAttribute('aria-haspopup') === 'dialog' || el.getAttribute('aria-haspopup') === 'menu') return false;
+                  const lbl = (el.getAttribute('aria-label') || '') + ' ' + (el.textContent || '');
+                  return !/(?:settings|menu|config|dialog|modal|open|настройк|меню|параметр)/i.test(lbl);
+                };
+                let list = [...document.querySelectorAll(${JSON.stringify(THEME_TIER1)})].filter(visible);
+                if (!list.length) list = [...document.querySelectorAll(${JSON.stringify(THEME_TIER2)})].filter(el => visible(el) && notDialogOrSettings(el));
+                if (!list.length) return { found: false };
+                const el = list[0];
+                const desc = el.id ? '#' + el.id : el.tagName.toLowerCase() + (el.getAttribute('aria-label') ? '[aria-label="' + el.getAttribute('aria-label') + '"]' : '');
+                let safeTop = 0, safeBottom = innerHeight;
+                for (const f of document.querySelectorAll('body *')) {
+                  const fs = getComputedStyle(f);
+                  if ((fs.position !== 'fixed' && fs.position !== 'sticky') || !f.getClientRects().length || fs.visibility === 'hidden' || fs.display === 'none') continue;
+                  if (f === el || f.contains(el) || el.contains(f)) continue;
+                  const fr = f.getBoundingClientRect();
+                  if (fr.width < innerWidth * 0.35 || fr.height <= 0 || fr.height >= innerHeight * 0.45) continue;
+                  if (fr.top <= 40) safeTop = Math.max(safeTop, fr.bottom + 2);
+                  if (fr.bottom >= innerHeight - 40) safeBottom = Math.min(safeBottom, fr.top - 2);
+                }
+                const r0 = el.getBoundingClientRect();
+                const absTop = r0.top + scrollY;
+                const maxScroll = Math.max(0, document.documentElement.scrollHeight - innerHeight);
+                const safeCenter = safeTop + Math.max(0, safeBottom - safeTop) / 2;
+                const targetY = Math.max(0, Math.min(maxScroll, absTop + r0.height / 2 - safeCenter));
+                window.scrollTo({ top: targetY, behavior: 'instant' });
+                await new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)));
+                const r = el.getBoundingClientRect();
+                const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+                if (cx < 0 || cy < 0 || cx >= innerWidth || cy >= innerHeight) return { found: true, reachable: false, selector: desc };
+                const hit = document.elementFromPoint(cx, cy);
+                if (!hit || (hit !== el && !el.contains(hit) && !hit.contains(el))) return { found: true, reachable: false, selector: desc };
+                return { found: true, reachable: true, cx, cy, selector: desc };
+              })()`,
+              awaitPromise: true,
+              returnByValue: true,
+            })).result.value;
+            const buttonFound = Boolean(togglePrep?.found);
+            themeToggleSelector = togglePrep?.selector ?? null;
+            if (buttonFound && togglePrep.reachable) {
+              await s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: togglePrep.cx, y: togglePrep.cy, button: 'none' });
+              await s('Input.dispatchMouseEvent', { type: 'mousePressed', x: togglePrep.cx, y: togglePrep.cy, button: 'left', clickCount: 1 });
+              await s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: togglePrep.cx, y: togglePrep.cy, button: 'left', clickCount: 1 });
+              await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
+            }
+            const afterTheme = (await s('Runtime.evaluate', { expression: `document.documentElement.getAttribute('data-theme')`, returnByValue: true })).result.value;
+            if (afterTheme === 'dark') {
+              themeSwitch = 'clicked';
+            } else {
+              await s('Runtime.evaluate', { expression: `document.documentElement.setAttribute('data-theme', 'dark')` });
+              await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
+              themeSwitch = buttonFound ? 'broken-toggle-fallback' : 'attribute-fallback';
+            }
+            await s('Runtime.evaluate', { expression: 'window.scrollTo({ top: 0, behavior: "instant" })' });
+          }
+        } else {
+          await s('Runtime.evaluate', { expression: `document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)})` });
+          await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
+          themeSwitch = 'attribute-fallback';
+        }
+      }
+      if (wait > 0) await new Promise(ok => setTimeout(ok, wait));
+      const appliedScenario = scenario ? await applyScenario(s, scenario) : null;
+      if (scenario) {
+        await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
+        await s('Runtime.evaluate', { expression: 'document.fonts ? Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 5000))]).then(() => true) : true', awaitPromise: true });
+      }
+      if (suffix) await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
+      for (const selector of clicks) {
+        const prep = (await s('Runtime.evaluate', {
           expression: `(async () => {
-            const visible = el => {
-              const st = getComputedStyle(el);
-              return Boolean(el.getClientRects().length) && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0;
-            };
-            const notDialogOrSettings = el => {
-              if (el.getAttribute('aria-haspopup') === 'dialog' || el.getAttribute('aria-haspopup') === 'menu') return false;
-              const lbl = (el.getAttribute('aria-label') || '') + ' ' + (el.textContent || '');
-              return !/(?:settings|menu|config|dialog|modal|open|настройк|меню|параметр)/i.test(lbl);
-            };
-            let list = [...document.querySelectorAll(${JSON.stringify(THEME_TIER1)})].filter(visible);
-            if (!list.length) list = [...document.querySelectorAll(${JSON.stringify(THEME_TIER2)})].filter(el => visible(el) && notDialogOrSettings(el));
-            if (!list.length) return { found: false };
-            const el = list[0];
-            const desc = el.id ? '#' + el.id : el.tagName.toLowerCase() + (el.getAttribute('aria-label') ? '[aria-label="' + el.getAttribute('aria-label') + '"]' : '');
+            const el = document.querySelector(${JSON.stringify(selector)});
+            if (!el) return { error: 'no element matches ' + ${JSON.stringify(selector)} };
+            const st = getComputedStyle(el);
+            if (!el.getClientRects().length || st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity) === 0) {
+              return { error: 'click target is not visible: ' + ${JSON.stringify(selector)} };
+            }
             let safeTop = 0, safeBottom = innerHeight;
             for (const f of document.querySelectorAll('body *')) {
               const fs = getComputedStyle(f);
@@ -411,220 +605,263 @@ async function shoot(width) {
             await new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)));
             const r = el.getBoundingClientRect();
             const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-            if (cx < 0 || cy < 0 || cx >= innerWidth || cy >= innerHeight) return { found: true, reachable: false, selector: desc };
+            if (cx < 0 || cy < 0 || cx >= innerWidth || cy >= innerHeight) {
+              return { error: 'click target outside viewport after scroll: ' + ${JSON.stringify(selector)} };
+            }
             const hit = document.elementFromPoint(cx, cy);
-            if (!hit || (hit !== el && !el.contains(hit) && !hit.contains(el))) return { found: true, reachable: false, selector: desc };
-            return { found: true, reachable: true, cx, cy, selector: desc };
+            if (!hit || (hit !== el && !el.contains(hit) && !hit.contains(el))) {
+              const desc = hit ? (hit.tagName.toLowerCase() + (hit.id ? '#' + hit.id : hit.classList[0] ? '.' + hit.classList[0] : '')) : 'nothing';
+              return { error: 'click target occluded by ' + desc };
+            }
+            return { cx, cy };
           })()`,
           awaitPromise: true,
           returnByValue: true,
         })).result.value;
-        const buttonFound = Boolean(togglePrep?.found);
-        themeToggleSelector = togglePrep?.selector ?? null;
-        if (buttonFound && togglePrep.reachable) {
-          await s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: togglePrep.cx, y: togglePrep.cy, button: 'none' });
-          await s('Input.dispatchMouseEvent', { type: 'mousePressed', x: togglePrep.cx, y: togglePrep.cy, button: 'left', clickCount: 1 });
-          await s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: togglePrep.cx, y: togglePrep.cy, button: 'left', clickCount: 1 });
-          await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
-        }
-        const afterTheme = (await s('Runtime.evaluate', { expression: `document.documentElement.getAttribute('data-theme')`, returnByValue: true })).result.value;
-        if (afterTheme === 'dark') {
-          themeSwitch = 'clicked';
-        } else {
-          await s('Runtime.evaluate', { expression: `document.documentElement.setAttribute('data-theme', 'dark')` });
-          await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
-          themeSwitch = buttonFound ? 'broken-toggle-fallback' : 'attribute-fallback';
-        }
-        await s('Runtime.evaluate', { expression: 'window.scrollTo({ top: 0, behavior: "instant" })' });
+        if (prep?.error) throw new Error(prep.error);
+        await s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: prep.cx, y: prep.cy, button: 'none' });
+        await s('Input.dispatchMouseEvent', { type: 'mousePressed', x: prep.cx, y: prep.cy, button: 'left', clickCount: 1 });
+        await s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: prep.cx, y: prep.cy, button: 'left', clickCount: 1 });
+        await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
       }
-    } else {
-      await s('Runtime.evaluate', { expression: `document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)})` });
-      await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
-      themeSwitch = 'attribute-fallback';
+      const readiness = contract ? await waitForExpectations(s, contract) : null;
+      if (full) {
+        const prepared = await s('Runtime.evaluate', { expression: PREPARE_FULL, awaitPromise: true, returnByValue: true });
+        if (prepared.exceptionDetails) throw new Error('could not prepare the full page');
+        if (prepared.result.value) logErr(`warning: ${prepared.result.value} image(s) failed to load or were not ready within 5 s`);
+      } else if (at) {
+        const missing = (await s('Runtime.evaluate', { expression: SCROLL_EXPR(at), returnByValue: true })).result.value;
+        if (missing) throw new Error(missing);
+        await new Promise(ok => setTimeout(ok, 100));
+      }
+      const hoverFindings = inspect ? await checkHoverContrast(s) : [];
+      const metrics = JSON.parse((await s('Runtime.evaluate', { expression: MEASURE(width), returnByValue: true })).result.value);
+      const params = { format: 'png' };
+      if (full) {
+        const pageH = Math.min(metrics.page, MAX_CAPTURE_HEIGHT);
+        if (metrics.page > pageH) logErr(`warning: full capture limited to ${pageH}px of ${metrics.page}px`);
+        params.clip = { x: 0, y: 0, width, height: pageH, scale: 1 };
+        params.captureBeyondViewport = true;
+      }
+      const { data } = await s('Page.captureScreenshot', params);
+      const out = outPath(width, height);
+      const pngBuf = Buffer.from(data, 'base64');
+      writeFileSync(out, pngBuf);
+      const strips = [];
+      const uncoveredIntervals = [];
+      let stripScope = null;
+      if (full && (stripsFlag || stripsNearClick || inspect)) {
+        const captureHeight = Math.min(metrics.page, MAX_CAPTURE_HEIGHT);
+        if (captureHeight > height * 1.35) {
+          const MAX_STRIPS = 24;
+          const step = Math.max(120, height - 80);
+          let yList = [0];
+          while (yList[yList.length - 1] + height < captureHeight && yList.length < MAX_STRIPS) {
+            const nextY = Math.min(captureHeight - height, yList[yList.length - 1] + step);
+            if (nextY <= yList[yList.length - 1]) break;
+            yList.push(nextY);
+          }
+          if (stripsNearClick && clicks.length > 0) {
+            const lastClick = clicks[clicks.length - 1];
+            const clickRegion = (await s('Runtime.evaluate', {
+              expression: CLICK_REGION_EXPR(lastClick),
+              returnByValue: true,
+            })).result?.value ?? null;
+            if (clickRegion && Number.isFinite(clickRegion.minY) && Number.isFinite(clickRegion.maxY) && clickRegion.maxY > clickRegion.minY) {
+              const clampedMinY = Math.max(0, Math.floor(clickRegion.minY - 160));
+              const clampedMaxY = Math.min(captureHeight, Math.ceil(clickRegion.maxY + 160));
+              let filtered = yList.filter(y => {
+                const stripH = Math.min(height, captureHeight - y);
+                return y < clampedMaxY && (y + stripH) > clampedMinY;
+              });
+              if (!filtered.length && yList.length) {
+                const mid = (clampedMinY + clampedMaxY) / 2;
+                let bestY = yList[0], bestDist = Infinity;
+                for (const y of yList) {
+                  const stripH = Math.min(height, captureHeight - y);
+                  const dist = Math.abs((y + stripH / 2) - mid);
+                  if (dist < bestDist) { bestDist = dist; bestY = y; }
+                }
+                filtered = [bestY];
+              }
+              yList = filtered;
+              stripScope = 'click-region';
+            }
+          }
+          for (let idx = 0; idx < yList.length; idx++) {
+            const y = yList[idx];
+            const stripHeight = Math.min(height, captureHeight - y);
+            const { data: stripData } = await s('Page.captureScreenshot', {
+              format: 'png',
+              clip: { x: 0, y, width, height: stripHeight, scale: 1 },
+              captureBeyondViewport: true,
+            });
+            const stripPath = out.replace(/\.png$/i, `-s${idx + 1}.png`);
+            const stripBuf = Buffer.from(stripData, 'base64');
+            writeFileSync(stripPath, stripBuf);
+            strips.push({ index: idx + 1, y, width, height: stripHeight, screenshot: stripPath, screenshotSha256: sha256(stripBuf) });
+          }
+          if (stripScope === 'click-region') {
+            if (captureHeight < metrics.page) uncoveredIntervals.push({ from: captureHeight, to: metrics.page });
+          } else {
+            let coveredEnd = 0;
+            for (const st of strips) {
+              if (st.y > coveredEnd) uncoveredIntervals.push({ from: coveredEnd, to: st.y });
+              coveredEnd = Math.max(coveredEnd, st.y + st.height);
+            }
+            if (coveredEnd < metrics.page) uncoveredIntervals.push({ from: coveredEnd, to: metrics.page });
+          }
+        } else if (captureHeight < metrics.page) {
+          uncoveredIntervals.push({ from: captureHeight, to: metrics.page });
+        }
+      }
+
+      let evidence;
+      const sourceDigest = sourceFile ? computeSourceDigest(sourceFile, { projectCss }) : null;
+      if (inspect || scenario) {
+        const rendered = await s('Runtime.evaluate', { expression: 'document.documentElement.outerHTML', returnByValue: true });
+        evidence = {
+          schemaVersion: 1,
+          source: target,
+          url,
+          capturedAt: new Date().toISOString(),
+          screenshot: out,
+          strips,
+          ...(stripScope ? { stripScope } : {}),
+          uncoveredIntervals,
+          viewport: { width, height },
+          capture: {
+            width,
+            height: full ? Math.min(metrics.page, MAX_CAPTURE_HEIGHT) : height,
+            documentHeight: metrics.page,
+            documentWidth: metrics.scrollWidth,
+            internalScrollRegions: metrics.internalScrollRegions,
+            fullDocument: metrics.internalScrollRegions === 0 && metrics.scrollWidth <= width && (full ? metrics.page <= MAX_CAPTURE_HEIGHT : !at && metrics.page <= height),
+            limited: full && metrics.page > MAX_CAPTURE_HEIGHT,
+          },
+          screenshotSha256: sha256(pngBuf),
+          sourceSha256: sourceDigest ? sourceDigest.sourceSha256 : null,
+          ...(sourceDigest?.assetsSha256 ? { assetsSha256: sourceDigest.assetsSha256 } : {}),
+          renderedHtmlSha256: sha256(rendered.result.value),
+          state: { clicks, fragment: suffix, at, full, mode, mobile, theme: theme ?? null, ...(themeSwitch ? { themeSwitch } : {}) },
+        };
+        if (scenario) evidence.state.scenario = { path: resolve(scenarioPath), sha256: sha256(scenarioBytes), apply: scenario.apply, ...appliedScenario };
+      }
+
+      let reportPath = null;
+      let finalReport = null;
+      if (inspect) {
+        // Defer tabKeyboard until AFTER contract expectations so keyboard focus/click probes cannot perturb contract evaluation.
+        const report = await inspectPage(s, { fit, width, height, skipTabKeyboard: true, networkFailures });
+        if (sourceFile && !report.discoveredStates.hasDarkTheme) {
+          try {
+            const localAssets = collectLocalAssets(sourceFile, readFileSync(sourceFile, 'utf8'), { projectCss });
+            if (localAssets.cssFiles.some(c => /\[data-theme\s*=\s*["']?dark["']?\]/i.test(c.content))) {
+              report.discoveredStates.hasDarkTheme = true;
+            }
+          } catch {}
+        }
+        Object.assign(report, evidence, { runtime });
+        if (!Array.isArray(report.advisory)) report.advisory = [];
+        if (themeSwitch === 'broken-toggle-fallback') {
+          report.findings.push({
+            code: 'broken-theme-toggle',
+            severity: 'review',
+            selector: themeToggleSelector,
+            craftId: null,
+            rect: null,
+            message: 'Visible theme toggle button did not switch data-theme to "dark" on real click; fell back to attribute mutation.',
+            evidence: { themeSwitch, selector: themeToggleSelector },
+          });
+        }
+        if (hoverFindings.length) report.findings.push(...hoverFindings);
+        if (evidence.capture.limited) {
+          const truncFinding = {
+            code: 'capture-truncated',
+            severity: strips.length > 0 ? 'advisory' : 'error',
+            selector: null,
+            craftId: null,
+            rect: null,
+            message: strips.length > 0
+              ? 'The full-page overview exceeded the 16000px image height limit; inspect the 1:1 viewport strips and any remaining uncovered intervals explicitly.'
+              : 'The full-page capture exceeded the image height limit. Capture and review the remaining sections explicitly.',
+            evidence: { ...evidence.capture, stripsCount: strips.length, uncoveredIntervals },
+          };
+          if (strips.length > 0) report.advisory.push(truncFinding);
+          else report.findings.push(truncFinding);
+        }
+        if (contract) {
+          const ready = await evaluateExpectations(s, contract.ready ?? []);
+          const checks = await evaluateExpectations(s, contract.checks ?? []);
+          report.contract = { path: resolve(contractPath), sha256: sha256(contractBytes), readiness, ready, checks };
+          if (readiness.timedOut) report.findings.push({ code: 'readiness-timeout', severity: 'error', selector: null,
+            message: 'Required ready state did not appear before the contract timeout.', evidence: readiness });
+          for (const result of [...ready, ...checks].filter(r => !r.pass)) report.findings.push({ code: 'content-contract', severity: 'error',
+            selector: result.check.selector, message: 'Rendered content does not meet an explicit expectation.', evidence: result });
+        }
+        if (clicks.length === 0) {
+          await checkTabKeyboard(s, report);
+        }
+        for (const error of runtime.errors) report.findings.push({ code: 'runtime-error', severity: contract?.noRuntimeErrors ? 'error' : 'review',
+          selector: null, message: 'The browser reported an exception or console error.', evidence: error });
+        if (runtime.truncated) report.findings.push({ code: 'runtime-truncated', severity: contract?.noRuntimeErrors ? 'error' : 'review',
+          selector: null, message: 'Runtime errors exceeded the 100-entry capture limit.' });
+        report.summary = {
+          errors: report.findings.filter(f => f.severity === 'error').length,
+          review: report.findings.filter(f => f.severity === 'review').length,
+          advisory: report.advisory.length,
+        };
+        report.limitations.push('Runtime coverage: current page and same-process frames; caught errors, worker/OOPIF failures and private framework error channels are not exhaustively captured.');
+        reportPath = out.replace(/\.png$/i, '') + '.json';
+        writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
+        finalReport = report;
+        log(`  inspection: ${report.summary.errors} error(s), ${report.summary.review} review finding(s)${report.summary.advisory ? `, ${report.summary.advisory} advisory` : ''}${report.truncated ? '; truncated' : ''}: ${reportPath}`);
+        for (const f of report.findings.slice(0, 12)) log(`    ${f.severity} ${f.code}: ${f.selector ?? 'page'}${f.craftId ? ' [' + f.craftId + ']' : ''}`);
+        inspectionFailed ||= report.summary.errors > 0 || report.truncated;
+      } else if (scenario) {
+        reportPath = out.replace(/\.png$/i, '') + '.json';
+        finalReport = { ...evidence, kind: 'capture-evidence', inspected: false };
+        writeFileSync(reportPath, JSON.stringify(finalReport, null, 2) + '\n');
+        log(`  scenario evidence (not inspection): ${reportPath}`);
+      }
+
+      const layout = metrics.innerWidth === width ? '' : `, laid out ${metrics.innerWidth}px wide`;
+      const overflow = metrics.scrollWidth > width + 1 || metrics.overflow.length
+        ? `HORIZONTAL OVERFLOW (page ${metrics.scrollWidth}px): ${metrics.overflow.join('; ') || 'source not found'}`
+        : 'no horizontal overflow';
+      log(out);
+      log(`  ${width}x${height}${mobile ? ' mobile' : ''}${layout}, page height ${metrics.page}px, ${overflow}`);
+      frameResults.push({ width, height, mobile, out, reportPath, report: finalReport, metrics });
+    } finally {
+      await page.close();
     }
   }
-  await new Promise(ok => setTimeout(ok, wait));
-  const appliedScenario = scenario ? await applyScenario(s, scenario) : null;
-  if (scenario) {
-    await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
-    await s('Runtime.evaluate', { expression: 'document.fonts ? document.fonts.ready.then(() => true) : true', awaitPromise: true });
+
+  try {
+    await timed((async () => {
+      for (const width of widths) await shootWidth(width);
+    })(), totalTimeoutMs, `timed out after ${Math.round(totalTimeoutMs / 1000)} s`);
+  } finally {
+    if (ownsBrowser) await browser.close();
   }
-  if (suffix) await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
-  for (const selector of clicks) {
-    const prep = (await s('Runtime.evaluate', {
-      expression: `(async () => {
-        const el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) return { error: 'no element matches ' + ${JSON.stringify(selector)} };
-        const st = getComputedStyle(el);
-        if (!el.getClientRects().length || st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity) === 0) {
-          return { error: 'click target is not visible: ' + ${JSON.stringify(selector)} };
-        }
-        let safeTop = 0, safeBottom = innerHeight;
-        for (const f of document.querySelectorAll('body *')) {
-          const fs = getComputedStyle(f);
-          if ((fs.position !== 'fixed' && fs.position !== 'sticky') || !f.getClientRects().length || fs.visibility === 'hidden' || fs.display === 'none') continue;
-          if (f === el || f.contains(el) || el.contains(f)) continue;
-          const fr = f.getBoundingClientRect();
-          if (fr.width < innerWidth * 0.35 || fr.height <= 0 || fr.height >= innerHeight * 0.45) continue;
-          if (fr.top <= 40) safeTop = Math.max(safeTop, fr.bottom + 2);
-          if (fr.bottom >= innerHeight - 40) safeBottom = Math.min(safeBottom, fr.top - 2);
-        }
-        const r0 = el.getBoundingClientRect();
-        const absTop = r0.top + scrollY;
-        const maxScroll = Math.max(0, document.documentElement.scrollHeight - innerHeight);
-        const safeCenter = safeTop + Math.max(0, safeBottom - safeTop) / 2;
-        const targetY = Math.max(0, Math.min(maxScroll, absTop + r0.height / 2 - safeCenter));
-        window.scrollTo({ top: targetY, behavior: 'instant' });
-        await new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)));
-        const r = el.getBoundingClientRect();
-        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-        if (cx < 0 || cy < 0 || cx >= innerWidth || cy >= innerHeight) {
-          return { error: 'click target outside viewport after scroll: ' + ${JSON.stringify(selector)} };
-        }
-        const hit = document.elementFromPoint(cx, cy);
-        if (!hit || (hit !== el && !el.contains(hit) && !hit.contains(el))) {
-          const desc = hit ? (hit.tagName.toLowerCase() + (hit.id ? '#' + hit.id : hit.classList[0] ? '.' + hit.classList[0] : '')) : 'nothing';
-          return { error: 'click target occluded by ' + desc };
-        }
-        return { cx, cy };
-      })()`,
-      awaitPromise: true,
-      returnByValue: true,
-    })).result.value;
-    if (prep?.error) throw new Error(prep.error);
-    await s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: prep.cx, y: prep.cy, button: 'none' });
-    await s('Input.dispatchMouseEvent', { type: 'mousePressed', x: prep.cx, y: prep.cy, button: 'left', clickCount: 1 });
-    await s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: prep.cx, y: prep.cy, button: 'left', clickCount: 1 });
-    await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
-  }
-  const readiness = contract ? await waitForExpectations(s, contract) : null;
-  if (full) {
-    const prepared = await s('Runtime.evaluate', { expression: PREPARE_FULL, awaitPromise: true, returnByValue: true });
-    if (prepared.exceptionDetails) throw new Error('could not prepare the full page');
-    if (prepared.result.value) console.error(`warning: ${prepared.result.value} image(s) failed to load or were not ready within 5 s`);
-  } else if (at) {
-    const missing = (await s('Runtime.evaluate', { expression: SCROLL, returnByValue: true })).result.value;
-    if (missing) throw new Error(missing);
-    await new Promise(ok => setTimeout(ok, 100));
-  }
-  const hoverFindings = inspect ? await checkHoverContrast(s) : [];
-  const metrics = JSON.parse((await s('Runtime.evaluate', { expression: MEASURE(width), returnByValue: true })).result.value);
-  const params = { format: 'png' };
-  if (full) {
-    const page = Math.min(metrics.page, MAX_CAPTURE_HEIGHT);
-    if (metrics.page > page) console.error(`warning: full capture limited to ${page}px of ${metrics.page}px`);
-    params.clip = { x: 0, y: 0, width, height: page, scale: 1 };
-    params.captureBeyondViewport = true;
-  }
-  const { data } = await s('Page.captureScreenshot', params);
-  const out = outPath(width, height);
-  writeFileSync(out, Buffer.from(data, 'base64'));
-  const hash = value => createHash('sha256').update(value).digest('hex');
-  const strips = [];
-  const uncoveredIntervals = [];
-  if (full && (stripsFlag || inspect)) {
-    const captureHeight = Math.min(metrics.page, MAX_CAPTURE_HEIGHT);
-    if (captureHeight > height * 1.35) {
-      const MAX_STRIPS = 24;
-      const step = Math.max(120, height - 80);
-      const yList = [0];
-      while (yList[yList.length - 1] + height < captureHeight && yList.length < MAX_STRIPS) {
-        const nextY = Math.min(captureHeight - height, yList[yList.length - 1] + step);
-        if (nextY <= yList[yList.length - 1]) break;
-        yList.push(nextY);
-      }
-      for (let idx = 0; idx < yList.length; idx++) {
-        const y = yList[idx];
-        const stripHeight = Math.min(height, captureHeight - y);
-        const { data: stripData } = await s('Page.captureScreenshot', {
-          format: 'png',
-          clip: { x: 0, y, width, height: stripHeight, scale: 1 },
-          captureBeyondViewport: true,
-        });
-        const stripPath = out.replace(/\.png$/i, `-s${idx + 1}.png`);
-        const stripBuf = Buffer.from(stripData, 'base64');
-        writeFileSync(stripPath, stripBuf);
-        strips.push({ index: idx + 1, y, width, height: stripHeight, screenshot: stripPath, screenshotSha256: hash(stripBuf) });
-      }
-      let coveredEnd = 0;
-      for (const st of strips) {
-        if (st.y > coveredEnd) uncoveredIntervals.push({ from: coveredEnd, to: st.y });
-        coveredEnd = Math.max(coveredEnd, st.y + st.height);
-      }
-      if (coveredEnd < metrics.page) uncoveredIntervals.push({ from: coveredEnd, to: metrics.page });
-    } else if (captureHeight < metrics.page) {
-      uncoveredIntervals.push({ from: captureHeight, to: metrics.page });
-    }
-  }
-  let evidence;
-  if (inspect || scenario) {
-    const rendered = await s('Runtime.evaluate', { expression: 'document.documentElement.outerHTML', returnByValue: true });
-    evidence = { schemaVersion: 1, source: target, url, capturedAt: new Date().toISOString(), screenshot: out, strips, uncoveredIntervals, viewport: { width, height },
-      capture: { width, height: full ? Math.min(metrics.page, MAX_CAPTURE_HEIGHT) : height, documentHeight: metrics.page, documentWidth: metrics.scrollWidth, internalScrollRegions: metrics.internalScrollRegions,
-        fullDocument: metrics.internalScrollRegions === 0 && metrics.scrollWidth <= width && (full ? metrics.page <= MAX_CAPTURE_HEIGHT : !at && metrics.page <= height), limited: full && metrics.page > MAX_CAPTURE_HEIGHT },
-      screenshotSha256: hash(Buffer.from(data, 'base64')), sourceSha256: sourceFile ? hash(readFileSync(sourceFile)) : null,
-      renderedHtmlSha256: hash(rendered.result.value), state: { clicks, fragment: suffix, at, full, mode, mobile, theme: theme ?? null, ...(themeSwitch ? { themeSwitch } : {}) } };
-    if (scenario) evidence.state.scenario = { path: resolve(scenarioPath), sha256: hash(scenarioBytes), apply: scenario.apply, ...appliedScenario };
-  }
-  if (inspect) {
-    const report = await inspectPage(s, { fit, width, height, skipTabKeyboard: clicks.length > 0 });
-    Object.assign(report, evidence, { runtime });
-    if (themeSwitch === 'broken-toggle-fallback') {
-      report.findings.push({
-        code: 'broken-theme-toggle',
-        severity: 'review',
-        selector: themeToggleSelector,
-        craftId: null,
-        rect: null,
-        message: 'Visible theme toggle button did not switch data-theme to "dark" on real click; fell back to attribute mutation.',
-        evidence: { themeSwitch, selector: themeToggleSelector },
-      });
-    }
-    if (hoverFindings.length) report.findings.push(...hoverFindings);
-    if (evidence.capture.limited) report.findings.push({ code: 'capture-truncated', severity: 'error', selector: null,
-      message: 'The full-page capture exceeded the image height limit. Capture and review the remaining sections explicitly.', evidence: evidence.capture });
-    if (contract) {
-      const ready = await evaluateExpectations(s, contract.ready ?? []);
-      const checks = await evaluateExpectations(s, contract.checks ?? []);
-      report.contract = { path: resolve(contractPath), sha256: hash(contractBytes), readiness, ready, checks };
-      if (readiness.timedOut) report.findings.push({ code: 'readiness-timeout', severity: 'error', selector: null,
-        message: 'Required ready state did not appear before the contract timeout.', evidence: readiness });
-      for (const result of [...ready, ...checks].filter(r => !r.pass)) report.findings.push({ code: 'content-contract', severity: 'error',
-        selector: result.check.selector, message: 'Rendered content does not meet an explicit expectation.', evidence: result });
-    }
-    for (const error of runtime.errors) report.findings.push({ code: 'runtime-error', severity: contract?.noRuntimeErrors ? 'error' : 'review',
-      selector: null, message: 'The browser reported an exception or console error.', evidence: error });
-    if (runtime.truncated) report.findings.push({ code: 'runtime-truncated', severity: contract?.noRuntimeErrors ? 'error' : 'review',
-      selector: null, message: 'Runtime errors exceeded the 100-entry capture limit.' });
-    report.summary = { errors: report.findings.filter(f => f.severity === 'error').length,
-      review: report.findings.filter(f => f.severity === 'review').length };
-    report.limitations.push('Runtime coverage: current page and same-process frames; caught errors, worker/OOPIF failures and private framework error channels are not exhaustively captured.');
-    const reportPath = out.replace(/\.png$/i, '') + '.json';
-    writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
-    console.log(`  inspection: ${report.summary.errors} error(s), ${report.summary.review} review finding(s)${report.truncated ? '; truncated' : ''}: ${reportPath}`);
-    for (const f of report.findings.slice(0, 12)) console.log(`    ${f.severity} ${f.code}: ${f.selector ?? 'page'}${f.craftId ? ' [' + f.craftId + ']' : ''}`);
-    inspectionFailed ||= report.summary.errors > 0 || report.truncated;
-    listeners.splice(listeners.indexOf(collectRuntime), 1);
-  } else if (scenario) {
-    const reportPath = out.replace(/\.png$/i, '') + '.json';
-    writeFileSync(reportPath, JSON.stringify({ ...evidence, kind: 'capture-evidence', inspected: false }, null, 2) + '\n');
-    console.log(`  scenario evidence (not inspection): ${reportPath}`);
-  }
-  await send('Target.closeTarget', { targetId });
-  const layout = metrics.innerWidth === width ? '' : `, laid out ${metrics.innerWidth}px wide`;
-  const overflow = metrics.scrollWidth > width + 1 || metrics.overflow.length
-    ? `HORIZONTAL OVERFLOW (page ${metrics.scrollWidth}px): ${metrics.overflow.join('; ') || 'source not found'}`
-    : 'no horizontal overflow';
-  console.log(out);
-  console.log(`  ${width}x${height}${mobile ? ' mobile' : ''}${layout}, page height ${metrics.page}px, ${overflow}`);
+
+  return {
+    exitCode: strict && inspectionFailed ? 1 : 0,
+    inspectionFailed,
+    frames: frameResults,
+  };
 }
 
-try {
-  for (const width of widths) await shoot(width);
-} catch (err) {
-  fail(err.message);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void (async () => {
+    try {
+      const opts = parseShotArgs(process.argv.slice(2));
+      const result = await runShot(opts);
+      exitClean(result.exitCode);
+    } catch (err) {
+      const code = err?.exitCode ?? (err?.code === 'NO_BROWSER' || err?.code === 'NO_WEBSOCKET' ? 3 : 1);
+      console.error(err?.userMessage ?? `screenshot failed: ${err.message}`);
+      exitClean(code);
+    }
+  })();
 }
-clearTimeout(timer);
-socket.close();
-cleanup();
-if (strict && inspectionFailed) process.exitCode = 1;

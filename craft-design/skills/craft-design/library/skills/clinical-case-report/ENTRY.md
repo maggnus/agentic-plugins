@@ -205,5 +205,5 @@ Requirements for the HTML output:
 
 ### Step 7 — Self-check against `references/checklist.md`
 
-Before emitting `<artifact>`, run every P0 item in `references/checklist.md`.
+Before writing `index.html`, run every P0 item in `references/checklist.md`.
 All P0 items must pass. Fix any failures before emitting.

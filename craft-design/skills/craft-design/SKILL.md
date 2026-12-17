@@ -11,73 +11,84 @@ brand/component sources. `<skill>` is the directory containing this file.
 ## Before authoring
 
 First study the user's brief and existing project/brand files in the workspace
-(tokens, components, attached references), and only then start `craft-guide.mjs
-begin`: between `begin` and `READY`, the guard blocks arbitrary shell commands.
-`begin` starts the bundled artistic charter, capability map, and visual-concepts
-curriculum in verbatim 24 KB packets (below the 30 KB output cap):
+(tokens, components, attached references), then start `craft-guide.mjs begin`:
+between `begin` and `READY`, an active host guard blocks arbitrary shell
+commands (safe single read-only file inspection is still permitted during route
+selection).
+
+**New artifact or full redesign** (2 compact base packets, <= 24 KB each):
 
 ```sh
 node <skill>/scripts/craft-guide.mjs begin --state <absolute-artifact-directory>/.craft-guide.json --query "WORDS"
 ```
 
-Run this as one literal command with the actual absolute skill path (no path
-variable, `cd &&`, wrapper, pipe or redirection). Use absolute `--state` and
-`--plan` paths. When the host runtime provides the bundled `PreToolUse` guard,
-if a call fails as unobserved, retry the printed literal command once in the
-same directory. In generic runtimes without a host guard, pass `--no-guard` on
-`craft-guide.mjs` commands so the curriculum and packet checks still run in
-full.
+**Local refinement of an existing artifact** (1 compact verification briefing,
+reaches `READY` immediately without replaying the full charter):
 
-Acknowledge each base packet with the printed `next --state FILE --receipt TOKEN`
-command (retain at least 4500 output tokens per packet) until `BASE COMPLETE`.
-At `BASE COMPLETE`, inspect at most two catalog candidates if needed with
+```sh
+node <skill>/scripts/craft-guide.mjs begin --state <absolute-artifact-directory>/.craft-guide.json --mode refine
+```
+
+Run guide calls as one standalone literal command with the actual absolute skill
+path (no path variable, `cd &&`, wrapper, pipe or redirection) and absolute
+`--state` / `--plan` paths.
+
+- **Hosts with bundled `PreToolUse` hooks** (Claude Code, Codex with trusted
+  `/hooks`, Antigravity): run the plain command above; if a call fails as
+  unobserved, retry the printed literal command once in the same directory.
+- **Generic runtimes without `PreToolUse` hooks** (OpenCode, Qwen, OpenRouter,
+  standalone CLI agents): pass `--no-guard` as a first-class portable mode on
+  `craft-guide.mjs` commands—the full curriculum, receipts, route recording and
+  `verify.mjs` checks still run identically.
+
+For full mode, acknowledge each base packet with the printed `next --state FILE
+--receipt TOKEN` command (retain at least 4500 output tokens per packet) until
+`BASE COMPLETE`. At `BASE COMPLETE`, preview at most two candidates with
 `entry --id ID --page N` or `read --path skills/ID/`, then submit the route:
 
 ```sh
 node <skill>/scripts/craft-guide.mjs decide --state <abs>/.craft-guide.json --json '{"visualPath":"direct","reason":"...","tools":{"generation":{"status":"...","evidence":"..."},"viewing":{"status":"...","evidence":"..."}},"visualContract":{"source":"library-system","systemId":"...","adaptation":"..."},"entryId":"...","use":["library","tokens","inspection","preview"]}'
 ```
 
-`visualContract` accepts three modes: `{"source":"library-system","systemId":"...","adaptation":"..."}`, `{"source":"custom-spec","palette":"...","tonalPlan":"...","typography":"...","inspiredBy":"directions.md#..."}`, or `{"source":"project-brand","brandSource":"..."}`.
+`visualContract` modes: `{"source":"library-system","systemId":"...","adaptation":"..."}`,
+`{"source":"custom-spec","palette":"...","tonalPlan":"...","typography":"...","inspiredBy":"directions.md#..."}`,
+or `{"source":"project-brand","brandSource":"..."}`.
 
-Compact `use: [...]` (or full `capabilities`) compiles the selected references,
-the chosen `ENTRY.md` and its `craft` files into 24 KB packets. When the
-compiled slice fits in one packet, `decide` returns it and `READY` immediately;
-larger routes finish with `next --state FILE --receipt TOKEN`. `status --state FILE`
-repeats an interrupted packet. After context loss, use `status` and revisit
-relevant sections.
+Compact `use: [...]` (or full `capabilities`) compiles selected references, the
+chosen `ENTRY.md` and its `craft` files into 24 KB packets. Single-packet
+details return `READY` immediately; larger routes finish via `next`. Use
+`status --state FILE` to repeat an interrupted packet or resume after context
+compression.
 
 ## Find and reuse
 
-Every new artifact selects an entry, craft rules and a visual contract:
+Every new artifact selects a catalog entry, craft rules and one visual contract:
 
-1. Search with `catalog --query`; never read `library/catalog.tsv` whole. Preview
-   at most two candidates with `entry` and choose the fitting mode/platform.
-   An imperfect entry still supplies structure and working assets. Skip entries
-   only when no row matches the artifact type; record the searches.
-2. READY delivers only the chosen ENTRY.md and its catalog craft files. Read its
-   required sections/checklist/assets yourself: `read --path` lists and pages
-   them, and after READY a file-read tool also works. Reuse
-   working template code; the brief determines sections and behavior. Check sizes:
-   text above 30 KB is read by headings/ranges, not one huge result. Copy a large
-   template before editing it by search. In entries, SKILL.md means ENTRY.md.
-3. Its catalog `craft` files from `<skill>/library/craft/` arrive with READY
-   (always including `typography`, `typography-hierarchy`, `color`, and
-   `anti-ai-slop`, plus `typography-hierarchy-editorial` for landing/editorial
-   entries). Read `form-validation` yourself for forms. Ignore frontmatter
-   requirements with no file.
-4. Bind exactly one `visualContract` in `decide` (`library-system`, `project-brand`, or `custom-spec`). It overrides template aesthetics. For `library-system`, the guide automatically delivers `USAGE.md`, `DESIGN.md`, and `tokens.css`; preserve actual theme values. Directions may inform an original spec (`inspiredBy`); read one block from `<skill>/library/directions.md`.
-
-The guide routes applicable references: brief, platform/print, host conventions,
-shared components and scenarios, visual proposals, and inspection. An entry using
-`<artifact>`, `question-form`, `$CRAFT_*`, daemon/API or editor-specific commands
-also requires `<skill>/references/conventions.md`. A named design system uses
-`<skill>/library/design-systems/<id>/USAGE.md` to select further resources.
+1. Search with `catalog --query`; never read `library/catalog.tsv` whole.
+   Preview at most two candidates with `entry` and pick the fitting
+   mode/platform. Skip entries only when no row matches; record the searches.
+2. `READY` delivers the chosen `ENTRY.md` and its catalog `craft` files (plus
+   `<skill>/references/conventions.md` when `library` is selected). Read
+   entry-specific `sections/`, checklists or templates yourself via
+   `read --path` (or a file-read tool after `READY`). Reuse working template
+   code; the brief decides sections and behavior. Read files over 30 KB by
+   ranges; copy large templates before targeted edits. In entries, `SKILL.md`
+   means `ENTRY.md`.
+3. Core `craft` files from `<skill>/library/craft/` arrive automatically
+   (`typography`, `typography-hierarchy`, `color`, `anti-ai-slop`, plus
+   `typography-hierarchy-editorial` for landing/editorial entries). Read
+   `form-validation` for forms; ignore frontmatter entries without a file.
+4. Bind one `visualContract` in `decide`—it overrides template aesthetics. For
+   `library-system`, the guide automatically delivers `DESIGN.md` and
+   `tokens.css` (and `USAGE.md` only if present; do not expect `USAGE.md`).
+   For original specs, optionally read one block from
+   `<skill>/library/directions.md` (`inspiredBy`).
 
 ## Build, preview and verify
 
-Use the directory the user names, otherwise `design/<slug>/index.html`. Keep
-scratch files out of product source. No staging, commits or publishing without
-user/project authorization. Do not edit generated `library/` files.
+Use the user-named directory, otherwise `design/<slug>/index.html`. Keep scratch
+files out of product source, never edit bundled `library/` files, and do not
+stage, commit or publish without authorization.
 
 Serve only the intended artifact directory:
 
@@ -85,11 +96,9 @@ Serve only the intended artifact directory:
 node <skill>/scripts/preview.mjs design/<slug> --port 4178
 ```
 
-Use the printed URL; a busy port changes it. `/` opens a read-only multi-frame
-preview board (paired widths automatically or layout from optional
-`design.json`, pan/zoom, `8px` grid, live reload), `/view/<path>` opens a
-single-file view, and `/raw/<path>` serves the raw document. Do not expose
-neighbouring experiment results.
+Use the printed URL. `/` opens a read-only multi-frame preview board (paired
+widths or optional `design.json`, pan/zoom, `8px` grid, live reload),
+`/view/<path>` shows a single file, and `/raw/<path>` serves the raw document.
 
 For multi-section pages, build the first screen and calibrate early with
 `--stage calibrate` (`1440×900` and `390×844` 1:1 without `--full`), then build
@@ -99,26 +108,32 @@ remaining sections and run full verification:
 node <skill>/scripts/verify.mjs design/<slug>/index.html --state design/<slug>/.craft-guide.json --width 1440,390
 ```
 
-Check responsive widths together: default heights are 900 for desktop and 844 for
-phone. Add `--height` for another common height, `--fit` for a no-scroll frame,
-`--mode desktop` for a narrow fixed artboard, and `--stage calibrate` for fast
-first-screen calibration. The command owns output paths and returns current
-counts, source-bound PNGs, 1:1 viewport `strips` (`frame-*-s*.png`) for long
-pages, diagnostics and a `repeatCommand`.
-When `passed:false`, repair listed causes (or pass `--resolutions FILE` with matching `sourceSha256` for verified review findings) and repeat the command; `needs-review` also exits 1. Read
-summary.json if remainingDiagnostics is nonzero. Never change checks or hide
-required content to obtain a pass. Use the latest counts, not earlier logs or
-memory; an edit invalidates the previous verification at every affected size.
-Keep `.craft-verification` next to the state with the deliverable; its reports
-and screenshots are evidence, not scratch files. Then view EVERY final PNG (all
-widths, ALL 1:1 viewport `strips` `frame-*-s*.png`, dark-theme and
-`state-tab-*.png` captures on each width) and check facts against the brief. Explain genuine
-source-contract exceptions without claiming a full pass. No browser means
-incomplete checks, explicitly reported after diagnosing the environment failure.
-A technical pass does not prove taste, facts, accessibility or visual review.
+Check responsive widths together (default heights `900` desktop, `844` phone).
+Add `--height` for another height, `--fit` only for no-scroll frames, and
+`--mode desktop` for narrow fixed artboards. `verify.mjs` owns output paths in
+`.craft-verification` next to the state and returns current counts, source-bound
+PNGs, 1:1 viewport `strips` (`frame-*-s*.png`) for long pages, dark/tab state
+captures, diagnostics and a `repeatCommand`.
 
-Use inspect.mjs/tokens.mjs for focused diagnosis. For --contract readiness/content,
---scenario fixtures, scroll/click states, or report limitations use inspection.md
-(delivered when selected). shot.mjs only captures. The guide also introduces image
-search/get with attribution, brand-kit generation and token extract/sync/import.
-Changes after the final PNG require new verification of the delivered file.
+- **Blocking vs. advisory:** `errors`, `tokenWarnings` and `unresolvedReviews`
+  (`status: needs-review`) fail with exit 1; non-blocking `advisory` cues do not
+  block `passed` and need no `--resolutions`.
+- **Resolutions:** repair confirmed defects and repeat; for verified review
+  exceptions, pass `--resolutions FILE` with matching `sourceSha256` and
+  explicit `selector` (for element-level findings) and `width` (no bulk waivers).
+- **Evidence:** read `summary.json` if `remainingDiagnostics > 0`. Never weaken
+  checks or hide required content to pass. Keep `.craft-verification` alongside
+  the deliverable, then view **EVERY** final PNG (all widths, all 1:1 `strips`
+  `frame-*-s*.png`, `frame-dark-*.png`, `state-tab-*.png`) and reconcile facts
+  with the brief. Any edit after the final PNG requires fresh verification.
+- **Limits:** no browser means `incomplete`, never a pass; a technical pass does
+  not prove taste, facts or complete accessibility.
+
+Use `inspect.mjs` / `tokens.mjs` for focused diagnosis, `inspection.md` for
+`--contract`/`--scenario`, `shot.mjs` for raw captures, and `images.mjs` for
+licensed photos + credits.
+
+Closed-loop design-system workflow: ingest token JSON (`tokens.mjs import`) or
+link repository stylesheets (`--project-css`), synchronize themes across screens
+(`tokens.mjs sync`, `brand-kit.mjs`, `preview.mjs`), and export verified themes
+to production (`tokens.mjs export <src> --format css|dtcg|tailwind-v4 [--out FILE] [--project-css]`).

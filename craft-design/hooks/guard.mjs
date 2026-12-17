@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 // Cooperative workflow guard, not a sandbox. Active only after guide begin.
-import {readFileSync,writeFileSync,mkdirSync,existsSync,unlinkSync} from 'node:fs';
-import {resolve,join,dirname,basename} from 'node:path';
+import {readFileSync,writeFileSync,mkdirSync,existsSync,unlinkSync,realpathSync} from 'node:fs';
+import {resolve,join,basename,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {skillRoot,loadState} from '../skills/craft-design/scripts/craft-guide.mjs';
-import {guardDirectory,issueInvocation} from '../skills/craft-design/scripts/guide-runtime.mjs';
+import {guardDirectory,issueInvocation,resolveGuidePath} from '../skills/craft-design/scripts/guide-runtime.mjs';
 
 // Deliberately narrow: exactly one literal command, never shell expansion/code.
 export function words(command) {
@@ -21,13 +20,16 @@ export function words(command) {
         if(c==='\\') {
           const next=command[i+1];
           if(next==='"'||next==='\\'){word+=next;i++;continue;}
-          throw new Error('Only \\" and \\\\ escapes are allowed in double quotes.');
+          if(next==='n'||next==='t'||next==='r'||next==='/'){word+='\\'+next;i++;continue;}
+          if(next==='u'&&/^[0-9a-fA-F]{4}$/.test(command.slice(i+2,i+6))){word+='\\u'+command.slice(i+2,i+6);i+=5;continue;}
+          throw new Error('Only \\", \\\\ and JSON escapes (\\n, \\t, \\r, \\/, \\uXXXX) are allowed in double quotes.');
         }
       }
       word+=c;continue;
     }
     if(c==='"'||c==="'"){quote=c;started=true;continue;}
-    if(/[|;&<>\n\r$`\\(){}*?]/.test(c))throw new Error('No pipeline, redirection, chaining, expansion or wrapper around guide.');
+    if(c==='\\'&&command[i+1]==="'"){word+="'";started=true;i++;continue;}
+    if(/[|;&<>\n\r$`\\(){}*?[\]]/.test(c))throw new Error('No pipeline, redirection, chaining, expansion or wrapper around guide.');
     if(/\s/.test(c)){if(started){result.push(word);word='';started=false;}}else{word+=c;started=true;}
   }
   if(quote)throw new Error('Unclosed quote.');
@@ -35,10 +37,181 @@ export function words(command) {
   return result;
 }
 const isAntigravityEvent=event=>Boolean(event?.toolCall)||(typeof event?.conversationId==='string'&&!event?.session_id);
+const looksLikeAntigravityRaw=raw=>typeof raw==='string'&&(/"toolCall"\s*:/.test(raw)||(/"conversationId"\s*:/.test(raw)&&!/"session_id"\s*:/.test(raw))||(/"(?:toolCall|conversationId)"/.test(raw)&&!/"session_id"/.test(raw)));
 const makeDeny=isAgy=>reason=>isAgy
   ? {decision:'deny',reason:'craft-design: '+reason}
   : {hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'craft-design: '+reason}};
 const makeAllow=isAgy=>isAgy?{decision:'allow'}:{};
+const CHOOSE_TOOLS=/^(Read|Glob|Grep|ToolSearch|tool_search|list_tools|search_tools|AskUserQuestion|TodoWrite|read_file|view_file|view_file_outline|view_code_item|find_by_name|grep_search|list_dir|ask_question|update_steps|search_web|list_resources|read_resource)$/;
+const SHELL_TOOLS=/^(Bash|shell|shell_command|exec_command|run_command|terminal)$/i;
+const realpathOrResolve=p=>{try{return realpathSync(p);}catch{return resolve(p);}};
+const isSafeSedPrintExpr=expr=>{
+  if(typeof expr!=='string'||!expr.trim())return false;
+  const parts=expr.split(';').map(s=>s.trim()).filter(Boolean);
+  return parts.length>0&&parts.every(p=>/^(?:(?:\d+|\$)(?:\s*,\s*(?:\d+|\$))?\s*)?p$/.test(p));
+};
+// Safe single read-only project inspection commands allowed in choose phase
+// (e.g. Codex reading a forgotten brand file without cancelling preparation).
+// Library paths still go through craft-guide.mjs read; state files stay off-limits.
+export function isSafeReadOnlyCommand(argv,cwd,root,activeState=null) {
+  if(!Array.isArray(argv)||!argv.length)return false;
+  if(!/^(\/(?:usr\/(?:local\/)?|opt\/homebrew\/)?bin\/)?(cat|head|tail|ls|rg|grep|wc|sed)$/.test(argv[0]))return false;
+  const cmd=basename(argv[0]);
+  const libDir=realpathOrResolve(join(root,'library'));
+  const stateReal=activeState?realpathOrResolve(activeState):null;
+  const dirPrefix=p=>p.endsWith(sep)?p:p+sep;
+  const isInside=(target,dir)=>target===dir||target.startsWith(dirPrefix(dir));
+  const isProtected=(raw,includeAncestors=false)=>{
+    const abs=realpathOrResolve(resolveGuidePath(cwd,raw));
+    if(isInside(abs,libDir))return true;
+    if(stateReal&&abs===stateReal)return true;
+    if(includeAncestors) {
+      if(isInside(libDir,abs))return true;
+      if(stateReal&&isInside(stateReal,abs))return true;
+    }
+    return false;
+  };
+  const isProtectedTree=raw=>isProtected(raw,true);
+  const rest=argv.slice(1);
+  if(cmd==='sed') {
+    let hasQuiet=false,endOpts=false;
+    const exprs=[],files=[];
+    for(let i=0;i<rest.length;i++) {
+      const a=rest[i];
+      if(!endOpts&&a==='--'){endOpts=true;continue;}
+      if(!endOpts&&a.startsWith('-')&&a.length>1) {
+        if(a==='-n'||a==='--quiet'||a==='--silent'){hasQuiet=true;continue;}
+        if(a==='-e'||a==='--expression'){const v=rest[++i];if(v===undefined)return false;exprs.push(v);continue;}
+        if(a.startsWith('--expression=')){exprs.push(a.slice('--expression='.length));continue;}
+        return false;
+      }
+      if(!exprs.length)exprs.push(a);else files.push(a);
+    }
+    return hasQuiet&&exprs.length>0&&exprs.every(isSafeSedPrintExpr)&&files.length>0&&!files.some(isProtected);
+  }
+  if(cmd==='cat'||cmd==='wc') {
+    let endOpts=false;const files=[];
+    for(const a of rest) {
+      if(!endOpts&&a==='--'){endOpts=true;continue;}
+      if(!endOpts&&a.startsWith('-')&&a.length>1) {
+        if(cmd==='wc'&&/^--files0-from(?:=|$)/.test(a))return false;
+        continue;
+      }
+      files.push(a);
+    }
+    return files.length>0&&!files.some(isProtected);
+  }
+  if(cmd==='head'||cmd==='tail') {
+    let endOpts=false;const files=[];
+    for(let i=0;i<rest.length;i++) {
+      const a=rest[i];
+      if(!endOpts&&a==='--'){endOpts=true;continue;}
+      if(!endOpts&&a.startsWith('-')&&a.length>1) {
+        if(cmd==='tail'&&(/^--(?:follow|pid)(?:=|$)/.test(a)||(!a.startsWith('--')&&/[fF]/.test(a))))return false;
+        if(['-n','-c','--lines','--bytes'].includes(a)){if(rest[++i]===undefined)return false;continue;}
+        continue;
+      }
+      files.push(a);
+    }
+    return files.length>0&&!files.some(isProtected);
+  }
+  if(cmd==='ls') {
+    let endOpts=false;const paths=[];
+    for(const a of rest) {
+      if(!endOpts&&a==='--'){endOpts=true;continue;}
+      if(!endOpts&&a.startsWith('-')&&a.length>1)continue;
+      paths.push(a);
+    }
+    return paths.length? !paths.some(isProtectedTree) : !isProtectedTree('.');
+  }
+  if(cmd==='rg') {
+    let endOpts=false,hasPatternFlag=false,filesOnly=false;
+    const pos=[];
+    const longValFlags=new Set([
+      '--regexp','--glob','--iglob','--type','--type-not','--max-count',
+      '--after-context','--before-context','--context','--max-depth','--color',
+      '--sort','--sortr','--max-columns','--encoding','--replace','--threads',
+      '--context-separator','--field-context-separator','--field-match-separator',
+      '--max-filesize','--path-separator','--type-add','--type-clear',
+    ]);
+    const shortValFlags=new Set(['A','B','C','E','g','j','m','M','r','t','T','d']);
+    for(let i=0;i<rest.length;i++) {
+      const a=rest[i];
+      if(!endOpts&&a==='--'){endOpts=true;continue;}
+      if(!endOpts&&a.startsWith('-')&&a.length>1) {
+        if(a.startsWith('--')) {
+          if(/^--(?:pre|pre-glob|hostname-bin|file|search-zip|ignore-file|ignore-file-case-insensitive)(?:=|$)/.test(a))return false;
+          if(a==='--regexp'||a.startsWith('--regexp='))hasPatternFlag=true;
+          if(a==='--files')filesOnly=true;
+          if(longValFlags.has(a)){if(rest[++i]===undefined)return false;}
+          continue;
+        }
+        for(let j=1;j<a.length;j++) {
+          const ch=a[j];
+          if(ch==='f'||ch==='z')return false;
+          if(ch==='e') {
+            hasPatternFlag=true;
+            if(j===a.length-1&&rest[++i]===undefined)return false;
+            break;
+          }
+          if(shortValFlags.has(ch)) {
+            if(j===a.length-1&&rest[++i]===undefined)return false;
+            break;
+          }
+        }
+        continue;
+      }
+      pos.push(a);
+    }
+    if(!hasPatternFlag&&!filesOnly&&pos.length===0)return false;
+    const paths=(hasPatternFlag||filesOnly)?pos:pos.slice(1);
+    return paths.length? !paths.some(isProtectedTree) : !isProtectedTree('.');
+  }
+  if(cmd==='grep') {
+    let endOpts=false,hasPatternFlag=false,recursive=false;
+    const pos=[];
+    const longValFlags=new Set([
+      '--regexp','--max-count','--after-context','--before-context',
+      '--include','--exclude','--exclude-dir','--label','--devices',
+      '--directories','--binary-files','--group-separator',
+    ]);
+    const shortValFlags=new Set(['m','A','B','C','D','d']);
+    for(let i=0;i<rest.length;i++) {
+      const a=rest[i];
+      if(!endOpts&&a==='--'){endOpts=true;continue;}
+      if(!endOpts&&a.startsWith('-')&&a.length>1) {
+        if(a.startsWith('--')) {
+          if(/^--(?:file|exclude-from)(?:=|$)/.test(a))return false;
+          if(a==='--regexp'||a.startsWith('--regexp='))hasPatternFlag=true;
+          if(a==='--recursive'||a==='--dereference-recursive')recursive=true;
+          if(longValFlags.has(a)){if(rest[++i]===undefined)return false;}
+          continue;
+        }
+        for(let j=1;j<a.length;j++) {
+          const ch=a[j];
+          if(ch==='f')return false;
+          if(ch==='e') {
+            hasPatternFlag=true;
+            if(j===a.length-1&&rest[++i]===undefined)return false;
+            break;
+          }
+          if(ch==='r'||ch==='R'){recursive=true;continue;}
+          if(shortValFlags.has(ch)) {
+            if(j===a.length-1&&rest[++i]===undefined)return false;
+            break;
+          }
+        }
+        continue;
+      }
+      pos.push(a);
+    }
+    if(!hasPatternFlag&&pos.length===0)return false;
+    const paths=hasPatternFlag?pos:pos.slice(1);
+    if(!paths.length)return recursive&&!isProtectedTree('.');
+    return !paths.some(isProtectedTree);
+  }
+  return false;
+}
 // Recognize literal command positions, not examples embedded in printf/grep or
 // heredoc bodies. This is intentionally not a shell interpreter. The CLI also
 // refuses any invocation the host cannot recognize and observe.
@@ -75,8 +248,8 @@ export function attemptsGuide(command,cwd,root,depth=0) {
   let directory=cwd;
   for(const piece of segments) {
     let args;try{args=words(piece);}catch{continue;}
-    if(args[0]==='cd' && args.length===2){directory=resolve(directory,args[1]);continue;}
-    if(basename(args[0]??'')==='node' && resolve(directory,args[1]??'')===join(root,'scripts/craft-guide.mjs') && ['begin','next','status','decide','cancel'].includes(args[2]))return true;
+    if(args[0]==='cd' && args.length===2){directory=resolveGuidePath(directory,args[1]);continue;}
+    if(basename(args[0]??'')==='node' && resolveGuidePath(directory,args[1]??'')===join(root,'scripts/craft-guide.mjs') && ['begin','next','status','decide','cancel'].includes(args[2]))return true;
     if(['sh','bash','zsh'].includes(basename(args[0]??'')) && ['-c','-lc'].includes(args[1]) && args.length===3 && attemptsGuide(args[2],directory,root,depth+1))return true;
   }
   return false;
@@ -89,32 +262,47 @@ export function guard(event,{root=skillRoot,data=guardDirectory()}={}) {
   const toolName=event.tool_name??event.toolCall?.name??'';
   if(typeof session!=='string'||!session)return typeof command==='string'&&command.includes('craft-guide.mjs')?deny('No session id; guarded delivery is unavailable.'):allow;
   const registry=join(data,'guide-'+createHash('sha256').update(session).digest('hex')+'.json');
-  let active=null;
-  if(existsSync(registry))active=JSON.parse(readFileSync(registry,'utf8'));
-  const cwd=resolve(event.cwd??process.cwd(),input.cwd??input.workdir??input.Cwd??'.');
-  // A malformed first invocation still signals an active preparation attempt.
-  // Do not let a failed compound start silently turn into unprepared authoring.
-  const attempted=attemptsGuide(command,cwd,root);
-  if(!active && attempted) {
-    mkdirSync(data,{recursive:true,mode:0o700});
-    active={pendingStart:true,root};writeFileSync(registry,JSON.stringify(active),{mode:0o600});
-  }
-  if(active) {
-    try { if(active.state && ['ready','cancelled'].includes(loadState(active.state).state.phase))active=null; } catch {}
-  }
-  let argv=null;
-  if(typeof command==='string' && (command.includes('craft-guide.mjs') || active)) {
-    try{argv=words(command);}catch(error){
-      const prefix=command.match(/(?:^|[;&]\s*)\s*['"]?[^\s'"]*node['"]?\s+['"]?([^\s'"]*guide\.mjs)/);
-      const targetsGuide=prefix && resolve(cwd,prefix[1])===join(root,'scripts/craft-guide.mjs');
-      if(active || targetsGuide)return deny(error.message+' Run the printed guide command alone.');
-      return allow;
+  const clearRegistry=()=>{try{if(existsSync(registry))unlinkSync(registry);}catch{}};
+  let active=null,activeCorrupt=false;
+  if(existsSync(registry)) {
+    try {
+      const parsed=JSON.parse(readFileSync(registry,'utf8'));
+      if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))active=parsed;
+      else activeCorrupt=true;
+    } catch {
+      activeCorrupt=true;
     }
   }
-  const isGuide=argv && basename(argv[0]??'')==='node' && resolve(cwd,argv[1]??'')===join(root,'scripts/craft-guide.mjs');
+  const cwd=resolveGuidePath(event.cwd??process.cwd(),input.cwd??input.workdir??input.Cwd??'.');
+  if(active?.state) {
+    try {
+      if(['ready','cancelled'].includes(loadState(active.state).state.phase)) {
+        clearRegistry();
+        active=null;
+      }
+    } catch {}
+  }
+  const markPending=()=>{
+    mkdirSync(data,{recursive:true,mode:0o700});
+    active={pendingStart:true,root};
+    writeFileSync(registry,JSON.stringify(active),{mode:0o600});
+  };
+  let argv=null,parseError=null;
+  if(typeof command==='string' && (command.includes('craft-guide.mjs') || active || activeCorrupt)) {
+    try{argv=words(command);}catch(error){parseError=error;}
+  }
+  if(parseError) {
+    const attempted=!active&&!activeCorrupt&&attemptsGuide(command,cwd,root);
+    if(attempted)markPending();
+    const prefix=command.match(/(?:^|[;&]\s*)\s*['"]?[^\s'"]*node['"]?\s+['"]?([^\s'"]*guide\.mjs)/);
+    const targetsGuide=prefix && resolveGuidePath(cwd,prefix[1])===join(root,'scripts/craft-guide.mjs');
+    if(active || activeCorrupt || targetsGuide)return deny(parseError.message+' Run the printed guide command alone.');
+    return allow;
+  }
+  const isGuide=argv && basename(argv[0]??'')==='node' && resolveGuidePath(cwd,argv[1]??'')===join(root,'scripts/craft-guide.mjs');
   if(isGuide) {
     if(argv.includes('--no-guard'))return deny('--no-guard cannot be used when the host guard is active.');
-    const verb=argv[2],i=argv.indexOf('--state'),state=i>=0&&argv[i+1]?resolve(cwd,argv[i+1]):null;
+    const verb=argv[2],i=argv.indexOf('--state'),state=i>=0&&argv[i+1]?resolveGuidePath(cwd,argv[i+1]):null;
     if(!['begin','next','status','decide','catalog','entry','read','cancel','--help'].includes(verb))return deny('Unsupported guide command.');
     if(verb==='cancel') {
       const rest=argv.slice(3),values={};
@@ -124,35 +312,65 @@ export function guard(event,{root=skillRoot,data=guardDirectory()}={}) {
         values[flag]=value;
       }
       if(!values['--state'] || !values['--reason'])return deny('Cancellation requires exactly --state FILE --reason TEXT.');
-      if(active?.state && (!state || state!==resolve(active.state)))return deny('Cannot cancel another active state: '+active.state);
-      if(existsSync(registry))unlinkSync(registry);
+      if(!activeCorrupt && active?.state && (!state || state!==resolve(active.state)))return deny('Cannot cancel another active state: '+active.state);
+      clearRegistry();
       issueInvocation(root,cwd,argv.slice(2),data);return allow;
     }
+    if(activeCorrupt && verb!=='--help')return deny('Guard registry is corrupted. Run node '+join(root,'scripts/craft-guide.mjs')+' cancel --state FILE --reason TEXT to clear it.');
     if(verb==='begin') {
       if(!state)return deny('begin requires --state.');
       mkdirSync(data,{recursive:true,mode:0o700});writeFileSync(registry,JSON.stringify({state,root}),{mode:0o600});
       issueInvocation(root,cwd,argv.slice(2),data);return allow;
     }
+    if(verb==='status' && !active) {
+      if(state && existsSync(state)) {
+        try {
+          const loaded=loadState(state).state;
+          if(!['ready','cancelled'].includes(loaded.phase)) {
+            mkdirSync(data,{recursive:true,mode:0o700});
+            writeFileSync(registry,JSON.stringify({state,root}),{mode:0o600});
+          }
+        } catch {}
+        issueInvocation(root,cwd,argv.slice(2),data);return allow;
+      }
+      markPending();
+      return deny('Start preparation with a standalone node '+join(root,'scripts/craft-guide.mjs')+' begin --state FILE.');
+    }
+    if(!active && ['next','decide'].includes(verb)) {
+      markPending();
+      return deny('Start preparation with a standalone node '+join(root,'scripts/craft-guide.mjs')+' begin --state FILE.');
+    }
     if(active?.pendingStart && verb!=='--help')return deny('Start preparation with a standalone node '+join(root,'scripts/craft-guide.mjs')+' begin --state FILE.');
     if(active && !['catalog','entry','read','cancel','--help'].includes(verb) && state!==active.state)return deny('Use the active state: '+active.state);
     issueInvocation(root,cwd,argv.slice(2),data);return allow;
+  }
+  if(activeCorrupt)return deny('Guard registry is corrupted. Run node '+join(root,'scripts/craft-guide.mjs')+' cancel --state FILE --reason TEXT to clear it.');
+  // A malformed first invocation still signals an active preparation attempt.
+  // Do not let a failed compound start silently turn into unprepared authoring.
+  if(!active && attemptsGuide(command,cwd,root)) {
+    markPending();
+    return deny('Preparation has not started successfully. Run the standalone craft-guide.mjs begin command; cancel --state FILE --reason TEXT releases this task if it was explicitly cancelled.');
   }
   if(!active)return allow;
   if(active.pendingStart)return deny('Preparation has not started successfully. Run the standalone craft-guide.mjs begin command; cancel --state FILE --reason TEXT releases this task if it was explicitly cancelled.');
   if(!existsSync(active.state))return deny('Guide start did not finish. Retry the plain guide begin command with --state '+active.state);
   let state;
   try{state=loadState(active.state).state;}catch(error){return deny(error.message);}
-  if(state.phase==='ready')return allow;
-  // During route selection the author may inspect entries and discover tools.
+  if(state.phase==='ready'||state.phase==='cancelled'){clearRegistry();return allow;}
+  // During route selection the author may inspect entries, read project brand files and discover tools.
   // Shell writes and arbitrary execution stay blocked; use decide --json.
-  if(state.phase==='choose' && /^(Read|Glob|Grep|ToolSearch|tool_search|list_tools|search_tools|read_file|view_file|view_file_outline|view_code_item|find_by_name|grep_search|list_dir)$/.test(toolName))return allow;
+  if(state.phase==='choose') {
+    if(CHOOSE_TOOLS.test(toolName))return allow;
+    if(argv && (SHELL_TOOLS.test(toolName) || (!toolName && typeof command==='string')) && isSafeReadOnlyCommand(argv,cwd,root,active.state))return allow;
+  }
   return deny(`Instructions are incomplete (${state.phase}). Run node ${join(root,'scripts/craft-guide.mjs')} status --state ${active.state} alone, then its next command. At BASE COMPLETE use catalog, entry and read for library files, then decide --json. Do not shorten output or start authoring.`);
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   let raw='';
   try{raw=readFileSync(0,'utf8');console.log(JSON.stringify(guard(JSON.parse(raw))));}
   catch(error){
-    let isAgy=false;try{isAgy=isAntigravityEvent(JSON.parse(raw));}catch{}
+    let isAgy=false;
+    try{isAgy=isAntigravityEvent(JSON.parse(raw));}catch{isAgy=looksLikeAntigravityRaw(raw);}
     console.log(JSON.stringify(makeDeny(isAgy)('Workflow guard failed: '+error.message+'. No readiness claim can be made.')));
   }
 }

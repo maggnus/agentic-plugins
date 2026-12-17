@@ -4,13 +4,12 @@ description: |
   Meeting notes page — title bar with attendees, agenda checklist, decisions
   block, action items table with owners + dates, and a "next meeting" footer.
   Use when the brief mentions "meeting notes", "minutes", "1:1 notes",
-  "all-hands recap", or "会议纪要".
+  "all-hands recap".
 triggers:
   - "meeting notes"
   - "minutes"
   - "1:1 notes"
   - "all-hands recap"
-  - "会议纪要"
 craft:
   mode: prototype
   platform: desktop
@@ -41,7 +40,4 @@ Produce a single-screen meeting notes page.
 
 ## Output contract
 
-```
-<artifact identifier="notes-name" type="text/html" title="Meeting Notes">
-<!doctype html>...</artifact>
-```
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

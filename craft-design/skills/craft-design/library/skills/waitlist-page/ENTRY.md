@@ -212,17 +212,6 @@ This skill enforces a hardened, template-based workflow to ensure compliance. **
 
 **Only emit after all P0 gates in `references/checklist.md` pass.**
 
-Emit the artifact between tags:
-
-```
-<artifact identifier="waitlist-id" type="text/html" title="Coming Soon — {{PRODUCT_NAME}}">
-<!doctype html>
-<html lang="en">
-...
-</html>
-</artifact>
-```
-
-One line of description above the artifact; nothing below.
+Write the completed self-contained HTML directly to `index.html` and verify it with `verify.mjs`.
 
 **Post-emission:** If the user asks for changes, update the index.html in-place and re-run the P0 checklist gates before emitting the next version. Do not skip validation on iterations.

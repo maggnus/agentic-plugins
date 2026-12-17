@@ -2,16 +2,10 @@
 name: animate
 description: "Implement purposeful interface animations: easing, springs, interruption, exits, and reduced motion. Use on existing components or an accepted UI brief; this is not a video template."
 en_name: "animate"
-zh_name: "界面动效实现 · Emil"
-zh_description: "为界面组件实现动画、缓动、弹簧与进出场，处理打断和减少动态效果偏好；适用于原型微交互，不是视频模板。"
 triggers:
   - "animate"
   - "animation"
   - "motion"
-  - "动效"
-  - "动画"
-  - "微交互"
-  - "界面动效"
   - "emil kowalski"
 license: MIT
 craft:

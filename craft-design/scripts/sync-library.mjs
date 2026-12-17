@@ -1,20 +1,23 @@
 #!/usr/bin/env node
-// Rebuild the craft-design library from its upstream checkout.
+// Rebuild, verify, or re-index the craft-design library.
 //
 //   node craft-design/scripts/sync-library.mjs <upstream checkout>
+//   node craft-design/scripts/sync-library.mjs --rebuild-catalog
+//   node craft-design/scripts/sync-library.mjs --check [library-dir]
 //
-// The selection and the rebrand rules live in craft-design/sync.config.json.
-// Library files are generated: change the selection, the rebrand rules, the
-// overlays or this script, never the generated copy. The skill's own
-// references/ and scripts/ are hand-written and are not touched here. The
-// provenance record is written to craft-design/library-source.json, outside
-// the skill directory.
+// The curated selection, preserved paths, rebrand rules, and post-sync hygiene
+// checks live in craft-design/sync.config.json.
+//
+// IMPORTANT: library/craft/ and library/directions.md are hand-curated
+// craft-design sources (listed in config.preservedPaths). Syncing from
+// upstream NEVER deletes or overwrites them — it only refreshes generated
+// directories (skills/, design-systems/, frames/) and catalog.tsv.
 
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const pluginRoot = resolve(import.meta.dirname, '..');
 const skillRoot = join(pluginRoot, 'skills/craft-design');
@@ -22,17 +25,8 @@ const libraryRoot = join(skillRoot, 'library');
 const overlaysRoot = join(pluginRoot, 'overlays');
 const config = JSON.parse(readFileSync(join(pluginRoot, 'sync.config.json'), 'utf8'));
 
-const upstreamRoot = resolve(process.argv[2] ?? '');
-if (!process.argv[2] || !existsSync(join(upstreamRoot, 'design-systems')) || !existsSync(join(upstreamRoot, 'craft'))) {
-  console.error('usage: sync-library.mjs <upstream checkout>');
-  process.exit(2);
-}
-
 // ---------------------------------------------------------------- frontmatter
 
-// A small YAML subset: nested maps, scalar lists, flow lists, block scalars and
-// quoted strings. Enough for SKILL.md frontmatter; unknown shapes fall back to
-// raw strings rather than failing the sync.
 function parseYaml(text) {
   const lines = text.split('\n');
   let i = 0;
@@ -79,7 +73,6 @@ function parseYaml(text) {
         if (indentOf(line) !== at || !line.trim().startsWith('-')) break;
         const rest = line.trim().slice(1).trim();
         if (/^[\w.-]+:(\s|$)/.test(rest)) {
-          // A map item: re-read it as a map indented past the dash.
           lines[i] = ' '.repeat(at + 2) + rest;
           list.push(map(at + 2));
         } else { i++; list.push(scalar(rest)); }
@@ -127,6 +120,7 @@ const clip = (text, n) => (text.length > n ? text.slice(0, n - 1).trimEnd() + '�
 
 function walk(dir) {
   const out = [];
+  if (!existsSync(dir)) return out;
   for (const name of readdirSync(dir)) {
     const path = join(dir, name);
     if (statSync(path).isDirectory()) out.push(...walk(path));
@@ -137,11 +131,6 @@ function walk(dir) {
 
 // ---------------------------------------------------------------- rebrand
 
-// Upstream texts carry its product name, command line, environment variables,
-// attribute names and demo content. Every text file that enters the library,
-// every catalog field and every file name goes through the ordered rules of
-// config.rebrand, so the generated library speaks only in craft-design's own
-// terms. Specific phrases come first in the config, generic fallbacks last.
 const rebrand = config.rebrand;
 const rebrandRules = rebrand.rules.map(rule => ({
   re: new RegExp(rule.match, rule.flags ?? 'g'),
@@ -153,13 +142,12 @@ const dropFile = (rebrand.dropFiles ?? []).map(pattern => new RegExp(pattern));
 const forbidden = new RegExp(rebrand.forbidden, 'i');
 
 function rebrandText(text, relPath) {
-  // Embedded base64 payloads are opaque data: a rule must never touch them.
   const payloads = [];
   text = text.replace(/base64,[A-Za-z0-9+/=]{200,}/g, match => `\u0000${payloads.push(match) - 1}\u0000`);
   for (const rule of rebrandRules) if (!rule.only || rule.only.test(relPath)) text = text.replace(rule.re, rule.to);
   return text.replace(/\u0000(\d+)\u0000/g, (_, n) => payloads[Number(n)]);
 }
-// File names have their own, much smaller rule list.
+
 const pathRules = (rebrand.pathRules ?? []).map(rule => ({ re: new RegExp(rule.match, rule.flags ?? 'g'), to: rule.to }));
 const rebrandPath = relPath => pathRules.reduce((path, rule) => path.replace(rule.re, rule.to), relPath);
 
@@ -181,9 +169,9 @@ function rebrandTree(root) {
   }
 }
 
-// The guard: nothing of the upstream identity may survive in the generated
-// library. Binary files are skipped.
-function assertRebranded(root) {
+// ---------------------------------------------------------------- post-checks
+
+export function assertRebranded(root) {
   const left = [];
   for (const path of walk(root)) {
     const rel = relative(root, path);
@@ -194,19 +182,234 @@ function assertRebranded(root) {
     if (forbidden.test(rel)) left.push(`${rel}: file name`);
   }
   if (left.length) {
-    console.error(`rebrand left ${left.length} upstream mention(s):\n${left.slice(0, 80).join('\n')}`);
-    process.exit(1);
+    throw new Error(`rebrand left ${left.length} upstream mention(s):\n${left.slice(0, 80).join('\n')}`);
   }
 }
+
+export function assertCleanLibrary(root) {
+  const issues = [];
+  const checks = config.postChecks ?? {};
+  const maxBase64Bytes = checks.maxBase64Bytes ?? 30720;
+  const globalPatterns = (checks.forbiddenPatterns ?? [
+    '<\\/?artifact\\b',
+    'the studio daemon|studio daemon',
+    '\\/api\\/craft\\/',
+    '(?<!__)CRAFT_[A-Z0-9_]+',
+  ]).map(p => new RegExp(p, 'i'));
+  const dsPatterns = (checks.forbiddenDesignSystemPatterns ?? [
+    'preview\\/',
+    'tailwind-v4\\.css',
+    'components\\.html',
+    'components\\.manifest\\.json',
+    'design-tokens\\.json',
+  ]).map(p => new RegExp(p, 'i'));
+  const allowedDsFiles = new Set(config.designSystemFiles ?? ['DESIGN.md', 'tokens.css']);
+
+  // 1. Preserved paths must exist.
+  for (const preserved of config.preservedPaths ?? ['craft', 'directions.md']) {
+    if (!existsSync(join(root, preserved))) {
+      issues.push(`missing preserved path: ${preserved}`);
+    }
+  }
+
+  // 2. Scan all files for phantom tokens, broken DS refs, and oversized base64.
+  for (const path of walk(root)) {
+    const rel = relative(root, path).replaceAll('\\', '/');
+    const data = readFileSync(path);
+    if (data.subarray(0, 8192).includes(0)) continue;
+    const text = data.toString('utf8');
+
+    for (const m of text.matchAll(/base64,([A-Za-z0-9+/=\s]{1000,})/g)) {
+      const compact = m[1].replace(/\s+/g, '');
+      const decodedBytes = Math.floor((compact.length * 3) / 4);
+      if (compact.length > maxBase64Bytes || decodedBytes > maxBase64Bytes) {
+        issues.push(`${rel}: embedded base64 payload exceeds ${maxBase64Bytes} bytes (${compact.length} chars / ~${decodedBytes} decoded bytes)`);
+      }
+    }
+
+    const scrubbed = text.replace(/base64,[A-Za-z0-9+/=]{200,}/g, 'base64,');
+    const lines = scrubbed.split('\n');
+    const isDs = rel.startsWith('design-systems/');
+
+    if (isDs && !rel.startsWith('design-systems/_schema/')) {
+      const fileName = basename(rel);
+      if (!allowedDsFiles.has(fileName)) {
+        issues.push(`${rel}: disallowed design-system file (allowed: ${[...allowedDsFiles].join(', ')})`);
+      }
+      if (fileName === 'DESIGN.md' && text.includes('Token from style foundations')) {
+        issues.push(`${rel}: templated design system stub must not be bundled`);
+      }
+    }
+
+    lines.forEach((line, idx) => {
+      for (const re of globalPatterns) {
+        if (re.test(line)) issues.push(`${rel}:${idx + 1}: forbidden pattern ${re.source}: ${line.trim().slice(0, 120)}`);
+      }
+      if (isDs) {
+        for (const re of dsPatterns) {
+          if (re.test(line)) issues.push(`${rel}:${idx + 1}: broken design-system reference ${re.source}: ${line.trim().slice(0, 120)}`);
+        }
+      }
+    });
+  }
+
+  // 3. Validate catalog.tsv against the directory tree.
+  const catalogPath = join(root, 'catalog.tsv');
+  if (!existsSync(catalogPath)) {
+    issues.push('missing catalog.tsv');
+  } else {
+    const rows = readFileSync(catalogPath, 'utf8').trimEnd().split('\n').map(l => l.split('\t'));
+    const expectedHeader = ['kind', 'id', 'mode', 'platform', 'scenario', 'design_system', 'craft', 'path', 'summary'];
+    if (JSON.stringify(rows[0]) !== JSON.stringify(expectedHeader)) {
+      issues.push(`catalog.tsv header mismatch: ${rows[0]?.join('\t')}`);
+    }
+    const craftSlugs = new Set(
+      existsSync(join(root, 'craft'))
+        ? readdirSync(join(root, 'craft')).filter(n => n.endsWith('.md') && n !== 'README.md').map(n => n.replace(/\.md$/, ''))
+        : [],
+    );
+    for (const row of rows.slice(1)) {
+      if (row.length !== 9) { issues.push(`catalog.tsv row ${row[1]} has ${row.length} columns (expected 9)`); continue; }
+      const relTarget = row[7].replace(/^library\//, '');
+      if (!existsSync(join(root, relTarget))) issues.push(`catalog.tsv missing path: ${row[7]}`);
+      if (row[0] === 'skill') {
+        for (const c of row[6].split(',').filter(Boolean)) {
+          if (!craftSlugs.has(c)) issues.push(`catalog.tsv unknown craft slug ${c} in skill ${row[1]}`);
+        }
+      }
+    }
+  }
+
+  if (issues.length) {
+    throw new Error(`library hygiene check failed with ${issues.length} issue(s):\n${issues.slice(0, 80).join('\n')}`);
+  }
+}
+
+// ---------------------------------------------------------------- catalog builders
+
+function parseDirectionsFile(directionsPath) {
+  const text = readFileSync(directionsPath, 'utf8');
+  const rows = [];
+  const sections = text.split(/^###\s+/m).slice(1);
+  for (const section of sections) {
+    const headerLine = section.split('\n')[0] ?? '';
+    const m = headerLine.match(/^(.+?)\s+`\(id:\s*([^)]+)\)`/);
+    if (!m) continue;
+    const label = m[1].trim();
+    const id = m[2].trim();
+    const mood = (section.match(/^\*\*Mood:\*\*\s*(.+)$/m)?.[1] ?? '').trim();
+    rows.push(['direction', id, 'direction', '', '', '', '', 'library/directions.md', clip(rebrandText(oneLine(`${label}. ${mood}`), 'catalog.tsv'), 400)]);
+  }
+  return rows;
+}
+
+function buildCraftCatalogRows(craftDir) {
+  const rows = [];
+  for (const name of readdirSync(craftDir).sort()) {
+    if (!name.endsWith('.md') || name === 'README.md' || config.craftExclude.includes(name)) continue;
+    const text = readFileSync(join(craftDir, name), 'utf8');
+    const title = (text.match(/^#\s+(.+)$/m)?.[1] ?? name).trim();
+    rows.push(['craft', name.replace(/\.md$/, ''), 'craft', '', '', '', '', `library/craft/${name}`, clip(rebrandText(oneLine(title), 'catalog.tsv'), 400)]);
+  }
+  return rows;
+}
+
+function buildFrameCatalogRows(framesDir) {
+  const rows = [];
+  if (!existsSync(framesDir)) return rows;
+  for (const name of readdirSync(framesDir).filter(n => n.endsWith('.html')).sort()) {
+    rows.push(['frame', name.replace(/\.html$/, ''), 'frame', '', '', '', '', `library/frames/${name}`,
+      'Shared device frame; embeds ?screen=<relative path> inside the device chrome.']);
+  }
+  return rows;
+}
+
+function buildSystemCatalogRow(id, systemDir, upstreamManifest = {}) {
+  const design = readFileSync(join(systemDir, 'DESIGN.md'), 'utf8');
+  const rawHeading = (design.match(/^#\s+(.+)$/m)?.[1] ?? id).replace(/^Design System Inspired by\s+/i, '').trim();
+  const name = upstreamManifest.name ?? rawHeading;
+  const category = upstreamManifest.category ?? design.match(/^> Category:\s*(.+)$/m)?.[1] ?? '';
+  const blurb = design.match(/^> (?!Category:)(.+)$/m)?.[1]
+    ?? design.match(/^##\s+1\.\s+Visual Theme[^\n]*\n+(?:[^\n]*\n)?([^\n#>-][^\n]+)/m)?.[1]
+    ?? upstreamManifest.description
+    ?? '';
+  const parts = existsSync(join(systemDir, 'tokens.css')) ? 'tokens' : 'prose';
+  const suggested = list(upstreamManifest.craft?.suggested);
+  const craftCol = suggested.length ? suggested.join(',') : 'color,accessibility-baseline';
+  return [
+    'system', id, 'design-system', '', oneLine(category), parts, craftCol,
+    `library/design-systems/${id}/`,
+    clip(rebrandText(oneLine(blurb ? `${name}. ${blurb}` : name), 'catalog.tsv'), 400),
+  ];
+}
+
+function buildSkillCatalogRow(id, entryPath, craftDir, upstreamEntryRel = '') {
+  const text = readFileSync(entryPath, 'utf8');
+  const { meta } = splitFrontmatter(text);
+  const metaBlock = meta.craft ?? meta.od ?? {};
+  const description = oneLine(meta.en_description || meta.description);
+  const triggers = list(meta.triggers);
+  const craftReq = list(metaBlock.craft?.requires).filter(name => existsSync(join(craftDir, `${name}.md`))).join(',');
+  return [
+    'skill', id,
+    oneLine(metaBlock.mode) || (upstreamEntryRel.startsWith('design-templates/') ? 'template' : 'utility'),
+    oneLine(metaBlock.platform || metaBlock.surface),
+    oneLine(metaBlock.scenario),
+    metaBlock.design_system?.requires === true ? 'ds' : '',
+    craftReq,
+    `library/skills/${id}/ENTRY.md`,
+    clip(rebrandText([description, triggers.join('; ')].filter(Boolean).join(' Triggers: '), 'catalog.tsv'), 400),
+  ];
+}
+
+const CATALOG_HEADER = ['kind', 'id', 'mode', 'platform', 'scenario', 'design_system', 'craft', 'path', 'summary'];
+
+export function rebuildCatalog(root = libraryRoot) {
+  const craftDir = join(root, 'craft');
+  const skillsDir = join(root, 'skills');
+  const dsDir = join(root, 'design-systems');
+  const framesDir = join(root, 'frames');
+  const directionsPath = join(root, 'directions.md');
+
+  // Preserve curated system descriptions/metadata from existing catalog.tsv if present.
+  const prevSystems = new Map();
+  if (existsSync(join(root, 'catalog.tsv'))) {
+    for (const line of readFileSync(join(root, 'catalog.tsv'), 'utf8').trim().split('\n').slice(1)) {
+      const cols = line.split('\t');
+      if (cols[0] === 'system' && cols.length === 9) prevSystems.set(cols[1], cols);
+    }
+  }
+
+  const entryMap = new Map(config.entries.map(e => [basename(e), e]));
+  const rows = [];
+
+  for (const id of readdirSync(skillsDir).sort()) {
+    const entryPath = join(skillsDir, id, 'ENTRY.md');
+    if (!existsSync(entryPath)) continue;
+    rows.push(buildSkillCatalogRow(id, entryPath, craftDir, entryMap.get(id) ?? ''));
+  }
+  rows.push(...buildCraftCatalogRows(craftDir));
+  for (const id of readdirSync(dsDir).filter(n => !n.startsWith('_')).sort()) {
+    const dir = join(dsDir, id);
+    if (!statSync(dir).isDirectory() || !existsSync(join(dir, 'DESIGN.md'))) continue;
+    const prev = prevSystems.get(id);
+    rows.push(prev ?? buildSystemCatalogRow(id, dir));
+  }
+  rows.push(...buildFrameCatalogRows(framesDir));
+  rows.push(...parseDirectionsFile(directionsPath));
+
+  writeFileSync(join(root, 'catalog.tsv'), [CATALOG_HEADER, ...rows].map(r => r.join('\t')).join('\n') + '\n');
+  const counts = Object.fromEntries(['skill', 'craft', 'system', 'direction', 'frame'].map(k => [k, rows.filter(r => r[0] === k).length]));
+  return counts;
+}
+
+// ---------------------------------------------------------------- sync helpers
 
 const hasSips = (() => {
   try { execFileSync('sips', ['--help'], { stdio: 'ignore' }); return true; } catch { return false; }
 })();
-const warnings = [];
 
-// Large sample images are downscaled in place. Names and formats stay as they
-// are because templates and their scripts address the files by name.
-function downscaleImages(dir) {
+function downscaleImages(dir, warnings) {
   for (const path of walk(dir)) {
     if (!/\.(png|jpe?g)$/i.test(path) || statSync(path).size <= config.downscaleImagesOverBytes) continue;
     if (!hasSips) { warnings.push(`kept large image (no sips): ${basename(dir)}/${relative(dir, path)}`); continue; }
@@ -214,8 +417,6 @@ function downscaleImages(dir) {
   }
 }
 
-// Split oversized entry files by level-2 heading, ignoring headings inside
-// fenced code, so one read costs the core and sections load on demand.
 function splitEntry(dir, text) {
   const { front, body } = splitFrontmatter(text);
   const lines = body.split('\n');
@@ -254,149 +455,165 @@ ${toc.join('\n')}
 `;
 }
 
-// ---------------------------------------------------------------- build
+// ---------------------------------------------------------------- full sync
 
-const stage = mkdtempSync(join(tmpdir(), 'craft-design-library-'));
-const catalog = [];
-const seen = new Set();
+export function syncFromUpstream(upstreamRoot) {
+  const stage = mkdtempSync(join(tmpdir(), 'craft-design-library-'));
+  const warnings = [];
+  const catalog = [];
+  const seen = new Set();
 
-for (const entry of config.entries) {
-  const source = join(upstreamRoot, entry);
-  const id = basename(entry);
-  if (seen.has(id)) throw new Error(`duplicate entry id: ${id}`);
-  seen.add(id);
-  if (!existsSync(join(source, 'SKILL.md'))) throw new Error(`missing entry: ${entry}`);
-  const target = join(stage, 'skills', id);
-  cpSync(source, target, { recursive: true, filter: path => !/(^|\/)(node_modules|\.DS_Store|__pycache__)(\/|$)/.test(path) });
-  // Hosts discover SKILL.md files; library entries must stay invisible until
-  // the router opens them, so every nested SKILL.md is renamed.
-  for (const path of walk(target)) if (basename(path) === 'SKILL.md') renameSync(path, join(dirname(path), 'ENTRY.md'));
-  const entryPath = join(target, 'ENTRY.md');
-  let text = readFileSync(entryPath, 'utf8');
-  const { meta } = splitFrontmatter(text);
-  const overlay = join(overlaysRoot, `${id}.md`);
-  if (existsSync(overlay)) {
-    const { front, body } = splitFrontmatter(text);
-    text = front + '\n' + readFileSync(overlay, 'utf8').trimEnd() + '\n\n' + body.replace(/^\n+/, '');
+  try {
+    // 1. Preserve local hand-curated craft/ and directions.md into stage so they
+    //    are never lost or overwritten by upstream. Bootstrap from upstream only
+    //    when absent locally.
+    const localCraft = join(libraryRoot, 'craft');
+    const stageCraft = join(stage, 'craft');
+    if (existsSync(localCraft)) {
+      cpSync(localCraft, stageCraft, { recursive: true });
+    } else {
+      warnings.push('local library/craft/ missing — bootstrapping from upstream');
+      mkdirSync(stageCraft, { recursive: true });
+      for (const name of readdirSync(join(upstreamRoot, 'craft'))) {
+        if (!name.endsWith('.md') || config.craftExclude.includes(name)) continue;
+        cpSync(join(upstreamRoot, 'craft', name), join(stageCraft, name));
+      }
+    }
+
+    const localDirections = join(libraryRoot, 'directions.md');
+    const stageDirections = join(stage, 'directions.md');
+    if (existsSync(localDirections)) {
+      cpSync(localDirections, stageDirections);
+    } else {
+      throw new Error('local library/directions.md is missing (directions.md is maintained locally and preserved across syncs)');
+    }
+
+    // 2. Sync curated skill entries.
+    for (const entry of config.entries) {
+      const source = join(upstreamRoot, entry);
+      const id = basename(entry);
+      if (seen.has(id)) throw new Error(`duplicate entry id: ${id}`);
+      seen.add(id);
+      if (!existsSync(join(source, 'SKILL.md'))) throw new Error(`missing entry: ${entry}`);
+      const target = join(stage, 'skills', id);
+      cpSync(source, target, { recursive: true, filter: path => !/(^|\/)(node_modules|\.DS_Store|__pycache__)(\/|$)/.test(path) });
+      for (const path of walk(target)) if (basename(path) === 'SKILL.md') renameSync(path, join(dirname(path), 'ENTRY.md'));
+      const entryPath = join(target, 'ENTRY.md');
+      let text = readFileSync(entryPath, 'utf8');
+      const overlay = join(overlaysRoot, `${id}.md`);
+      if (existsSync(overlay)) {
+        const { front, body } = splitFrontmatter(text);
+        text = front + '\n' + readFileSync(overlay, 'utf8').trimEnd() + '\n\n' + body.replace(/^\n+/, '');
+      }
+      text = rebrandText(text, `skills/${id}/ENTRY.md`);
+      if (Buffer.byteLength(text) > config.splitThresholdBytes) text = splitEntry(target, text);
+      writeFileSync(entryPath, text);
+      downscaleImages(target, warnings);
+      catalog.push(buildSkillCatalogRow(id, entryPath, stageCraft, entry));
+    }
+
+    // 3. Index preserved craft rulebooks.
+    catalog.push(...buildCraftCatalogRows(stageCraft));
+
+    // 4. Sync curated studied design systems — DESIGN.md + tokens.css only.
+    const allowedSystems = Array.isArray(config.designSystems) ? new Set(config.designSystems) : null;
+    const allowedFiles = config.designSystemFiles ?? ['DESIGN.md', 'tokens.css'];
+    for (const id of readdirSync(join(upstreamRoot, 'design-systems')).sort()) {
+      if (id.startsWith('_')) continue;
+      if (allowedSystems && !allowedSystems.has(id)) continue;
+      const source = join(upstreamRoot, 'design-systems', id);
+      if (!statSync(source).isDirectory() || !existsSync(join(source, 'DESIGN.md'))) continue;
+      const designText = readFileSync(join(source, 'DESIGN.md'), 'utf8');
+      if (designText.includes('Token from style foundations')) {
+        warnings.push(`skipped templated design system: ${id}`);
+        continue;
+      }
+      const target = join(stage, 'design-systems', id);
+      mkdirSync(target, { recursive: true });
+      for (const file of allowedFiles) {
+        if (existsSync(join(source, file))) cpSync(join(source, file), join(target, file));
+      }
+      const upstreamManifestPath = join(source, 'manifest.json');
+      const upstreamManifest = existsSync(upstreamManifestPath) ? JSON.parse(readFileSync(upstreamManifestPath, 'utf8')) : {};
+      catalog.push(buildSystemCatalogRow(id, target, upstreamManifest));
+    }
+    if (existsSync(join(upstreamRoot, 'design-systems/_schema/defaults.css'))) {
+      mkdirSync(join(stage, 'design-systems/_schema'), { recursive: true });
+      cpSync(join(upstreamRoot, 'design-systems/_schema/defaults.css'), join(stage, 'design-systems/_schema/defaults.css'));
+    }
+
+    // 5. Shared device frames.
+    if (existsSync(join(upstreamRoot, 'assets/frames'))) {
+      cpSync(join(upstreamRoot, 'assets/frames'), join(stage, 'frames'), { recursive: true });
+      catalog.push(...buildFrameCatalogRows(join(stage, 'frames')));
+    }
+
+    // 6. Index preserved directions.md.
+    catalog.push(...parseDirectionsFile(stageDirections));
+
+    writeFileSync(join(stage, 'catalog.tsv'), [CATALOG_HEADER, ...catalog].map(row => row.join('\t')).join('\n') + '\n');
+
+    // Rebrand generated trees only (do NOT rewrite preserved local craft/ or directions.md).
+    for (const generatedSub of ['skills', 'design-systems', 'frames']) {
+      if (existsSync(join(stage, generatedSub))) rebrandTree(join(stage, generatedSub));
+    }
+
+    // Mandatory post-sync verification gates.
+    assertRebranded(stage);
+    assertCleanLibrary(stage);
+
+    // Replace ONLY generated subdirectories and catalog.tsv — never rmSync libraryRoot
+    // so preserved local library/craft/ and library/directions.md stay untouched on disk.
+    mkdirSync(libraryRoot, { recursive: true });
+    for (const generatedSub of ['skills', 'design-systems', 'frames']) {
+      const dst = join(libraryRoot, generatedSub);
+      rmSync(dst, { recursive: true, force: true });
+      if (existsSync(join(stage, generatedSub))) cpSync(join(stage, generatedSub), dst, { recursive: true });
+    }
+    cpSync(join(stage, 'catalog.tsv'), join(libraryRoot, 'catalog.tsv'));
+
+    const commit = execFileSync('git', ['-C', upstreamRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const version = JSON.parse(readFileSync(join(upstreamRoot, 'package.json'), 'utf8')).version;
+    const counts = Object.fromEntries(['skill', 'craft', 'system', 'direction', 'frame'].map(k => [k, catalog.filter(r => r[0] === k).length]));
+
+    writeFileSync(join(pluginRoot, 'library-source.json'), JSON.stringify({
+      repository: 'https://github.com/nexu-io/open-design',
+      version, commit, license: 'Apache-2.0', counts,
+    }, null, 2) + '\n');
+
+    console.log(`craft-design library rebuilt from upstream ${version} (${commit.slice(0, 12)}):`, counts);
+    for (const w of warnings) console.warn('warning:', w);
+    return counts;
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
   }
-  // Rebrand before splitting so section file names derive from the new headings.
-  text = rebrandText(text, `skills/${id}/ENTRY.md`);
-  if (Buffer.byteLength(text) > config.splitThresholdBytes) text = splitEntry(target, text);
-  writeFileSync(entryPath, text);
-  downscaleImages(target);
-  // Upstream frontmatter nests its metadata under the key `od`; the rebrand
-  // renames the key in the generated entry, the catalog reads the source.
-  const upstreamMeta = meta.od ?? {};
-  const description = oneLine(meta.en_description || meta.description);
-  catalog.push([
-    'skill', id,
-    oneLine(upstreamMeta.mode) || (entry.startsWith('design-templates/') ? 'template' : 'utility'),
-    oneLine(upstreamMeta.platform || upstreamMeta.surface),
-    oneLine(upstreamMeta.scenario),
-    upstreamMeta.design_system?.requires === true ? 'ds' : '',
-    // The upstream silently skips craft names that have no file yet; so does the catalog.
-    list(upstreamMeta.craft?.requires).filter(name => existsSync(join(upstreamRoot, 'craft', `${name}.md`))).join(','),
-    `library/skills/${id}/ENTRY.md`,
-    // Rebrand before clipping so a cut never lands inside a replaced phrase.
-    clip(rebrandText([description, list(meta.triggers).join('; ')].filter(Boolean).join(' Triggers: '), 'catalog.tsv'), 400),
-  ]);
 }
 
-// Craft rulebooks.
-mkdirSync(join(stage, 'craft'), { recursive: true });
-for (const name of readdirSync(join(upstreamRoot, 'craft'))) {
-  if (!name.endsWith('.md') || config.craftExclude.includes(name)) continue;
-  cpSync(join(upstreamRoot, 'craft', name), join(stage, 'craft', name));
-  if (name === 'README.md') continue;
-  const text = readFileSync(join(upstreamRoot, 'craft', name), 'utf8');
-  const title = (text.match(/^#\s+(.+)$/m)?.[1] ?? name).trim();
-  catalog.push(['craft', name.replace(/\.md$/, ''), 'craft', '', '', '', '', `library/craft/${name}`, clip(rebrandText(oneLine(title), 'catalog.tsv'), 400)]);
-}
+// ---------------------------------------------------------------- CLI entry
 
-// Design-system packages without previews, rendered kits, provenance dumps or
-// translations.
-for (const id of readdirSync(join(upstreamRoot, 'design-systems')).sort()) {
-  const source = join(upstreamRoot, 'design-systems', id);
-  if (id.startsWith('_') || !statSync(source).isDirectory() || !existsSync(join(source, 'DESIGN.md'))) continue;
-  const target = join(stage, 'design-systems', id);
-  mkdirSync(target, { recursive: true });
-  for (const file of config.designSystemFiles) if (existsSync(join(source, file))) cpSync(join(source, file), join(target, file));
-  // Upstream adapters declare `@theme { --x: var(--x) }`: Tailwind then emits
-  // self-references in its theme layer, and utilities ignore token overrides in
-  // nested scopes (a dark band, a second theme). `@theme inline` makes utilities
-  // read the live tokens.css variables instead.
-  const adapter = join(target, 'tailwind-v4.css');
-  if (existsSync(adapter)) writeFileSync(adapter, readFileSync(adapter, 'utf8').replace(/^@theme\s*\{/m, '@theme inline {'));
-  let manifest = {};
-  if (existsSync(join(target, 'manifest.json'))) {
-    manifest = JSON.parse(readFileSync(join(target, 'manifest.json'), 'utf8'));
-    delete manifest.preview;
-    writeFileSync(join(target, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-  }
-  const design = readFileSync(join(source, 'DESIGN.md'), 'utf8');
-  const name = manifest.name ?? design.match(/^#\s+(.+)$/m)?.[1] ?? id;
-  const category = manifest.category ?? design.match(/^> Category:\s*(.+)$/m)?.[1] ?? '';
-  const blurb = design.match(/^> (?!Category:)(.+)$/m)?.[1] ?? manifest.description ?? '';
-  const parts = existsSync(join(target, 'tokens.css')) ? 'tokens' : 'prose';
-  // Upstream generates some systems from a style template: every token reads
-  // "Token from style foundations" and the prose is generic. Mark them so a
-  // catalog query shows they carry a palette, not a studied brand.
-  const templated = design.includes('Token from style foundations') ? 'Templated palette, generic prose. ' : '';
-  catalog.push(['system', id, 'design-system', '', oneLine(category), parts, list(manifest.craft?.suggested).join(','),
-    `library/design-systems/${id}/`, clip(rebrandText(oneLine(`${templated}${name}. ${blurb}`), 'catalog.tsv'), 400)]);
-}
-if (existsSync(join(upstreamRoot, 'design-systems/_schema/defaults.css'))) {
-  mkdirSync(join(stage, 'design-systems/_schema'), { recursive: true });
-  cpSync(join(upstreamRoot, 'design-systems/_schema/defaults.css'), join(stage, 'design-systems/_schema/defaults.css'));
-}
-
-// Shared device frames (iPhone, Pixel, iPad, MacBook, browser window).
-if (existsSync(join(upstreamRoot, 'assets/frames'))) {
-  cpSync(join(upstreamRoot, 'assets/frames'), join(stage, 'frames'), { recursive: true });
-  for (const name of readdirSync(join(stage, 'frames')).filter(n => n.endsWith('.html')).sort()) {
-    catalog.push(['frame', name.replace(/\.html$/, ''), 'frame', '', '', '', '', `library/frames/${name}`,
-      'Shared device frame; embeds ?screen=<relative path> inside the device chrome.']);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const arg = process.argv[2];
+  try {
+    if (arg === '--check') {
+      const target = process.argv[3] ? resolve(process.argv[3]) : libraryRoot;
+      assertRebranded(target);
+      assertCleanLibrary(target);
+      console.log(`sync-library: hygiene checks passed (${target})`);
+    } else if (arg === '--rebuild-catalog') {
+      const counts = rebuildCatalog(libraryRoot);
+      assertRebranded(libraryRoot);
+      assertCleanLibrary(libraryRoot);
+      console.log('sync-library: catalog rebuilt and verified:', counts);
+    } else {
+      const upstreamRoot = resolve(arg ?? '');
+      if (!arg || !existsSync(join(upstreamRoot, 'design-systems')) || !existsSync(join(upstreamRoot, 'craft'))) {
+        console.error('usage: sync-library.mjs <upstream checkout> | --rebuild-catalog | --check [dir]');
+        process.exit(2);
+      }
+      syncFromUpstream(upstreamRoot);
+    }
+  } catch (error) {
+    console.error(`sync-library: ${error.message}`);
+    process.exit(1);
   }
 }
-
-// Visual directions, rendered by the upstream's own library.
-const directions = await import(pathToFileURL(join(upstreamRoot, 'apps/daemon/src/prompts/directions.ts')).href);
-writeFileSync(join(stage, 'directions.md'), `# Direction library
-
-Use when no design system or brand source is active. These are examples, not
-mandatory palettes, fonts or layouts. Compare the open choices against the brief;
-derive the artifact's theme from its own concept and record what you borrowed.
-Never infer colors or fonts from a name alone. Posture cues illustrate a choice,
-not a rule for every artifact. Bind exact values only when the user explicitly
-selects this direction unchanged; otherwise the authored visual contract wins.
-
-${directions.DESIGN_DIRECTIONS.map(d => directions.renderDirectionSpec(d).trim().replace('**Palette (drop into `:root`):**', '**Palette example:**')).join('\n\n')}
-`);
-for (const d of directions.DESIGN_DIRECTIONS) {
-  catalog.push(['direction', d.id, 'direction', '', '', '', '', 'library/directions.md', clip(rebrandText(oneLine(`${d.label}. ${d.mood}`), 'catalog.tsv'), 400)]);
-}
-
-const header = ['kind', 'id', 'mode', 'platform', 'scenario', 'design_system', 'craft', 'path', 'summary'];
-writeFileSync(join(stage, 'catalog.tsv'), [header, ...catalog].map(row => row.join('\t')).join('\n') + '\n');
-
-const commit = execFileSync('git', ['-C', upstreamRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-const version = JSON.parse(readFileSync(join(upstreamRoot, 'package.json'), 'utf8')).version;
-const counts = Object.fromEntries(['skill', 'craft', 'system', 'direction', 'frame'].map(k => [k, catalog.filter(r => r[0] === k).length]));
-
-// Rebrand the staged library as a whole (contents, then file names), then
-// verify that nothing of the upstream identity survived.
-rebrandTree(stage);
-assertRebranded(stage);
-
-rmSync(libraryRoot, { recursive: true, force: true });
-cpSync(stage, libraryRoot, { recursive: true });
-rmSync(stage, { recursive: true, force: true });
-
-// The provenance record lives beside the plugin, not inside the skill directory.
-writeFileSync(join(pluginRoot, 'library-source.json'), JSON.stringify({
-  repository: 'https://github.com/nexu-io/open-design',
-  version, commit, license: 'Apache-2.0', counts,
-}, null, 2) + '\n');
-
-console.log(`craft-design library rebuilt from upstream ${version} (${commit.slice(0, 12)}):`, counts);
-for (const w of warnings) console.warn('warning:', w);

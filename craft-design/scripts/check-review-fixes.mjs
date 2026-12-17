@@ -1,467 +1,959 @@
 #!/usr/bin/env node
-// Regression cases from the independent review: supplied scales, browser defaults,
-// long-page evidence and explicit required content across responsive widths.
+// Regression cases from independent review & Wave 1 hardening: supplied/adapted scales,
+// browser defaults, interactive/border-0 tokens, project CSS, resolutions, security
+// (images/preview/brand-kit/contract), long-page evidence and responsive state coverage.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync, rmSync, readdirSync, existsSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import http from 'node:http';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, readdirSync, existsSync, mkdirSync, symlinkSync } from 'node:fs';
+import { join, dirname, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { inspectHtml } from '../skills/craft-design/scripts/tokens.mjs';
+import { inspectHtml, runTokensCheck } from '../skills/craft-design/scripts/tokens.mjs';
 import { capabilities, validatePlan, curriculum } from '../skills/craft-design/scripts/craft-guide.mjs';
-const skill=join(dirname(fileURLToPath(import.meta.url)),'../skills/craft-design');
-const css=readFileSync(join(skill,'library/design-systems/stripe/tokens.css'),'utf8');
-const wrap=(theme,styles,body='<h1>Review fixture</h1><p>Required information</p>')=>`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>/* tokens:start */\n${theme}\n/* tokens:end */\n${styles}</style><body>${body}</body></html>`;
-const system=wrap(css,'body{background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:var(--space-4)}h1{font-family:var(--font-display)}article{background:var(--surface)}button{background:var(--accent);color:var(--accent-on)}','<h1>Review fixture</h1><article><p>Required information</p><button>Continue</button></article>');
-const report=inspectHtml(system);
-assert.equal(report.warnings.length,0,JSON.stringify(report.warnings));
+import { findBrowser, launchBrowser, collectLocalAssets, resolveLocalAssetPath } from '../skills/craft-design/scripts/cdp.mjs';
+import { parseShotArgs, runShot } from '../skills/craft-design/scripts/shot.mjs';
+import { verify } from '../skills/craft-design/scripts/verify.mjs';
+import { assertSafeUrl, fetchSafe, isBlockedIp, validateOpenverseId, MAX_IMAGE_BYTES } from '../skills/craft-design/scripts/images.mjs';
+import { waitForExpectations } from '../skills/craft-design/scripts/contract.mjs';
+
+const skill = join(dirname(fileURLToPath(import.meta.url)), '../skills/craft-design');
+const css = readFileSync(join(skill, 'library/design-systems/stripe/tokens.css'), 'utf8');
+const wrap = (theme, styles, body = '<h1>Review fixture</h1><p>Required information</p>') =>
+  `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>/* tokens:start */\n${theme}\n/* tokens:end */\n${styles}</style><body>${body}</body></html>`;
+const system = wrap(css, 'body{background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:var(--space-4)}h1{font-family:var(--font-display)}article{background:var(--surface)}button{background:var(--accent);color:var(--accent-on)}', '<h1>Review fixture</h1><article><p>Required information</p><button>Continue</button></article>');
+
+// --- Static preservedScale (exact + adapted + custom unused still blocked) ---
+const report = inspectHtml(system);
+assert.equal(report.warnings.length, 0, JSON.stringify(report.warnings));
 assert.ok(report.exceptions[0].matchingSystems.includes('stripe'));
-assert.ok(report.exceptions[0].tokens.length>0);
-assert.match(report.exceptions[0].tokenMapSha256,/^[a-f0-9]{64}$/);
-assert.ok(inspectHtml(system.replace('/* tokens:end */',':root{--unused-custom:19px}/* tokens:end */')).warnings.some(w=>w.code==='unused-token'&&w.message.includes('--unused-custom')),'custom values are not waived by an existing bundled scale');
-assert.equal(inspectHtml(system.replace('--bg:           #ffffff;','--bg:           #fefefe;')).exceptions.length,0,'a changed scale cannot claim unchanged provenance');
-assert.ok(inspectHtml(system.replace('--bg:           #ffffff;','--bg:           #fefefe;')).warnings.some(w=>w.code==='unused-token'));
-for (const name of readdirSync(join(skill,'library/design-systems'))) {
-  const file=join(skill,'library/design-systems',name,'tokens.css');if(!existsSync(file))continue;
-  const r=inspectHtml(wrap(readFileSync(file,'utf8'),'body{color:var(--fg)}'));
-  assert.ok(r.exceptions.some(e=>e.matchingSystems.includes(name)),name+': every copied scale must include its own source among matches');
-  assert.ok(!r.warnings.some(w=>w.code==='unused-token'),name+': supplied scale is preserved');
+assert.ok(!report.exceptions[0].adapted, 'exact unmodified scale is not flagged as adapted');
+assert.ok(report.exceptions[0].tokens.length > 0);
+assert.match(report.exceptions[0].tokenMapSha256, /^[a-f0-9]{64}$/);
+assert.ok(
+  inspectHtml(system.replace('/* tokens:end */', ':root{--unused-custom:19px}/* tokens:end */'))
+    .warnings.some(w => w.code === 'unused-token' && w.message.includes('--unused-custom')),
+  'custom values are not waived by an existing bundled scale'
+);
+
+// Partial adaptation of a bundled library scale is accepted (adapted: true), while --unused-custom stays blocked.
+const adaptedSystem = system.replace('--bg:           #ffffff;', '--bg:           #fefefe;');
+const adaptedReport = inspectHtml(adaptedSystem);
+assert.equal(adaptedReport.warnings.length, 0, 'partially adapted library scale preserves unused scale steps');
+assert.equal(adaptedReport.exceptions.length, 1);
+assert.equal(adaptedReport.exceptions[0].adapted, true);
+assert.ok(adaptedReport.exceptions[0].matchingSystems.includes('stripe'));
+assert.ok(
+  inspectHtml(adaptedSystem.replace('/* tokens:end */', ':root{--unused-custom:19px}/* tokens:end */'))
+    .warnings.some(w => w.code === 'unused-token' && w.message.includes('--unused-custom')),
+  '--unused-custom remains blocked even on an adapted library scale'
+);
+const explicitMarkerSystem = wrap(
+  ':root{--bg:#faf9f6;--surface:#ffffff;--surface-warm:#f3f1ec;--fg:#111;--fg-2:#333;--muted:#666;--meta:var(--muted);--border:#ddd;--border-soft:var(--border);--accent:#1d4ed8;--accent-on:#fff;--accent-hover:#1e40af;--accent-active:#1e3a8a;--success:#16a34a;--warn:#d97706;--danger:#dc2626;--font-display:sans-serif;--font-body:sans-serif;--font-mono:monospace;--text-xs:12px;--text-sm:14px;--text-base:16px;--text-lg:18px;--text-xl:22px;--text-2xl:32px;--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px}',
+  'body{background:var(--bg);color:var(--fg);font-family:var(--font-body)}'
+).replace('/* tokens:start */', '/* tokens:start system=stripe */');
+const explicitMarkerRep = inspectHtml(explicitMarkerSystem);
+assert.equal(explicitMarkerRep.warnings.length, 0, JSON.stringify(explicitMarkerRep.warnings));
+assert.equal(explicitMarkerRep.exceptions[0]?.adapted, true);
+assert.equal(explicitMarkerRep.exceptions[0]?.declaredSystem, 'stripe');
+
+// Custom theme sharing common token names with a library scale (e.g. posthog) but custom values
+// must NOT match preservedScale Branch 3 without an explicit system=<id> marker.
+{
+  const posthogCss = readFileSync(join(skill, 'library/design-systems/posthog/tokens.css'), 'utf8');
+  const posthogNames = [...new Set([...posthogCss.matchAll(/(--[\w-]+)\s*:/g)].map(m => m[1]))];
+  const customRoot = posthogNames.map((n, idx) => `  ${n}: oklch(${50 + (idx % 35)}% 0.08 ${(idx * 17) % 360});`).join('\n');
+  const customNamedHtml = wrap(`:root {\n${customRoot}\n}`, 'body{background:var(--bg);color:var(--fg)}');
+  const customNamedRep = inspectHtml(customNamedHtml);
+  assert.ok(!customNamedRep.exceptions.some(e => e.code === 'preserved-system-scale'), 'custom theme with different values is not falsely matched to a library scale');
+  assert.ok(customNamedRep.warnings.some(w => w.code === 'unused-token'), 'unused custom tokens are reported when scale values do not match');
 }
-const theme=':root{--bg:#fff;--fg:#111;--font-body:Arial,sans-serif;--text-base:16px;--space-4:16px}';
-const styles='body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-base);padding:var(--space-4)}';
-const ua=wrap(theme,styles);
-const work=mkdtempSync(join(tmpdir(),'craft-review-fixes-'));
+
+for (const name of readdirSync(join(skill, 'library/design-systems'))) {
+  const file = join(skill, 'library/design-systems', name, 'tokens.css'); if (!existsSync(file)) continue;
+  const r = inspectHtml(wrap(readFileSync(file, 'utf8'), 'body{color:var(--fg)}'));
+  assert.ok(r.exceptions.some(e => e.matchingSystems.includes(name)), name + ': every copied scale must include its own source among matches');
+  assert.ok(!r.warnings.some(w => w.code === 'unused-token'), name + ': supplied scale is preserved');
+}
+
+// --- Static CSS expressions: border-radius: 50% and token-bound box-shadow geometry ---
+const exprHtml = wrap(
+  ':root{--bg:#fff;--fg:#111;--border:#cbd5e1;--accent:#2563eb}',
+  'body{background:var(--bg);color:var(--fg)}.avatar{border-radius:50%;box-shadow:0 0 0 1px var(--border)}.pill{border-radius:9999px;box-shadow:inset 0 1px 2px var(--accent)}',
+  '<div class="avatar">A</div><div class="pill">B</div>'
+);
+assert.deepEqual(inspectHtml(exprHtml).warnings, [], 'border-radius: 50%/9999px and box-shadow: 0 0 0 1px var(--border) pass static check');
+
+const theme = ':root{--bg:#fff;--fg:#111;--font-body:Arial,sans-serif;--text-base:16px;--space-4:16px}';
+const styles = 'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-base);padding:var(--space-4)}';
+const ua = wrap(theme, styles);
+const work = mkdtempSync(join(tmpdir(), 'craft-review-fixes-'));
+
 try {
-  if(!process.env.CI){
-    const html=join(work,'index.html');
-    const runTokens=text=>{writeFileSync(html,text);const r=spawnSync(process.execPath,[join(skill,'scripts/tokens.mjs'),'check',html,'--width','1440,390','--strict','--json'],{encoding:'utf8',timeout:120000});assert.ifError(r.error);return {...r,data:JSON.parse(r.stdout)};};
-    let r=runTokens(system);
-    assert.equal(r.status,0,r.stdout+r.stderr);
-    assert.equal(r.data.findings.length,0,'distinct semantic variables with the same values are valid');
-    r=runTokens(ua);
-    assert.equal(r.status,0,r.stdout+r.stderr);
-    assert.equal(r.data.findings.length,0,'default p margin is not a copied author value');
-    r=runTokens(ua.replace('</style>','p{margin:16px}</style>'));
-    assert.equal(r.status,1,'authored literal remains a duplicate candidate');
-    assert.ok(r.data.findings.some(f=>f.code==='possible-duplicate'));
-    r=runTokens(ua.replace('</style>','@media(max-width:600px){body{font-size:16px}}</style>'));
-    assert.equal(r.status,1,'responsive broken binding must still fail');
-    assert.ok(r.data.findings.some(f=>f.code==='mutation-no-effect'));
-    for (const style of ['padding-inline:16px','margin-block:16px','writing-mode:vertical-rl;direction:rtl;padding-block:16px;padding-inline:16px','--gutter:16px;padding:var(--gutter)']) {
-      const logical=runTokens(wrap(theme,styles+`.bar{${style}}`,'<div class="bar">Copied spacing</div>'));
-      assert.equal(logical.status,1,style+logical.stdout);
-      assert.ok(logical.data.findings.some(f=>f.code==='possible-duplicate'),style);
-    }
-    for (const value of ['var(--space-2) 16px','calc(var(--space-2) + 8px)']) {
-      const mixed=runTokens(wrap(theme.replace('--bg:','--space-2:8px;--bg:'),styles+`.bar{padding:${value}}`,'<div class="bar">Mixed variable and copied literal</div>'));
-      assert.equal(mixed.status,1,value+mixed.stdout);
-      assert.ok(mixed.data.findings.some(f=>f.code==='possible-duplicate'),value);
-    }
-    for (const value of ['var(--space-2) 16px','calc(var(--space-2) + 8px)']) {
-      const mixedGap=runTokens(wrap(theme.replace('--bg:','--space-2:8px;--bg:'),styles+`.bar{display:flex;gap:${value}}`,'<div class="bar"><span>One</span><span>Two</span></div>'));
-      assert.equal(mixedGap.status,1,value+mixedGap.stdout);
-      assert.ok(mixedGap.data.findings.some(f=>f.code==='possible-duplicate'),value);
-    }
-    const mixedAlias=runTokens(wrap(theme.replace('--bg:','--space-2:8px;--bg:'),styles+'.bar{--gutter:calc(var(--space-2) + 8px);padding:var(--gutter)}','<div class="bar">Mixed value behind alias</div>'));
-    assert.equal(mixedAlias.status,1,mixedAlias.stdout);
-    assert.ok(mixedAlias.data.findings.some(f=>f.code==='possible-duplicate'));
-    const semanticAlias=runTokens(wrap(theme.replace('--bg:', '--other-space:16px;--bg:'),styles+'.bar{--gutter:var(--other-space);padding:var(--gutter)}','<div class="bar">Distinct semantic alias</div>'));
-    assert.equal(semanticAlias.status,0,semanticAlias.stdout);
-    const unsafeAlias=runTokens(wrap(theme.replace('--bg:', '--other-space:var(--gutter);--bg:'),styles+':root{--gutter:16px}.bar{padding:var(--other-space)}','<div class="bar">Alias to copied local value</div>'));
-    assert.equal(unsafeAlias.status,1,unsafeAlias.stdout);
-    assert.ok(unsafeAlias.data.findings.some(f=>f.code==='possible-duplicate'));
-    const plan={visualPath:'direct',reason:'Test fixture',tools:{generation:{status:'unavailable',evidence:'Unit fixture'},viewing:{status:'available',evidence:'Test screenshots'}},visualContract:{source:'project-brand',brandSource:'fixture/brand.css'},capabilities:Object.fromEntries(capabilities.map(c=>[c.id,{choice:'skip',evidence:'Unit fixture'}]))};
-    const extra=validatePlan(plan),guide=curriculum(extra),state=join(work,'state.json');
-    // Fixture only: no host delivery is claimed; real-client tests use the guard.
-    writeFileSync(state,JSON.stringify({schema:1,extra,plan,phase:'ready',edition:guide.edition,acknowledged:guide.pages.length}));
-    writeFileSync(html,wrap(theme,styles+'main{min-height:1800px;display:flex;flex-direction:column}#pricing{margin-top:auto}@media(max-width:600px){#pricing{display:none}}','<main><h1>Long page</h1><p>Visible start</p><section id="pricing"><h2>Pricing</h2><p>£24 per month</p></section></main>'));
-    const runVerify=(options=[])=>{const result=spawnSync(process.execPath,[join(skill,'scripts/verify.mjs'),html,'--state',state,'--width','1440,390','--wait','0',...options],{encoding:'utf8',timeout:120000});assert.ifError(result.error);assert.ok(result.stdout,result.stderr);return {...result,data:JSON.parse(result.stdout)};};
-    const full=runVerify();
-    assert.equal(full.status,0,full.stdout+full.stderr);
-    assert.equal(full.data.coverage.content,'not checked: compare required facts across every frame');
-    assert.equal(full.data.coverage.screenshots,'full documents');
-    for(const frame of full.data.frames){
-      const png=readFileSync(frame.screenshot);
-      assert.equal(png.subarray(1,4).toString(),'PNG');
-      assert.equal(png.readUInt32BE(20),frame.capture.documentHeight,'actual PNG covers the whole measured document');
-      assert.ok(frame.capture.height>frame.height,'image extends below the viewport');
-    }
-    const contract=join(work,'expectations.json');
-    writeFileSync(contract,JSON.stringify({version:1,checks:[{selector:'#pricing',textIncludes:'£24 per month'}]}));
-    const missing=runVerify(['--contract',contract]);
-    assert.equal(missing.status,1,missing.stdout);
-    assert.equal(missing.data.status,'failed');
-    assert.equal(missing.data.counts.checkFailures,0,'missing required content is a finding, not tool failure');
-    assert.ok(missing.data.frames.find(f=>f.width===390).errors>0,'required price hidden on mobile fails explicitly');
-    assert.equal(missing.data.frames.find(f=>f.width===1440).errors,0);
-    writeFileSync(html,wrap(theme,styles+'main{min-height:17000px}','<main><h1>Beyond the capture limit</h1></main>'));
-    const limitPng=join(work,'limited.png');
-    const limit=spawnSync(process.execPath,[join(skill,'scripts/inspect.mjs'),html,'--width','390','--full','--strict','--wait','0','--out',limitPng],{encoding:'utf8',timeout:120000});
-    assert.ifError(limit.error);assert.equal(limit.status,1,limit.stdout+limit.stderr);
-    const limited=JSON.parse(readFileSync(limitPng.replace('.png','.json'),'utf8'));
-    assert.equal(limited.capture.limited,true);assert.equal(limited.capture.fullDocument,false);
-    assert.equal(readFileSync(limitPng).readUInt32BE(20),limited.capture.height);
-    assert.ok(limited.capture.height<limited.capture.documentHeight);
-    assert.ok(limited.findings.some(f=>f.code==='capture-truncated'&&f.severity==='error'));
-    writeFileSync(html,wrap(theme,styles+'main{min-width:700px;min-height:1200px}','<main><h1>Wider than the capture</h1></main>'));
-    const widePng=join(work,'wide.png');
-    const wide=spawnSync(process.execPath,[join(skill,'scripts/inspect.mjs'),html,'--width','390','--full','--strict','--wait','0','--out',widePng],{encoding:'utf8',timeout:120000});
-    assert.ifError(wide.error);assert.equal(wide.status,1,wide.stdout+wide.stderr);
-    const wideReport=JSON.parse(readFileSync(widePng.replace('.png','.json'),'utf8'));
-    assert.equal(wideReport.capture.limited,false);assert.equal(wideReport.capture.fullDocument,false);
-    assert.ok(wideReport.capture.documentWidth>wideReport.capture.width);
-    assert.ok(wideReport.findings.some(f=>f.code==='horizontal-overflow'));
-    writeFileSync(html,wrap(theme,styles+'html,body{height:100%;overflow:hidden;box-sizing:border-box}main{height:100%;overflow:auto}section{min-height:1400px}','<main><section><h1>Internal scroll</h1></section><section>Required footer</section></main>'));
-    const nested=runVerify();
-    assert.ok(nested.data.frames.every(f=>f.capture.internalScrollRegions>0&&!f.capture.fullDocument));
-    assert.match(nested.data.coverage.screenshots,/internal scroll regions/);
-    writeFileSync(html,wrap(theme,styles+'html{height:100%;overflow:hidden}body{height:100%;overflow:auto;box-sizing:border-box}section{min-height:1400px}','<section><h1>Body scroll region</h1></section><section>Offscreen footer</section>'));
-    const bodyScroll=runVerify();
-    assert.ok(bodyScroll.data.frames.every(f=>f.capture.internalScrollRegions>0&&!f.capture.fullDocument));
-    assert.match(bodyScroll.data.coverage.screenshots,/internal scroll regions/);
+  // --- Local project CSS (--project-css / <link rel="stylesheet">) static checks ---
+  const projDir = join(work, 'proj');
+  mkdirSync(join(projDir, 'shared'), { recursive: true });
+  mkdirSync(join(projDir, 'screens'), { recursive: true });
+  writeFileSync(join(projDir, 'shared/tokens.css'), ':root{--bg:#ffffff;--fg:#0f172a;--accent:#1d4ed8;--unused-shared:99px}\n');
+  const linkedScreen = join(projDir, 'screens/home.html');
+  const linkedHtml = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="../shared/tokens.css"><style>body{margin:0;background:var(--bg);color:var(--fg)}a{color:var(--accent)}</style><body><main><h1>Linked CSS</h1><a href="#x">Link</a></main></body></html>';
+  writeFileSync(linkedScreen, linkedHtml);
+  const linkedStatic = inspectHtml(linkedHtml, { sourceFile: linkedScreen, projectCss: true });
+  assert.deepEqual(linkedStatic.warnings, [], 'local parent stylesheet with --project-css passes static inspection without external-css or theme-markers warnings');
+  assert.equal(linkedStatic.projectCssTheme, true);
+  assert.ok(linkedStatic.exceptions.some(e => e.code === 'project-css-registry' && e.tokens.includes('--unused-shared')));
 
-    // 1. Arbitrary CSS variable names in tokens.mjs check (clean pass + broken binding detection).
-    const customTheme=':root{--bg-canvas:#fafafa;--ink-primary:#18181b;--surface-alt:#ffffff;--f-ui:sans-serif;--fs-hero:36px;--pad-box:20px;--round-panel:10px}';
-    const customStyles='body{background:var(--bg-canvas);color:var(--ink-primary);font-family:var(--f-ui)}.card{background:var(--surface-alt);padding:var(--pad-box);border-radius:var(--round-panel)}h1{font-size:var(--fs-hero)}';
-    const customOk=runTokens(wrap(customTheme,customStyles,'<main class="card"><h1>Custom tokens</h1></main>'));
-    assert.equal(customOk.status,0,'arbitrary token names pass cleanly: '+customOk.stdout);
-    const customBroken=runTokens(wrap(':root{--bg-canvas:#fafafa;--ink-primary:#18181b;--f-ui:sans-serif;--pad-box:20px;--unused-custom:12px}',
-      'body{background:var(--bg-canvas);color:var(--ink-primary);font-family:var(--f-ui)}.card{padding:20px}','<main class="card"><h1>Broken</h1></main>'));
-    assert.equal(customBroken.status,1,'arbitrary token literal/unused failure caught');
-    assert.ok(customBroken.data.findings.some(f=>f.code==='literal'||f.code==='unused-token'));
+  // --- B1: Hard project-root boundary & extension filtering in cdp.mjs (--project-css isolation) ---
+  {
+    const outsideSecret = join(work, 'outside-secret.css');
+    writeFileSync(outsideSecret, ':root{--secret:#ff00ff}\n');
+    const gitRepo = join(work, 'git-repo');
+    mkdirSync(join(gitRepo, '.git'), { recursive: true });
+    mkdirSync(join(gitRepo, 'shared'), { recursive: true });
+    mkdirSync(join(gitRepo, 'screens'), { recursive: true });
+    mkdirSync(join(gitRepo, 'a/b'), { recursive: true });
+    writeFileSync(join(gitRepo, 'shared/theme.css'), ':root{--bg:#faf9f6;--fg:#111827}\n');
+    writeFileSync(join(gitRepo, 'screens/secret.env'), 'TOKEN=supersecret\n');
+    writeFileSync(join(gitRepo, 'screens/app.mjs'), 'export const ok = 1;\n');
+    symlinkSync(join(gitRepo, 'screens/secret.env'), join(gitRepo, 'screens/sym-secret.css'));
 
-    // 2. Auto-check of [data-theme="dark"] and inactive [role="tab"] in verify.mjs (pass + fail).
-    const themedTabsTheme=':root{--bg:#f8fafc;--surface:#ffffff;--fg:#0f172a;--border:#cbd5e1;--accent:#1d4ed8;--accent-on:#ffffff;--font-body:system-ui,sans-serif}[data-theme="dark"]{--bg:#0f172a;--surface:#1e293b;--fg:#f1f5f9;--border:#334155;--accent:#60a5fa;--accent-on:#0f172a}';
-    const themedTabsCss='body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:24px}.tabs{display:flex;gap:8px;margin-bottom:16px}[role="tab"]{min-height:44px;min-width:88px;padding:10px 16px;border:1px solid var(--border);background:var(--surface);color:var(--fg)}[role="tab"][aria-selected="true"]{background:var(--accent);color:var(--accent-on)}.panel{padding:20px;background:var(--surface);border:1px solid var(--border)}[hidden]{display:none}';
-    const themedTabsBody=`<main><div role="tablist" class="tabs"><button role="tab" id="t1" aria-selected="true" aria-controls="p1">Overview</button><button role="tab" id="t2" aria-selected="false" aria-controls="p2">Details</button></div><section id="p1" class="panel"><h1>Overview</h1><p>Primary panel content with readable contrast.</p></section><section id="p2" class="panel" hidden><h2>Details</h2><p>Secondary tab panel content.</p></section></main><script>const tabs=[...document.querySelectorAll('[role=tab]')];const activate=b=>{for(const x of tabs){const on=x===b;x.setAttribute('aria-selected',String(on));document.getElementById(x.getAttribute('aria-controls')).hidden=!on;}};for(const b of tabs){b.onclick=()=>activate(b);b.onkeydown=e=>{const i=tabs.indexOf(b);if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const n=tabs[(i+(e.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length];n.focus();activate(n);}};}</script>`;
-    writeFileSync(html,wrap(themedTabsTheme,themedTabsCss,themedTabsBody));
-    const goodStates=runVerify();
-    assert.equal(goodStates.status,0,'page with valid dark theme and 2 tabs passes: '+goodStates.stdout);
-    assert.equal(goodStates.data.stateCoverage.darkTheme.declared,true);
-    assert.equal(goodStates.data.stateCoverage.darkTheme.checked,true);
-    assert.equal(goodStates.data.stateCoverage.tabs.total,2);
-    assert.equal(goodStates.data.stateCoverage.tabs.checked,2,'inactive tabs checked on both 1440 and 390');
-    assert.ok(goodStates.data.stateCoverage.tabs.frames.some(f=>f.width===1440&&f.screenshot.endsWith('state-tab-1-1440.png')));
-    assert.ok(goodStates.data.stateCoverage.tabs.frames.some(f=>f.width===390&&f.screenshot.endsWith('state-tab-1-390.png')));
+    // (1) Outside project root (.git) MUST NOT be read even with projectCss: true.
+    const repoScreen = join(gitRepo, 'screens/page.html');
+    const relEtcPasswd = relative(join(gitRepo, 'screens'), '/etc/passwd').replace(/\\/g, '/');
+    const escapeHtml = `<!doctype html>
+      <link rel="stylesheet" href="../../outside-secret.css">
+      <link rel="stylesheet" href="../../../../etc/passwd">
+      <link rel="stylesheet" href="${relEtcPasswd}">
+      <link rel="stylesheet" href="secret.env">
+      <link rel="stylesheet" href="sym-secret.css">
+      <script src="app.mjs"></script>
+      <script src="secret.env"></script>
+      <script src="../shared/theme.css"></script>
+      <body><h1>B1 boundary</h1></body>`;
+    writeFileSync(repoScreen, escapeHtml);
+    const escapeAssets = collectLocalAssets(repoScreen, escapeHtml, { projectCss: true });
+    assert.equal(escapeAssets.cssFiles.length, 0, 'B1: project with .git refuses ../../outside-secret.css, /etc/passwd, .env, and symlink-to-.env');
+    assert.deepEqual(escapeAssets.jsFiles.map(j => j.relPath), ['app.mjs'], 'B1: script src only accepts .js/.mjs/.cjs');
+    assert.equal(resolveLocalAssetPath(join(gitRepo, 'screens'), '../../outside-secret.css', { allowParentDepth: 4, kind: 'css' }), null, 'B1: direct resolveLocalAssetPath never escapes detected .git root');
+    assert.equal(resolveLocalAssetPath(join(gitRepo, 'screens'), relEtcPasswd, { allowParentDepth: 4, kind: 'css' }), null, 'B1: direct resolveLocalAssetPath refuses /etc/passwd');
 
-    // Bad dark theme contrast should fail verify.
-    const badDarkTheme=themedTabsTheme.replace('--fg:#f1f5f9','--fg:#1e293b');
-    writeFileSync(html,wrap(badDarkTheme,themedTabsCss,themedTabsBody));
-    const badDark=runVerify();
-    assert.equal(badDark.status,1,'low contrast in dark theme fails verify');
-    assert.ok(badDark.data.diagnostics.some(d=>d.code==='text-contrast'&&d.state==='dark-theme'));
+    // (2) Legitimate nested relative stylesheet INSIDE the .git project root STILL works.
+    const nestedPage = join(gitRepo, 'a/b/page.html');
+    const nestedHtml = '<!doctype html><link rel="stylesheet" href="../../shared/theme.css"><body><h1>Nested</h1></body>';
+    writeFileSync(nestedPage, nestedHtml);
+    const nestedAssets = collectLocalAssets(nestedPage, nestedHtml, { projectCss: true });
+    assert.equal(nestedAssets.cssFiles.length, 1, 'B1: legitimate ../../shared/theme.css inside .git root is still read');
+    assert.ok(nestedAssets.cssFiles[0].content.includes('--bg:#faf9f6'));
 
-    // Runtime error on 2nd tab should fail verify.
-    const errTabBody=themedTabsBody.replace('document.getElementById(x.getAttribute(\'aria-controls\')).hidden=!on;','if(b.id==="t2")throw new Error("tab2 boom");document.getElementById(x.getAttribute("aria-controls")).hidden=!on;');
-    writeFileSync(html,wrap(themedTabsTheme,themedTabsCss,errTabBody));
-    const badTab=runVerify();
-    assert.equal(badTab.status,1,'runtime error on 2nd tab fails verify');
-    assert.ok(badTab.data.diagnostics.some(d=>d.code==='runtime-error'&&d.state==='tab-1'));
+    // (3) CSS @import cascade cannot crawl past the project root boundary.
+    writeFileSync(join(gitRepo, 'shared/importer.css'), '@import "../../outside-secret.css";\n:root{--ok:#123}\n');
+    const importHtml = '<!doctype html><link rel="stylesheet" href="../shared/importer.css"><body></body>';
+    const importAssets = collectLocalAssets(repoScreen, importHtml, { projectCss: true });
+    assert.equal(importAssets.cssFiles.length, 1, 'B1: @import inside project CSS cannot escape project root');
+    assert.ok(importAssets.cssFiles[0].path.endsWith('importer.css'));
 
-    // 3. Geometric --click reachability in shot.mjs & smart possible-occlusion in inspect.mjs.
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111}',
-      'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}.overlay{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,0.2)}#target{margin:40px;padding:12px 20px}',
-      '<div class="overlay"></div><button id="target">Covered button</button>'));
-    const occludedClick=spawnSync(process.execPath,[join(skill,'scripts/shot.mjs'),html,'--width','1440','--wait','0','--click','#target','--out',join(work,'occl.png')],{encoding:'utf8',timeout:60000});
-    assert.notEqual(occludedClick.status,0,'shot.mjs rejects --click on occluded target');
-    assert.match(occludedClick.stderr,/occluded by/i);
-
-    // Long scroll under fixed header: unobstructed when scrolled -> NO possible-occlusion; trapped under bottom fixed bar -> possible-occlusion.
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111;--bar:#e2e8f0}',
-      'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}header{position:fixed;top:0;left:0;right:0;height:60px;background:var(--bar);z-index:10}main{padding-top:80px}section{min-height:1100px}.bottom-bar{position:fixed;bottom:0;left:0;right:0;height:64px;background:var(--bar);z-index:10}#trapped-btn{min-height:44px;padding:10px 16px}',
-      '<header>Top bar</header><main><section><h1>Scrollable feed</h1><p>Normal copy below fixed header.</p></section><button id="trapped-btn">Trapped at bottom</button></main><div class="bottom-bar">Bottom nav</div>'));
-    const smartOcclPng=join(work,'smart-occl.png');
-    const smartOccl=spawnSync(process.execPath,[join(skill,'scripts/inspect.mjs'),html,'--width','1440','--full','--wait','0','--out',smartOcclPng],{encoding:'utf8',timeout:60000});
-    assert.equal(smartOccl.status,0,smartOccl.stderr);
-    const smartReport=JSON.parse(readFileSync(smartOcclPng.replace('.png','.json'),'utf8'));
-    assert.ok(smartReport.findings.some(f=>f.code==='possible-occlusion'&&f.selector==='#trapped-btn'),'trapped bottom button triggers possible-occlusion');
-    assert.ok(!smartReport.findings.some(f=>f.code==='possible-occlusion'&&f.selector!=='#trapped-btn'),'normal flow under fixed header does not false-positive');
-
-    // 4. Extended primitive-svg (box-only rect diagram + tiny <9.5px text).
-    const boxSvg=`<svg width="320" height="180" viewBox="0 0 320 180"><rect x="10" y="10" width="300" height="160" fill="#eee"/><rect x="20" y="20" width="80" height="40" fill="#ccc"/><rect x="120" y="20" width="80" height="40" fill="#ccc"/><rect x="220" y="20" width="80" height="40" fill="#ccc"/><rect x="20" y="70" width="80" height="40" fill="#ccc"/><rect x="120" y="70" width="80" height="40" fill="#ccc"/><rect x="220" y="70" width="80" height="40" fill="#ccc"/><rect x="20" y="120" width="80" height="40" fill="#ccc"/><rect x="120" y="120" width="80" height="40" fill="#ccc"/><rect x="220" y="120" width="80" height="40" fill="#ccc"/><rect x="30" y="30" width="20" height="20" fill="#999"/><rect x="130" y="30" width="20" height="20" fill="#999"/></svg>`;
-    const tinyTextSvg=`<svg width="320" height="180" viewBox="0 0 640 360"><path d="M10 10 L600 10" stroke="#333"/><path d="M10 60 L600 60" stroke="#333"/><path d="M10 110 L600 110" stroke="#333"/><path d="M10 160 L600 160" stroke="#333"/><path d="M10 210 L600 210" stroke="#333"/><path d="M10 260 L600 260" stroke="#333"/><circle cx="100" cy="100" r="10" fill="#333"/><circle cx="200" cy="120" r="10" fill="#333"/><circle cx="300" cy="140" r="10" fill="#333"/><circle cx="400" cy="160" r="10" fill="#333"/><circle cx="500" cy="180" r="10" fill="#333"/><text x="20" y="30" font-size="12">Too small at 0.5x scale (6px)</text></svg>`;
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111}','body{background:var(--bg);color:var(--fg);font-family:sans-serif}','<main><section>'+boxSvg+'</section><section>'+tinyTextSvg+'</section><section></section><section></section></main>'));
-    const svgPng=join(work,'svg.png');
-    spawnSync(process.execPath,[join(skill,'scripts/inspect.mjs'),html,'--width','1440','--wait','0','--out',svgPng],{encoding:'utf8',timeout:60000});
-    const svgReport=JSON.parse(readFileSync(svgPng.replace('.png','.json'),'utf8'));
-    const svgFindings=svgReport.findings.filter(f=>f.code==='primitive-svg');
-    assert.equal(svgFindings.length,2,'both box-only and tiny-text SVGs flagged as primitive-svg');
-
-    // 5. Regression test for a calm restrained light interface (0 errors, 0 review findings).
-    writeFileSync(html,wrap(':root{--bg:#f8f9fa;--surface:#ffffff;--fg:#111827;--muted:#4b5563;--border:#d1d5db;--accent:#1d4ed8;--accent-on:#ffffff;--font-body:system-ui,sans-serif;--text-hero:34px;--text-body:16px}',
-      '*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);line-height:1.5;padding:32px 20px}main{max-width:760px;margin:0 auto;background:var(--surface);border:1px solid var(--border);padding:32px}h1{font-size:var(--text-hero);margin:0 0 12px}p{font-size:var(--text-body);color:var(--muted);margin:0 0 24px}button{min-height:44px;min-width:140px;padding:12px 20px;background:var(--accent);color:var(--accent-on);border:1px solid var(--accent);font-size:var(--text-body);cursor:pointer}button:hover{background:var(--fg);border-color:var(--fg)}',
-      '<main data-craft-id="hero"><h1>Calm Studio Brief</h1><p>Restrained light layout with clear contrast and a single primary action.</p><button type="button">Request proposal</button></main>'));
-    const calmVerify=runVerify();
-    assert.equal(calmVerify.status,0,'calm restrained UI passes verify cleanly: '+calmVerify.stdout);
-    assert.equal(calmVerify.data.passed,true);
-    assert.equal(calmVerify.data.clean,true);
-    assert.equal(calmVerify.data.counts.renderErrors,0);
-    assert.equal(calmVerify.data.counts.renderReviews,0);
-
-    // 6. Non-color property categories (--weight, --tracking, --opacity, --z-modal) in tokens.mjs.
-    const propKindsTheme=':root{--bg:#ffffff;--fg:#111111;--font-body:sans-serif;--weight:600;--tracking:0.04em;--fade:0.85;--z-modal:40}';
-    const propKindsStyles='body{background:var(--bg);color:var(--fg);font-family:var(--font-body)}h1{font-weight:var(--weight);letter-spacing:var(--tracking);opacity:var(--fade);position:relative;z-index:var(--z-modal)}';
-    const propKindsOk=runTokens(wrap(propKindsTheme,propKindsStyles,'<main><h1>Typed tokens</h1></main>'));
-    assert.equal(propKindsOk.status,0,'weight/tracking/opacity/z-index pass without false mutation-no-effect: '+propKindsOk.stdout);
-    const zRow=propKindsOk.data.frames[0].results.find(x=>x.token==='--z-modal');
-    assert.equal(zRow.skipped,true,'z-index token is skipped cleanly instead of falling back to color');
-    const brokenWeight=runTokens(wrap(':root{--bg:#ffffff;--fg:#111111;--font-body:sans-serif;--weight:600}','body{background:var(--bg);color:var(--fg);font-family:var(--font-body)}@media(min-width:1px){h1{font-weight:600}}','<main><h1>Broken weight</h1></main>'));
-    assert.equal(brokenWeight.status,1,'unused/unbound weight token is caught');
-
-    // 7. Invalid/stale --resolutions fails closed even with 0 review findings.
-    const badResFile=join(work,'bad-resolutions.json');
-    writeFileSync(badResFile,JSON.stringify({version:1,sourceSha256:'0000000000000000',items:[]}));
-    const staleZeroReview=runVerify(['--resolutions',badResFile]);
-    assert.equal(staleZeroReview.status,1,'stale --resolutions fails even when 0 review findings exist');
-    assert.equal(staleZeroReview.data.passed,false);
-    assert.equal(staleZeroReview.data.technicalPassed,false);
-
-    // 8. State-scoped resolutions (default vs dark-theme) & 768px small-target threshold.
-    const darkReviewTheme=':root{--bg:#ffffff;--fg:#111111;--font-body:sans-serif;--text-body:16px}[data-theme="dark"]{--bg:#111111;--fg:#222222}';
-    const darkReviewCss='body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-body);padding:20px}button{min-height:44px;min-width:88px}';
-    writeFileSync(html,wrap(darkReviewTheme,darkReviewCss,'<main><h1>Dark contrast</h1><p>Low contrast in dark theme only.</p></main>'));
-    const darkReviewFail=runVerify();
-    assert.equal(darkReviewFail.status,1);
-    assert.equal(darkReviewFail.data.status,'needs-review');
-    const htmlHash=createHash('sha256').update(readFileSync(html)).digest('hex');
-    const defaultOnlyRes=join(work,'default-only-res.json');
-    writeFileSync(defaultOnlyRes,JSON.stringify({version:1,sourceSha256:htmlHash,items:[{code:'text-contrast',resolution:'source-exception',rationale:'Default theme check rationale with enough length.',evidence:'Checked default frame PNGs carefully'}]}));
-    const stillNeedsReview=runVerify(['--resolutions',defaultOnlyRes]);
-    assert.equal(stillNeedsReview.status,1,'default resolution must not silence dark-theme finding');
-    assert.equal(stillNeedsReview.data.status,'needs-review');
-    const darkRes=join(work,'dark-res.json');
-    writeFileSync(darkRes,JSON.stringify({version:1,sourceSha256:htmlHash,items:[{code:'text-contrast',state:'dark-theme',resolution:'source-exception',rationale:'Dark theme contrast exception documented explicitly.',evidence:'frame-dark-1440.png inspected'}]}));
-    const darkResolved=runVerify(['--resolutions',darkRes]);
-    assert.equal(darkResolved.status,0,'explicit state:dark-theme resolution closes dark-theme finding: '+darkResolved.stdout);
-
-    // 768px small-target detection & false-positive rejection.
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111;--font-body:sans-serif;--text-body:16px}','body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-body);padding:20px}button{width:36px;height:36px;padding:0}','<main><button type="button">OK</button></main>'));
-    const res768=spawnSync(process.execPath,[join(skill,'scripts/verify.mjs'),html,'--state',state,'--width','768','--wait','0'],{encoding:'utf8',timeout:120000});
-    const data768=JSON.parse(res768.stdout);
-    assert.equal(res768.status,1);
-    assert.ok(data768.diagnostics.some(d=>d.code==='small-target'&&d.width===768),'768px enforces >= 44px touch target');
-    const fp768=join(work,'fp-768.json');
-    writeFileSync(fp768,JSON.stringify({version:1,sourceSha256:createHash('sha256').update(readFileSync(html)).digest('hex'),items:[{code:'small-target',width:768,resolution:'false-positive',rationale:'Trying to waive 36px button at 768px as false-positive.',evidence:'Measured 36x36 in inspector'}]}));
-    const fp768Res=spawnSync(process.execPath,[join(skill,'scripts/verify.mjs'),html,'--state',state,'--width','768','--wait','0','--resolutions',fp768],{encoding:'utf8',timeout:120000});
-    assert.equal(fp768Res.status,1,'false-positive for small-target at 768px is rejected');
-
-    // 9. internal-horizontal-scroll at 390px (and clean on 1440px, and vertical scroll unaffected).
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111;--border:#cbd5e1}',
-      'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif;padding:16px}.tbl-wrap{overflow-x:auto;max-width:100%;border:1px solid var(--border)}table{min-width:680px;width:100%;border-collapse:collapse}th,td{padding:8px 12px;border-bottom:1px solid var(--border)}.vscroll{height:60px;overflow-y:auto}',
-      '<main><h1>Schedule</h1><div class="tbl-wrap"><table><thead><tr><th>Stage</th><th>Metric</th><th>Target</th><th>Notes</th></tr></thead><tbody><tr><td>Build</td><td>120ms</td><td>150ms</td><td>Optimal</td></tr></tbody></table></div><div class="vscroll"><p>Row 1</p><p>Row 2</p><p>Row 3</p><p>Row 4</p></div></main>'));
-    const hScrollRes=runVerify();
-    assert.equal(hScrollRes.status,1,'internal-horizontal-scroll at 390px triggers needs-review');
-    assert.ok(hScrollRes.data.diagnostics.some(d=>d.code==='internal-horizontal-scroll'&&d.width===390));
-    assert.ok(!hScrollRes.data.diagnostics.some(d=>d.code==='internal-horizontal-scroll'&&d.width===1440),'1440px fits 680px table without scroll');
-    assert.ok(!hScrollRes.data.diagnostics.some(d=>d.code==='internal-horizontal-scroll'&&/vscroll/.test(d.selector??'')),'pure vertical scroll does not trigger internal-horizontal-scroll');
-
-    // 10. Compressed SVG 300x100 (height < 130) with viewBox 0 0 600 200: tiny text flagged, readable text clean.
-    const compressedTinySvg=`<svg width="300" height="100" viewBox="0 0 600 200"><rect x="10" y="10" width="580" height="180" fill="#f8fafc" stroke="#cbd5e1"/><text x="30" y="60" font-size="14">7px on screen</text></svg>`;
-    const compressedOkSvg=`<svg width="300" height="100" viewBox="0 0 600 200"><rect x="10" y="10" width="580" height="180" fill="#f8fafc" stroke="#cbd5e1"/><text x="30" y="80" font-size="22">11px on screen</text></svg>`;
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111}','body{background:var(--bg);color:var(--fg);font-family:sans-serif}',`<main><section>${compressedTinySvg}</section><section>${compressedOkSvg}</section></main>`));
-    const compSvgPng=join(work,'comp-svg.png');
-    spawnSync(process.execPath,[join(skill,'scripts/inspect.mjs'),html,'--width','1440','--wait','0','--out',compSvgPng],{encoding:'utf8',timeout:60000});
-    const compSvgRep=JSON.parse(readFileSync(compSvgPng.replace('.png','.json'),'utf8'));
-    const compPrim=compSvgRep.findings.filter(f=>f.code==='primitive-svg');
-    assert.equal(compPrim.length,1,'only compressed SVG with <9.5px text is flagged');
-    assert.ok(compPrim[0].evidence.text.includes('7px'));
-
-    // 11. svg-label-overlap & svg-label-collision (horizontal/vertical walls, DOM order, translucent pills).
-    const overlapSvg=`<svg id="ov" width="280" height="120" viewBox="0 0 280 120"><text x="40" y="60" font-size="14">Alpha Label</text><text x="60" y="64" font-size="14">Beta Label</text></svg>`;
-    const wallCollisionSvg=`<svg id="wc" width="280" height="120" viewBox="0 0 280 120"><rect x="80" y="20" width="120" height="80" fill="none" stroke="#111" stroke-width="2"/><text x="40" y="65" font-size="14">Crosses Wall</text></svg>`;
-    const topWallSvg=`<svg id="tw" width="280" height="120" viewBox="0 0 280 120"><rect x="40" y="40" width="200" height="60" fill="none" stroke="#111" stroke-width="2"/><text x="90" y="44" font-size="14">Top Wall</text></svg>`;
-    const bottomWallSvg=`<svg id="bw" width="280" height="120" viewBox="0 0 280 120"><rect x="40" y="20" width="200" height="60" fill="none" stroke="#111" stroke-width="2"/><text x="90" y="84" font-size="14">Bottom Wall</text></svg>`;
-    const rightWallSvg=`<svg id="rw" width="280" height="120" viewBox="0 0 280 120"><rect x="40" y="20" width="120" height="80" fill="none" stroke="#111" stroke-width="2"/><text x="120" y="65" font-size="14">Right Wall</text></svg>`;
-    const lineCollisionSvg=`<svg id="lc" width="280" height="120" viewBox="0 0 280 120"><line x1="20" y1="60" x2="260" y2="60" stroke="#111" stroke-width="2"/><text x="80" y="64" font-size="14">Crosses Line</text></svg>`;
-    const pillBeforeLineSvg=`<svg id="pbl" width="280" height="120" viewBox="0 0 280 120"><rect x="75" y="45" width="120" height="26" fill="#ffffff"/><line x1="20" y1="60" x2="260" y2="60" stroke="#111" stroke-width="2"/><text x="80" y="64" font-size="14">Pill Under Line</text></svg>`;
-    const faintPillSvg=`<svg id="fp" width="280" height="120" viewBox="0 0 280 120"><line x1="20" y1="60" x2="260" y2="60" stroke="#111" stroke-width="2"/><rect x="75" y="45" width="120" height="26" fill="#ffffff" fill-opacity="0.1"/><text x="80" y="64" font-size="14">Faint Pill</text></svg>`;
-    const opacityPillSvg=`<svg id="op" width="280" height="120" viewBox="0 0 280 120"><line x1="20" y1="60" x2="260" y2="60" stroke="#111" stroke-width="2"/><g opacity="0.2"><rect x="75" y="45" width="120" height="26" fill="#ffffff"/></g><text x="80" y="64" font-size="14">Opacity Pill</text></svg>`;
-    const cleanDiagramSvg=`<svg id="okd" width="280" height="120" viewBox="0 0 280 120"><rect x="20" y="20" width="140" height="80" fill="none" stroke="#111" stroke-width="2"/><text x="36" y="65" font-size="14">Inside Box</text><line x1="20" y1="105" x2="260" y2="105" stroke="#111" stroke-width="2"/><rect x="175" y="90" width="76" height="24" fill="#ffffff"/><text x="180" y="107" font-size="14">With Pill</text><line x1="160" y1="40" x2="195" y2="40" stroke="#111" stroke-width="1.5"/><text x="200" y="45" font-size="14">Callout</text></svg>`;
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111}','body{background:var(--bg);color:var(--fg);font-family:sans-serif}',`<main>${overlapSvg}${wallCollisionSvg}${topWallSvg}${lineCollisionSvg}${cleanDiagramSvg}</main>`));
-    const colPng=join(work,'svg-col.png');
-    spawnSync(process.execPath,[join(skill,'scripts/inspect.mjs'),html,'--width','1440','--wait','0','--out',colPng],{encoding:'utf8',timeout:60000});
-    const colRep=JSON.parse(readFileSync(colPng.replace('.png','.json'),'utf8'));
-    assert.deepEqual(colRep.findings.filter(f=>f.code==='svg-label-overlap').map(f=>f.selector),['#ov'],'overlap detected only on #ov');
-    assert.deepEqual(colRep.findings.filter(f=>f.code==='svg-label-collision').map(f=>f.selector).sort(),['#lc','#tw','#wc'],'collision detected on vertical/top walls and line, not #okd');
-
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111}','body{background:var(--bg);color:var(--fg);font-family:sans-serif}',`<main>${pillBeforeLineSvg}${faintPillSvg}${opacityPillSvg}</main>`));
-    const colPng2=join(work,'svg-col2.png');
-    spawnSync(process.execPath,[join(skill,'scripts/inspect.mjs'),html,'--width','1440','--wait','0','--out',colPng2],{encoding:'utf8',timeout:60000});
-    const colRep2=JSON.parse(readFileSync(colPng2.replace('.png','.json'),'utf8'));
-    assert.deepEqual(colRep2.findings.filter(f=>f.code==='svg-label-collision').map(f=>f.selector).sort(),['#fp','#op','#pbl'],'pill-before-line, fill-opacity and element/ancestor opacity pills do not shield line collisions');
-
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111}','body{background:var(--bg);color:var(--fg);font-family:sans-serif}',`<main>${bottomWallSvg}${rightWallSvg}</main>`));
-    const colPng3=join(work,'svg-col3.png');
-    spawnSync(process.execPath,[join(skill,'scripts/inspect.mjs'),html,'--width','1440','--wait','0','--out',colPng3],{encoding:'utf8',timeout:60000});
-    const colRep3=JSON.parse(readFileSync(colPng3.replace('.png','.json'),'utf8'));
-    assert.deepEqual(colRep3.findings.filter(f=>f.code==='svg-label-collision').map(f=>f.selector).sort(),['#bw','#rw'],'bottom and right rect borders trigger svg-label-collision');
-
-    // 12. broken-theme-toggle vs clicked theme toggle & priority over "Open theme settings".
-    const toggleThemeCss=':root{--bg:#ffffff;--fg:#111111}[data-theme="dark"]{--bg:#0f172a;--fg:#f8fafc}body{background:var(--bg);color:var(--fg);font-family:sans-serif;padding:24px}button{min-height:44px;min-width:120px}';
-    writeFileSync(html,wrap('',toggleThemeCss,'<main><button id="open-settings" aria-label="Open theme settings">Settings</button><button data-theme-toggle aria-label="Toggle dark theme">Dark mode</button><h1>Broken toggle</h1></main>'));
-    const brokenTogPng=join(work,'broken-toggle.png');
-    spawnSync(process.execPath,[join(skill,'scripts/shot.mjs'),html,'--width','1440','--theme','dark','--inspect','--wait','0','--out',brokenTogPng],{encoding:'utf8',timeout:60000});
-    const brokenTogRep=JSON.parse(readFileSync(brokenTogPng.replace('.png','.json'),'utf8'));
-    assert.equal(brokenTogRep.state.themeSwitch,'broken-toggle-fallback');
-    assert.ok(brokenTogRep.findings.some(f=>f.code==='broken-theme-toggle'&&f.severity==='review'&&!/open-settings/.test(f.selector??'')));
-
-    writeFileSync(html,wrap('',toggleThemeCss,'<main><button id="open-settings" aria-label="Open theme settings">Settings</button><button data-theme-toggle aria-label="Toggle dark theme">Dark mode</button><h1>Working toggle</h1></main><script>document.querySelector("#open-settings").onclick=()=>{document.body.setAttribute("data-opened-settings","1");};document.querySelector("[data-theme-toggle]").onclick=()=>{document.documentElement.setAttribute("data-theme","dark");};</script>'));
-    const okTogPng=join(work,'ok-toggle.png');
-    spawnSync(process.execPath,[join(skill,'scripts/shot.mjs'),html,'--width','1440','--theme','dark','--inspect','--wait','0','--out',okTogPng],{encoding:'utf8',timeout:60000});
-    const okTogRep=JSON.parse(readFileSync(okTogPng.replace('.png','.json'),'utf8'));
-    assert.equal(okTogRep.state.themeSwitch,'clicked');
-    assert.ok(!okTogRep.findings.some(f=>f.code==='broken-theme-toggle'));
-
-    writeFileSync(html,wrap('',toggleThemeCss,'<main><button id="open-settings" aria-label="Open theme settings" aria-haspopup="dialog">Theme settings</button><h1>Only settings</h1></main>'));
-    const settingsOnlyPng=join(work,'settings-only.png');
-    spawnSync(process.execPath,[join(skill,'scripts/shot.mjs'),html,'--width','1440','--theme','dark','--inspect','--wait','0','--out',settingsOnlyPng],{encoding:'utf8',timeout:60000});
-    const settingsOnlyRep=JSON.parse(readFileSync(settingsOnlyPng.replace('.png','.json'),'utf8'));
-    assert.equal(settingsOnlyRep.state.themeSwitch,'attribute-fallback','dialog/settings opener is not mistaken for a dark theme toggle');
-
-    // 13. Verify inspects tabs on both 1440 and 390.
-    const multiTabHtml=wrap(':root{--bg:#ffffff;--fg:#111111;--border:#cbd5e1;--font-body:sans-serif}',
-      'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:24px}[role="tablist"]{display:flex;gap:8px}[role="tab"]{min-height:44px;min-width:88px;border:1px solid var(--border);background:transparent}[hidden]{display:none}',
-      '<main><div role="tablist"><button role="tab" aria-selected="true" aria-controls="tp1" id="t1">Tab 1</button><button role="tab" aria-selected="false" aria-controls="tp2" id="t2">Tab 2</button></div><section id="tp1" role="tabpanel">Panel 1</section><section id="tp2" role="tabpanel" hidden>Panel 2</section></main><script>const mTabs=[...document.querySelectorAll("[role=tab]")];const act=btn=>{mTabs.forEach(b=>b.setAttribute("aria-selected",String(b===btn)));document.querySelectorAll("[role=tabpanel]").forEach(p=>p.hidden=p.id!==btn.getAttribute("aria-controls"));};mTabs.forEach(btn=>{btn.onclick=()=>act(btn);btn.onkeydown=e=>{const i=mTabs.indexOf(btn);if(e.key==="ArrowRight"||e.key==="ArrowLeft"){const n=mTabs[(i+(e.key==="ArrowRight"?1:-1)+mTabs.length)%mTabs.length];n.focus();act(n);}};});</script>');
-    writeFileSync(html,multiTabHtml);
-    const multiTabRes=runVerify();
-    assert.equal(multiTabRes.status,0,'tabs pass on both 1440 and 390: '+multiTabRes.stdout);
-    assert.ok(multiTabRes.data.stateFrames.some(f=>f.state==='tab-1'&&f.width===1440));
-    assert.ok(multiTabRes.data.stateFrames.some(f=>f.state==='tab-1'&&f.width===390));
-    assert.equal(multiTabRes.data.stateCoverage.tabs.totalChecks,2);
-    assert.equal(multiTabRes.data.stateCoverage.tabs.checked,2);
-    assert.equal(multiTabRes.data.stateCoverage.tabs.keyboard?.passed,true);
-    assert.deepEqual(multiTabRes.data.stateCoverage.tabs.perWidth,[{width:1440,total:2,inactive:1,checked:1},{width:390,total:2,inactive:1,checked:1}]);
-
-    // 14. Missing ArrowRight/ArrowLeft keyboard navigation on [role="tablist"] triggers tab-keyboard-navigation.
-    const noKbTabHtml=wrap(':root{--bg:#ffffff;--fg:#111111;--border:#cbd5e1;--font-body:sans-serif}',
-      'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:24px}[role="tablist"]{display:flex;gap:8px}[role="tab"]{min-height:44px;min-width:88px;border:1px solid var(--border);background:transparent}[hidden]{display:none}',
-      '<main><div role="tablist"><button role="tab" aria-selected="true" aria-controls="tp1" id="t1">Tab 1</button><button role="tab" aria-selected="false" aria-controls="tp2" id="t2">Tab 2</button></div><section id="tp1" role="tabpanel">Panel 1</section><section id="tp2" role="tabpanel" hidden>Panel 2</section></main><script>document.querySelectorAll("[role=tab]").forEach(btn=>btn.onclick=()=>{document.querySelectorAll("[role=tab]").forEach(b=>b.setAttribute("aria-selected",String(b===btn)));document.querySelectorAll("[role=tabpanel]").forEach(p=>p.hidden=p.id!==btn.getAttribute("aria-controls"));});</script>');
-    writeFileSync(html,noKbTabHtml);
-    const noKbTabRes=runVerify();
-    assert.equal(noKbTabRes.status,1,'tabs without keyboard arrow navigation fail verify');
-    assert.equal(noKbTabRes.data.stateCoverage.tabs.keyboard?.passed,false);
-    assert.ok(noKbTabRes.data.diagnostics.some(d=>d.code==='tab-keyboard-navigation'));
-
-    // 15. [hidden] overridden by CSS (e.g. svg { display: block } without [hidden] { display: none !important }) -> hidden-attribute-visible.
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111}','body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}svg{display:block}',
-      '<main><h1>Hidden attr check</h1><svg hidden width="32" height="32" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#111"/></svg></main>'));
-    const hiddenPng=join(work,'hidden-vis.png');
-    spawnSync(process.execPath,[join(skill,'scripts/shot.mjs'),html,'--width','1440','--inspect','--wait','0','--out',hiddenPng],{encoding:'utf8',timeout:60000});
-    const hiddenRep=JSON.parse(readFileSync(hiddenPng.replace('.png','.json'),'utf8'));
-    assert.ok(hiddenRep.findings.some(f=>f.code==='hidden-attribute-visible'&&f.severity==='error'),'hidden SVG overridden by display:block triggers hidden-attribute-visible');
-
-    // 16. Fixed bottom bar with tight inner height (< 44px) -> fixed-bar-safe-area-clip; normal bar -> clean.
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111;--surface:#f8fafc}',
-      'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}.tight-bar{box-sizing:border-box;position:fixed;left:0;right:0;bottom:0;height:56px;padding:8px 16px 20px;background:var(--surface);display:flex;align-items:center}.tight-bar button{height:28px}',
-      '<main><h1>Safe area</h1></main><nav class="tight-bar"><button>Home</button></nav>'));
-    const tightBarPng=join(work,'tight-bar.png');
-    spawnSync(process.execPath,[join(skill,'scripts/shot.mjs'),html,'--width','390','--inspect','--wait','0','--out',tightBarPng],{encoding:'utf8',timeout:60000});
-    const tightBarRep=JSON.parse(readFileSync(tightBarPng.replace('.png','.json'),'utf8'));
-    assert.ok(tightBarRep.findings.some(f=>f.code==='fixed-bar-safe-area-clip'),'tight fixed bottom bar triggers fixed-bar-safe-area-clip');
-
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111;--surface:#f8fafc}',
-      'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}.ok-bar{position:fixed;left:0;right:0;bottom:0;min-height:64px;padding:8px 16px 16px;background:var(--surface);display:flex;align-items:center}.ok-bar button{min-height:44px;min-width:44px}',
-      '<main><h1>Safe area ok</h1></main><nav class="ok-bar"><button>Home</button></nav>'));
-    const okBarPng=join(work,'ok-bar.png');
-    spawnSync(process.execPath,[join(skill,'scripts/shot.mjs'),html,'--width','390','--inspect','--wait','0','--out',okBarPng],{encoding:'utf8',timeout:60000});
-    const okBarRep=JSON.parse(readFileSync(okBarPng.replace('.png','.json'),'utf8'));
-    assert.ok(!okBarRep.findings.some(f=>f.code==='fixed-bar-safe-area-clip'),'normal fixed bottom bar does not false-positive');
-
-    // 17. SVG collision calibration: faint <g opacity="0.12"> gridlines and paint-order:stroke halo labels do not false-positive.
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111}',
-      'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}',
-      `<main><svg width="320" height="160" viewBox="0 0 320 160">
-        <g opacity="0.12">
-          <line x1="20" y1="40" x2="300" y2="40" stroke="#111" stroke-width="1"/>
-          <line x1="20" y1="80" x2="300" y2="80" stroke="#111" stroke-width="1"/>
-          <line x1="20" y1="120" x2="300" y2="120" stroke="#111" stroke-width="1"/>
-          <rect x="20" y="20" width="280" height="120" fill="none" stroke="#111" stroke-width="1"/>
-        </g>
-        <line x1="20" y1="100" x2="300" y2="100" stroke="#111" stroke-width="2"/>
-        <text x="60" y="84" font-size="12" fill="#111">Faint grid label</text>
-        <text x="180" y="104" font-size="12" fill="#111" stroke="#ffffff" stroke-width="4" paint-order="stroke">Halo protected</text>
-      </svg></main>`));
-    const svgCalPng=join(work,'svg-cal.png');
-    spawnSync(process.execPath,[join(skill,'scripts/shot.mjs'),html,'--width','1440','--inspect','--wait','0','--out',svgCalPng],{encoding:'utf8',timeout:60000});
-    const svgCalRep=JSON.parse(readFileSync(svgCalPng.replace('.png','.json'),'utf8'));
-    assert.ok(!svgCalRep.findings.some(f=>f.code==='svg-label-collision'),'faint ancestor opacity grid and paint-order:stroke halo avoid false-positive svg-label-collision');
-
-    // 18. tokens.mjs still checks font-size/font-family literals inside <svg> while routing SVG colors to svg-colors.
-    const svgLitTok=runTokens(wrap(':root{--bg:#ffffff;--fg:#111111}','body{margin:0;background:var(--bg);color:var(--fg)}',
-      '<main><svg width="100" height="40"><text x="10" y="20" style="font-size:12px">SVG literal</text></svg></main>'));
-    assert.equal(svgLitTok.status,1,'font-size literal inside <svg> style is still caught');
-    assert.ok(svgLitTok.data.findings.some(f=>f.code==='literal'&&f.message.includes('font-size')));
-
-    // 19. Desktop compact fixed bar (<= 40px) does not trigger fixed-bar-safe-area-clip; rigid height + env(safe-area-inset-bottom) padding does.
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111;--surface:#f8fafc}',
-      'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}.desk-bar{box-sizing:border-box;position:fixed;left:0;right:0;bottom:0;height:40px;padding:3px 16px;background:var(--surface);display:flex;align-items:center}.desk-bar button{height:34px}',
-      '<main><h1>Desktop bar</h1></main><div class="desk-bar"><button>Status</button></div>'));
-    const deskBarPng=join(work,'desk-bar.png');
-    spawnSync(process.execPath,[join(skill,'scripts/shot.mjs'),html,'--width','1440','--inspect','--wait','0','--out',deskBarPng],{encoding:'utf8',timeout:60000});
-    const deskBarRep=JSON.parse(readFileSync(deskBarPng.replace('.png','.json'),'utf8'));
-    assert.ok(!deskBarRep.findings.some(f=>f.code==='fixed-bar-safe-area-clip'),'desktop compact fixed bar at 1440px does not false-positive');
-
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111;--surface:#f8fafc}',
-      'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}.env-bar{box-sizing:border-box;position:fixed;left:0;right:0;bottom:0;height:56px;padding:6px 16px calc(6px + env(safe-area-inset-bottom));background:var(--surface);display:flex;align-items:center}.env-bar button{min-height:44px}',
-      '<main><h1>Env bar</h1></main><nav class="env-bar"><button>Home</button></nav>'));
-    const envBarPng=join(work,'env-bar.png');
-    spawnSync(process.execPath,[join(skill,'scripts/shot.mjs'),html,'--width','390','--inspect','--wait','0','--out',envBarPng],{encoding:'utf8',timeout:60000});
-    const envBarRep=JSON.parse(readFileSync(envBarPng.replace('.png','.json'),'utf8'));
-    assert.ok(envBarRep.findings.some(f=>f.code==='fixed-bar-safe-area-clip'),'rigid height + env(safe-area-inset-bottom) padding triggers fixed-bar-safe-area-clip even in headless Chrome');
-
-    // 20. Tab keyboard: vertical tablist, one-way failure, and non-applicable stateCoverage.tabs.keyboard.passed === null.
-    const oneWayTabHtml=wrap(':root{--bg:#ffffff;--fg:#111111;--border:#cbd5e1;--font-body:sans-serif}',
-      'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:24px}[role="tablist"]{display:flex;gap:8px}[role="tab"]{min-height:44px;min-width:88px;border:1px solid var(--border);background:transparent}[hidden]{display:none}',
-      '<main><div role="tablist"><button role="tab" aria-selected="true" aria-controls="p1" id="t1">Tab 1</button><button role="tab" aria-selected="false" aria-controls="p2" id="t2">Tab 2</button></div><section id="p1" role="tabpanel">Panel 1</section><section id="p2" role="tabpanel" hidden>Panel 2</section></main><script>const ts=[...document.querySelectorAll("[role=tab]")];ts.forEach((b,i)=>{b.onclick=()=>{ts.forEach(x=>x.setAttribute("aria-selected",String(x===b)));};b.onkeydown=e=>{if(e.key==="ArrowRight"){ts[(i+1)%ts.length].focus();ts[(i+1)%ts.length].click();}};});</script>');
-    writeFileSync(html,oneWayTabHtml);
-    const oneWayRes=runVerify();
-    assert.equal(oneWayRes.status,1,'one-way arrow navigation fails tab-keyboard-navigation');
-    assert.equal(oneWayRes.data.stateCoverage.tabs.keyboard.passed,false);
-
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111;--font-body:sans-serif}','body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:24px}','<main><h1>No tabs</h1><p>Plain document.</p></main>'));
-    const noTabsRes=runVerify();
-    assert.equal(noTabsRes.status,0);
-    assert.equal(noTabsRes.data.stateCoverage.tabs.keyboard.tested,false);
-    assert.equal(noTabsRes.data.stateCoverage.tabs.keyboard.passed,null);
-
-    // 21. SVG collision: same-color halo does not shield; large opaque node rect (>2.2x text) shields obstacle behind it.
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111}','body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}',
-      `<main><svg width="320" height="160" viewBox="0 0 320 160">
-        <line x1="20" y1="80" x2="300" y2="80" stroke="#111" stroke-width="2"/>
-        <text x="100" y="84" font-size="12" fill="#111" stroke="#111" stroke-width="4" paint-order="stroke">Bad halo</text>
-      </svg></main>`));
-    const badHaloPng=join(work,'bad-halo.png');
-    spawnSync(process.execPath,[join(skill,'scripts/shot.mjs'),html,'--width','1440','--inspect','--wait','0','--out',badHaloPng],{encoding:'utf8',timeout:60000});
-    const badHaloRep=JSON.parse(readFileSync(badHaloPng.replace('.png','.json'),'utf8'));
-    assert.ok(badHaloRep.findings.some(f=>f.code==='svg-label-collision'),'same-color stroke halo does not suppress svg-label-collision');
-
-    writeFileSync(html,wrap(':root{--bg:#ffffff;--fg:#111111}','body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}',
-      `<main><svg width="320" height="160" viewBox="0 0 320 160">
-        <line x1="20" y1="80" x2="300" y2="80" stroke="#111" stroke-width="2"/>
-        <rect x="40" y="50" width="240" height="60" fill="#ffffff" stroke="#111" stroke-width="1"/>
-        <text x="120" y="84" font-size="12" fill="#111">Node title</text>
-      </svg></main>`));
-    const largeNodePng=join(work,'large-node.png');
-    spawnSync(process.execPath,[join(skill,'scripts/shot.mjs'),html,'--width','1440','--inspect','--wait','0','--out',largeNodePng],{encoding:'utf8',timeout:60000});
-    const largeNodeRep=JSON.parse(readFileSync(largeNodePng.replace('.png','.json'),'utf8'));
-    assert.ok(!largeNodeRep.findings.some(f=>f.code==='svg-label-collision'),'large opaque node rect shields underlying line');
+    // (4) Markerless isolated directory directly under tmpdir() cannot ascend into tmpdir().
+    const isoHtmlPath = join(work, 'isolated.html');
+    const relFromWorkEtc = relative(work, '/etc/passwd').replace(/\\/g, '/');
+    writeFileSync(isoHtmlPath, `<!doctype html><link rel="stylesheet" href="${relFromWorkEtc}">`);
+    assert.equal(resolveLocalAssetPath(work, relFromWorkEtc, { allowParentDepth: 4, kind: 'css' }), null, 'B1: markerless tmp dir cannot read /etc/passwd');
+    const cargoProj = join(work, 'cargo-proj');
+    mkdirSync(join(cargoProj, 'sub'), { recursive: true });
+    writeFileSync(join(cargoProj, 'Cargo.toml'), '[package]\nname="x"\n');
+    assert.equal(resolveLocalAssetPath(join(cargoProj, 'sub'), '../../outside-secret.css', { allowParentDepth: 4, kind: 'css' }), null, 'B1: Cargo.toml marker establishes hard boundary');
   }
 
-  // Non-browser: validatePlan rejects tools.*.status='unavailable' when evidence only says "not needed" / "не нужна" (including MCP/browser phrasing).
-  for (const badEv of ['не нужна','не требуется','MCP не нужна','browser not needed','not needed','unnecessary']) {
-    assert.throws(()=>validatePlan({
-      visualPath:'direct',reason:'Direct HTML build',
-      tools:{generation:{status:'unavailable',evidence:badEv},viewing:{status:'available',evidence:'Browser screenshots'}},
-      visualContract:{source:'project-brand',brandSource:'brand.css'},
-      use:['inspection']
-    }),/cannot be "unavailable"/i,`rejects unavailable with "${badEv}"`);
+  // --- 6 mocked --resolutions tests via verify(argv, mockRun) (0 cold Chrome launches) ---
+  const plan = { visualPath: 'direct', reason: 'Test fixture', tools: { generation: { status: 'unavailable', evidence: 'Image generation tool not available in test environment' }, viewing: { status: 'available', evidence: 'Test screenshots' } }, visualContract: { source: 'project-brand', brandSource: 'fixture/brand.css' }, capabilities: Object.fromEntries(capabilities.map(c => [c.id, { choice: 'skip', evidence: 'Unit fixture' }])) };
+  const extra = validatePlan(plan), guide = curriculum(extra), state = join(work, 'state.json');
+  writeFileSync(state, JSON.stringify({ schema: 1, extra, plan, phase: 'ready', edition: guide.edition, acknowledged: guide.pages.length }));
+
+  const mockHtml = join(work, 'mock-res.html');
+  writeFileSync(mockHtml, wrap(theme, styles, '<main><h1>Mock</h1><button id="ok-btn">OK</button></main>'));
+  const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+  const mockSha = sha(readFileSync(mockHtml));
+
+  const runMockVerify = (extraArgs, opts = {}) => {
+    let out = null;
+    const recordedCalls = [];
+    const origLog = console.log;
+    console.log = v => { out = JSON.parse(v); };
+    try {
+      const mockRunner = (_cmd, args) => {
+        recordedCalls.push([...args]);
+        const rawSource = args[0].endsWith('/tokens.mjs') ? args[2] : args[1];
+        const src = rawSource.replace(/[?#].*$/, '');
+        const widths = args[args.indexOf('--width') + 1].split(',').map(Number);
+        const srcHash = sha(readFileSync(src));
+        if (args[0].endsWith('/tokens.mjs')) {
+          return { status: 0, stdout: JSON.stringify({ schemaVersion: 1, source: src, sourceSha256: srcHash, widths, browserAvailable: true, findings: [] }) };
+        }
+        const output = args[args.indexOf('--out') + 1];
+        const isDark = args.includes('--theme') && args[args.indexOf('--theme') + 1] === 'dark';
+        const isTab = args.includes('--click');
+        for (const w of widths) {
+          const png = widths.length > 1 ? output.replace('.png', '-' + w + '.png') : output;
+          const bytes = Buffer.from(`png-${w}-${isDark ? 'dark' : isTab ? 'tab' : 'default'}`);
+          writeFileSync(png, bytes);
+          const findings = isDark ? (opts.darkFindings ?? []) : isTab ? (opts.tabFindings ?? []) : (opts.defaultFindings ?? []);
+          writeFileSync(png.replace('.png', '.json'), JSON.stringify({
+            schemaVersion: 1, sourceSha256: srcHash,
+            viewport: { width: w, height: w < 600 ? 844 : 900 },
+            capture: { width: w, height: w < 600 ? 844 : 900, documentHeight: w < 600 ? 844 : 900, fullDocument: true, limited: false },
+            screenshot: png, strips: [], ...(args.includes('--strips-near-click') ? { stripScope: 'click-region' } : {}),
+            screenshotSha256: sha(bytes),
+            discoveredStates: { hasDarkTheme: Boolean(opts.hasDarkTheme), tabs: opts.tabs ?? [] },
+            findings,
+          }));
+        }
+        return { status: 0, stdout: 'captured' };
+      };
+      const status = verify([mockHtml, '--state', state, ...extraArgs], mockRunner);
+      return { status, data: out, calls: recordedCalls };
+    } finally {
+      console.log = origLog;
+    }
+  };
+
+  // (1) Stale --resolutions fails closed even with 0 review findings.
+  const badResFile = join(work, 'bad-resolutions.json');
+  writeFileSync(badResFile, JSON.stringify({ version: 1, sourceSha256: '0000000000000000', items: [] }));
+  const staleZero = runMockVerify(['--width', '1440,390', '--resolutions', badResFile]);
+  assert.equal(staleZero.status, 1, 'stale --resolutions fails even when 0 review findings exist');
+  assert.equal(staleZero.data.passed, false);
+  assert.equal(staleZero.data.technicalPassed, false);
+  assert.ok(staleZero.data.resolutionsError);
+
+  // (2) Default-only resolution must not silence dark-theme finding.
+  const darkFinding = [{ code: 'text-contrast', severity: 'review', selector: 'main > p', message: 'Low dark contrast' }];
+  const defaultOnlyRes = join(work, 'default-only-res.json');
+  writeFileSync(defaultOnlyRes, JSON.stringify({
+    version: 1, sourceSha256: mockSha,
+    items: [
+      { code: 'text-contrast', selector: 'main > p', width: 1440, resolution: 'source-exception', rationale: 'Default theme check rationale with enough length.', evidence: 'Checked default frame PNGs carefully' },
+      { code: 'text-contrast', selector: 'main > p', width: 390, resolution: 'source-exception', rationale: 'Default theme check rationale with enough length.', evidence: 'Checked default frame PNGs carefully' },
+    ],
+  }));
+  const stillDarkReview = runMockVerify(['--width', '1440,390', '--resolutions', defaultOnlyRes], { hasDarkTheme: true, darkFindings: darkFinding });
+  assert.equal(stillDarkReview.status, 1, 'default resolution must not silence dark-theme finding');
+  assert.equal(stillDarkReview.data.status, 'needs-review');
+
+  // (3) Explicit state: dark-theme + selector + width closes dark-theme finding.
+  const darkRes = join(work, 'dark-res.json');
+  writeFileSync(darkRes, JSON.stringify({
+    version: 1, sourceSha256: mockSha,
+    items: [
+      { code: 'text-contrast', state: 'dark-theme', selector: 'main > p', width: 1440, resolution: 'source-exception', rationale: 'Dark theme contrast exception documented explicitly.', evidence: 'frame-dark-1440.png inspected' },
+      { code: 'text-contrast', state: 'dark-theme', selector: 'main > p', width: 390, resolution: 'source-exception', rationale: 'Dark theme contrast exception documented explicitly.', evidence: 'frame-dark-390.png inspected' },
+    ],
+  }));
+  const darkResolved = runMockVerify(['--width', '1440,390', '--resolutions', darkRes], { hasDarkTheme: true, darkFindings: darkFinding });
+  assert.equal(darkResolved.status, 0, 'explicit state:dark-theme resolution closes dark-theme finding');
+  assert.equal(darkResolved.data.acceptedReviews.length, 2);
+
+  // (4) Bulk waiver without width is rejected at schema validation.
+  const bulkNoWidthRes = join(work, 'bulk-no-width.json');
+  writeFileSync(bulkNoWidthRes, JSON.stringify({
+    version: 1, sourceSha256: mockSha,
+    items: [{ code: 'small-target', selector: '#ok-btn', resolution: 'false-positive', rationale: 'Attempting bulk cross-width waiver without width.' }],
+  }));
+  const bulkNoWidth = runMockVerify(['--width', '768', '--resolutions', bulkNoWidthRes], {
+    defaultFindings: [{ code: 'small-target', severity: 'review', selector: '#ok-btn', message: 'Too small' }],
+  });
+  assert.equal(bulkNoWidth.status, 1, 'bulk waiver without width is rejected');
+  assert.match(bulkNoWidth.data.resolutionsError ?? '', /width/);
+
+  // (5) Bulk waiver without selector for element-level finding does NOT match.
+  const bulkNoSelRes = join(work, 'bulk-no-sel.json');
+  writeFileSync(bulkNoSelRes, JSON.stringify({
+    version: 1, sourceSha256: mockSha,
+    items: [{ code: 'small-target', width: 768, resolution: 'false-positive', rationale: 'Attempting bulk waiver without element selector.' }],
+  }));
+  const bulkNoSel = runMockVerify(['--width', '768', '--resolutions', bulkNoSelRes], {
+    defaultFindings: [{ code: 'small-target', severity: 'review', selector: '#ok-btn', message: 'Too small' }],
+  });
+  assert.equal(bulkNoSel.status, 1, 'bulk waiver without selector cannot close element-level finding');
+  assert.equal(bulkNoSel.data.status, 'needs-review');
+  assert.equal(bulkNoSel.data.counts.unresolvedReviews, 1);
+
+  // (6) Targeted false-positive with explicit selector + width + rationale succeeds.
+  const targetedFpRes = join(work, 'targeted-fp.json');
+  writeFileSync(targetedFpRes, JSON.stringify({
+    version: 1, sourceSha256: mockSha,
+    items: [{ code: 'small-target', selector: '#ok-btn', width: 768, resolution: 'false-positive', rationale: 'Verified #ok-btn sits inside a 48px padded touch hit-area wrapper.' }],
+  }));
+  const targetedFp = runMockVerify(['--width', '768', '--resolutions', targetedFpRes], {
+    defaultFindings: [{ code: 'small-target', severity: 'review', selector: '#ok-btn', message: 'Too small' }],
+  });
+  assert.equal(targetedFp.status, 0, 'targeted false-positive with explicit selector and width is accepted');
+  assert.equal(targetedFp.data.acceptedReviews.length, 1);
+  assert.equal(targetedFp.data.acceptedReviews[0].resolution, 'false-positive');
+
+  // (7) Mocked verifyWithRunner: tab captures receive --strips-near-click and omit --contract (N1).
+  {
+    const mockContract = join(work, 'mock-contract.json');
+    writeFileSync(mockContract, JSON.stringify({ version: 1, checks: [{ selector: 'h1', textIncludes: 'Mock' }] }));
+    const mockTabs = [
+      { index: 0, text: 'Tab 1', selector: '#t1', selected: true, visible: true },
+      { index: 1, text: 'Tab 2', selector: '#t2', selected: false, visible: true },
+    ];
+    const tabArgsRun = runMockVerify(['--width', '1440,390', '--contract', mockContract], { hasDarkTheme: true, tabs: mockTabs });
+    assert.equal(tabArgsRun.status, 0, 'mocked verify with contract and tabs succeeds');
+    const inspectCalls = tabArgsRun.calls.filter(c => c[0].endsWith('/inspect.mjs'));
+    const baseCall = inspectCalls.find(c => !c.includes('--theme') && !c.includes('--click'));
+    const darkCall = inspectCalls.find(c => c.includes('--theme'));
+    const tabCalls = inspectCalls.filter(c => c.includes('--click'));
+    assert.equal(tabCalls.length, 2, 'two tab calls (1440 and 390)');
+    assert.ok(baseCall.includes('--contract') && !baseCall.includes('--strips-near-click'), 'base frame keeps --contract and full strips');
+    assert.ok(darkCall.includes('--contract') && !darkCall.includes('--strips-near-click'), 'dark frame keeps --contract and full strips');
+    for (const tc of tabCalls) {
+      assert.ok(tc.includes('--strips-near-click'), 'tab inspect receives --strips-near-click');
+      assert.ok(!tc.includes('--contract') && !tc.includes(mockContract), 'N1: tab inspect does not forward --contract');
+    }
   }
-  assert.doesNotThrow(()=>validatePlan({
-    visualPath:'direct',reason:'Direct HTML build',
-    tools:{generation:{status:'unavailable',evidence:'Image generation MCP tool not available in environment'},viewing:{status:'available',evidence:'Browser screenshots'}},
-    visualContract:{source:'project-brand',brandSource:'brand.css'},
-    use:['inspection']
-  }),'accepts unavailable with factual absence evidence');
-  console.log('Review regression checks passed'+(process.env.CI?' (browser cases skipped in CI)':''));
-} finally { rmSync(work,{recursive:true,force:true}); }
+
+  // --- Security & hardening unit tests: images.mjs ---
+  for (const blockedUrl of [
+    'http://127.0.0.1/secret.png',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://[::1]/loopback.png',
+    'http://localhost/local.png',
+    'http://localhost./x',
+    'http://metadata.google.internal./x',
+    'http://foo.local./x',
+    'http://[::ffff:127.0.0.1]/mapped.png',
+    'http://[::ffff:0:127.0.0.1]/translated.png',
+    'file:///etc/passwd',
+  ]) {
+    await assert.rejects(() => assertSafeUrl(blockedUrl), /refused|unsupported/i, `images SSRF blocks ${blockedUrl}`);
+  }
+  assert.equal(isBlockedIp('::ffff:0:127.0.0.1'), true, 'C3: RFC 2765 ::ffff:0:127.0.0.1 is blocked');
+  assert.equal(isBlockedIp('::ffff:0:169.254.169.254'), true, 'C3: RFC 2765 ::ffff:0:169.254.169.254 is blocked');
+  assert.equal(isBlockedIp('::ffff:0:93.184.216.34'), false, 'C3: RFC 2765 public IPv4 is not falsely blocked');
+  await assert.rejects(
+    () => assertSafeUrl('https://evil.example/img.png', async () => [{ address: '127.0.0.1', family: 4 }]),
+    /refused/i,
+    'images SSRF blocks hostname resolving to 127.0.0.1'
+  );
+  const publicResolver = async () => [{ address: '93.184.216.34', family: 4 }];
+  await assert.rejects(
+    () => fetchSafe('https://cdn.example/not-an-image', {
+      json: false,
+      resolver: publicResolver,
+      fetchImpl: async () => new Response('<html>oops</html>', { status: 200, headers: { 'content-type': 'text/html' } }),
+    }),
+    /expected image\/\*/i,
+    'images fetchSafe rejects non-image Content-Type'
+  );
+  await assert.rejects(
+    () => fetchSafe('https://cdn.example/huge.png', {
+      json: false,
+      resolver: publicResolver,
+      fetchImpl: async () => new Response(new Uint8Array(10), { status: 200, headers: { 'content-type': 'image/png', 'content-length': String(MAX_IMAGE_BYTES + 1) } }),
+    }),
+    /exceeds .* limit/i,
+    'images fetchSafe rejects Content-Length over MAX_IMAGE_BYTES'
+  );
+  await assert.rejects(
+    () => fetchSafe('https://cdn.example/stream-huge.png', {
+      json: false,
+      maxBytes: 16,
+      resolver: publicResolver,
+      fetchImpl: async () => new Response(new Uint8Array(32), { status: 200, headers: { 'content-type': 'image/png' } }),
+    }),
+    /exceeds .* limit/i,
+    'images fetchSafe rejects streamed body over byte limit'
+  );
+  await assert.rejects(
+    () => fetchSafe('https://cdn.example/redir.png', {
+      json: false,
+      resolver: publicResolver,
+      fetchImpl: async () => new Response('', { status: 302, headers: { location: 'http://169.254.169.254/latest' } }),
+    }),
+    /refused/i,
+    'images fetchSafe blocks SSRF redirect target'
+  );
+  const imagesSrc = readFileSync(join(skill, 'scripts/images.mjs'), 'utf8');
+  assert.ok(imagesSrc.includes('${OPENVERSE}${encodeURIComponent(id)}/'), 'openverse ref id is URL-encoded');
+  for (const badId of ['', '   ', '.', '..', '../../evil', 'a/b', 'a\\b', 'a?b', 'a#b', 'a b']) {
+    assert.throws(() => validateOpenverseId(badId), /invalid openverse ref/, `C3: validateOpenverseId rejects ${JSON.stringify(badId)}`);
+  }
+  assert.equal(validateOpenverseId('e9d97a98-621b-4ec2-bf70-f47a74380452'), 'e9d97a98-621b-4ec2-bf70-f47a74380452', 'C3: valid UUID passes validateOpenverseId');
+  for (const badRef of ['openverse:   ', 'openverse:..', 'openverse:../../evil']) {
+    const badOpenverse = spawnSync(process.execPath, [join(skill, 'scripts/images.mjs'), 'get', badRef, work], { encoding: 'utf8', timeout: 5000 });
+    assert.equal(badOpenverse.status, 1, `C3: ${badRef} fails before network call`);
+    assert.match(badOpenverse.stderr, /invalid openverse ref/);
+  }
+
+  // --- Security unit tests: preview.mjs (/raw/.env, /raw/.craft-guide.json, Host header, /api/info, B4 malformed URL, C2 symlink-to-hidden) ---
+  const prevRoot = join(work, 'preview-sec');
+  mkdirSync(join(prevRoot, 'demo'), { recursive: true });
+  writeFileSync(join(prevRoot, 'demo/index.html'), '<!doctype html><h1>Safe</h1>');
+  writeFileSync(join(prevRoot, '.env'), 'SECRET=topsecret\n');
+  writeFileSync(join(prevRoot, '.craft-guide.json'), '{"phase":"ready"}\n');
+  symlinkSync(join(prevRoot, '.env'), join(prevRoot, 'sym-hidden.html'));
+  const prevPort = 49100 + Math.floor(Math.random() * 900);
+  const prevServer = spawn(process.execPath, [join(skill, 'scripts/preview.mjs'), prevRoot, '--port', String(prevPort)], { stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    let prevOut = '';
+    const prevBase = await new Promise((resolveUrl, rejectUrl) => {
+      const timer = setTimeout(() => rejectUrl(new Error('preview security fixture did not start')), 10000);
+      prevServer.stdout.on('data', chunk => {
+        prevOut += chunk;
+        const m = prevOut.match(/http:\/\/127\.0\.0\.1:(\d+)\//);
+        if (m) { clearTimeout(timer); resolveUrl({ base: m[0], port: Number(m[1]) }); }
+      });
+    });
+    assert.equal((await fetch(`${prevBase.base}raw/.env`)).status, 404, 'preview blocks /raw/.env');
+    assert.equal((await fetch(`${prevBase.base}raw/.craft-guide.json`)).status, 404, 'preview blocks /raw/.craft-guide.json');
+    assert.equal((await fetch(`${prevBase.base}view/.env`)).status, 404, 'preview blocks /view/.env');
+    assert.equal((await fetch(`${prevBase.base}raw/sym-hidden.html`)).status, 404, 'C2: preview blocks /raw/sym-hidden.html symlink to .env');
+    const boardRes = await fetch(`${prevBase.base}api/board`);
+    assert.equal(boardRes.status, 200);
+    const boardJson = await boardRes.json();
+    assert.ok(boardJson.files.includes('demo/index.html'), 'C2: legitimate HTML file listed in /api/board');
+    assert.ok(!boardJson.files.includes('sym-hidden.html'), 'C2: symlink to .env is omitted from /api/board');
+    const sendRawPath = reqPath => new Promise((resolveStatus, rejectReq) => {
+      const req = http.request({ host: '127.0.0.1', port: prevBase.port, path: reqPath, headers: { Host: `127.0.0.1:${prevBase.port}` } }, res => {
+        res.resume();
+        resolveStatus(res.statusCode);
+      });
+      req.on('error', rejectReq);
+      req.end();
+    });
+    assert.equal(await sendRawPath('//127.0.0.1:99999/raw/index.html'), 400, 'B4: malformed protocol-relative URL returns 400 without crashing server');
+    assert.equal(await sendRawPath('//evil.example/raw/index.html'), 400, 'B4: authority-changing protocol-relative URL returns 400');
+    const aliveAfterMalformed = await fetch(`${prevBase.base}raw/demo/index.html`);
+    assert.equal(aliveAfterMalformed.status, 200, 'B4: preview server stays alive and serves 200 after malformed URL');
+    const infoRes = await fetch(`${prevBase.base}api/info`);
+    assert.equal(infoRes.status, 200);
+    const infoJson = await infoRes.json();
+    assert.equal(infoJson.app, 'craft-design-preview');
+    assert.match(infoJson.rootId, /^[a-f0-9]{64}$/);
+    assert.equal(infoJson.root, undefined, '/api/info does not expose absolute root path');
+    assert.ok(!JSON.stringify(infoJson).includes(work), '/api/info omits filesystem path');
+    const evilHostStatus = await new Promise((resolveStatus, rejectReq) => {
+      const req = http.request({ host: '127.0.0.1', port: prevBase.port, path: '/api/info', headers: { Host: `evil.example:${prevBase.port}` } }, res => {
+        res.resume();
+        resolveStatus(res.statusCode);
+      });
+      req.on('error', rejectReq);
+      req.end();
+    });
+    assert.equal(evilHostStatus, 403, 'preview rejects DNS-rebinding Host header with 403');
+  } finally {
+    prevServer.kill();
+  }
+
+  // C2: IPv6 host bracket formatting in preview.mjs existing() and announce().
+  {
+    const ipv6Port = 50000 + Math.floor(Math.random() * 900);
+    const ipv6Server = spawn(process.execPath, [join(skill, 'scripts/preview.mjs'), prevRoot, '--host', '::1', '--port', String(ipv6Port)], { stdio: ['ignore', 'pipe', 'pipe'] });
+    try {
+      let ipv6Out = '', ipv6Err = '';
+      const ipv6Started = await new Promise(resolveStart => {
+        const timer = setTimeout(() => resolveStart(null), 5000);
+        ipv6Server.stdout.on('data', chunk => {
+          ipv6Out += chunk;
+          const m = ipv6Out.match(/http:\/\/\[::1\]:(\d+)\//);
+          if (m) { clearTimeout(timer); resolveStart({ base: m[0], port: Number(m[1]) }); }
+        });
+        ipv6Server.stderr.on('data', chunk => { ipv6Err += chunk; });
+        ipv6Server.once('exit', () => { clearTimeout(timer); resolveStart(null); });
+      });
+      if (ipv6Started) {
+        assert.equal((await fetch(`${ipv6Started.base}api/info`)).status, 200, 'C2: preview serves over IPv6 [::1]');
+        const reuse = spawnSync(process.execPath, [join(skill, 'scripts/preview.mjs'), prevRoot, '--host', '::1', '--port', String(ipv6Started.port)], { encoding: 'utf8', timeout: 5000 });
+        assert.equal(reuse.status, 0, 'C2: preview existing() reuses running IPv6 instance: ' + reuse.stderr);
+        assert.match(reuse.stdout, /already running: http:\/\/\[::1\]:\d+\//, 'C2: IPv6 announce brackets host');
+      } else if (!/EADDRNOTAVAIL|EAFNOSUPPORT|EPERM/i.test(ipv6Err)) {
+        assert.fail('C2: IPv6 preview failed unexpectedly: ' + ipv6Err);
+      }
+    } finally {
+      ipv6Server.kill();
+    }
+  }
+
+  // --- contract.mjs boundary: waitedMs === timeout ---
+  {
+    const origNow = Date.now;
+    const ticks = [1000, 1000, 1050];
+    let idx = 0, calls = 0;
+    Date.now = () => ticks[Math.min(idx++, ticks.length - 1)];
+    try {
+      const res = await waitForExpectations(async () => {
+        calls++;
+        return { result: { value: [{ pass: false }] } };
+      }, { ready: [{ selector: '#ready' }], timeoutMs: 50 });
+      assert.equal(calls, 1, 'boundary waitedMs === timeout does not poll an extra iteration');
+      assert.equal(res.waitedMs, 50);
+      assert.equal(res.timedOut, true, 'waitedMs === timeout marks readiness as timedOut');
+    } finally {
+      Date.now = origNow;
+    }
+  }
+
+  // --- brand-kit.mjs: --lang validation and non-object brand.json rejection ---
+  {
+    const bkScript = join(skill, 'scripts/brand-kit.mjs');
+    const bkJson = join(work, 'bk-valid.json');
+    const bkOut = join(work, 'bk-ru.html');
+    writeFileSync(bkJson, JSON.stringify({ name: 'Acme', locale: 'de-DE' }));
+    const ruRun = spawnSync(process.execPath, [bkScript, bkJson, '--status', 'ready', '--lang', 'ru', '--out', bkOut], { encoding: 'utf8' });
+    assert.equal(ruRun.status, 0, ruRun.stderr);
+    const ruHtml = readFileSync(bkOut, 'utf8');
+    assert.ok(ruHtml.includes('<html lang="ru"') && ruHtml.includes('"locale":"ru"'), '--lang overrides html lang and payload locale');
+    const deOut = join(work, 'bk-de.html');
+    const deRun = spawnSync(process.execPath, [bkScript, bkJson, '--status', 'ready', '--out', deOut], { encoding: 'utf8' });
+    assert.equal(deRun.status, 0, deRun.stderr);
+    assert.ok(readFileSync(deOut, 'utf8').includes('<html lang="de-DE"'), 'brand.locale is used when --lang is omitted');
+    const badLang = spawnSync(process.execPath, [bkScript, bkJson, '--lang', 'en<script>'], { encoding: 'utf8' });
+    assert.equal(badLang.status, 2, 'invalid --lang exits 2');
+    for (const [label, payload] of [['array', '[]'], ['string', '"brand"'], ['null', 'null']]) {
+      const badBrand = join(work, `bk-${label}.json`);
+      writeFileSync(badBrand, payload);
+      const r = spawnSync(process.execPath, [bkScript, badBrand], { encoding: 'utf8' });
+      assert.equal(r.status, 1, `non-object brand.json (${label}) exits 1`);
+      assert.match(r.stderr, /expected a JSON object/);
+    }
+  }
+
+  // --- Browser regressions using 1 shared Chrome for runTokensCheck + runShot ---
+  if (!process.env.CI && findBrowser()) {
+    const html = join(work, 'index.html');
+    const sharedBrowser = await launchBrowser({ prefix: 'craft-review-fixes-' });
+    const silentLogger = { log: () => {}, error: () => {} };
+    const runTokens = async (text, opts = {}) => {
+      writeFileSync(html, text);
+      const { exitCode, report: data, logText } = await runTokensCheck({
+        file: opts.file ?? html,
+        widths: opts.widths ?? [1440, 390],
+        strict: true,
+        json: true,
+        projectCss: Boolean(opts.projectCss),
+        logger: silentLogger,
+      }, sharedBrowser);
+      return { status: exitCode, stdout: JSON.stringify(data), stderr: logText, data };
+    };
+    const runInspect = async (src, outPng, extraArgs = []) => {
+      writeFileSync(html, src);
+      const lines = [];
+      const logger = { log: (...a) => lines.push(a.join(' ')), error: (...a) => lines.push(a.join(' ')) };
+      let status = 0, stderr = '';
+      try {
+        const opts = parseShotArgs([html, '--wait', '0', '--out', outPng, ...extraArgs]);
+        const res = await runShot({ ...opts, logger }, sharedBrowser);
+        status = res.exitCode;
+      } catch (err) {
+        status = err?.exitCode ?? 1;
+        stderr = err?.userMessage ?? err.message;
+      }
+      const repFile = outPng.replace(/\.png$/i, '.json');
+      return { status, stdout: lines.join('\n'), stderr, report: existsSync(repFile) ? JSON.parse(readFileSync(repFile, 'utf8')) : null };
+    };
+    const runVerify = async (options = []) => {
+      let latest = null;
+      const origLog = console.log;
+      console.log = v => { latest = JSON.parse(v); };
+      try {
+        const status = await verify([html, '--state', state, '--width', '1440,390', '--wait', '0', ...options]);
+        return { status, stdout: JSON.stringify(latest), stderr: '', data: latest };
+      } finally {
+        console.log = origLog;
+      }
+    };
+
+    try {
+      let r = await runTokens(system);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.equal(r.data.findings.length, 0, 'distinct semantic variables with the same values are valid');
+      r = await runTokens(ua);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.equal(r.data.findings.length, 0, 'default p margin is not a copied author value');
+      r = await runTokens(ua.replace('</style>', 'p{margin:16px}</style>'));
+      assert.equal(r.status, 1, 'authored literal remains a duplicate candidate');
+      assert.ok(r.data.findings.some(f => f.code === 'possible-duplicate'));
+      r = await runTokens(ua.replace('</style>', '@media(max-width:600px){body{font-size:16px}}</style>'));
+      assert.equal(r.status, 1, 'responsive broken binding must still fail');
+      assert.ok(r.data.findings.some(f => f.code === 'mutation-no-effect'));
+      for (const style of ['padding-inline:16px', 'margin-block:16px', 'writing-mode:vertical-rl;direction:rtl;padding-block:16px;padding-inline:16px', '--gutter:16px;padding:var(--gutter)']) {
+        const logical = await runTokens(wrap(theme, styles + `.bar{${style}}`, '<div class="bar">Copied spacing</div>'));
+        assert.equal(logical.status, 1, style + logical.stdout);
+        assert.ok(logical.data.findings.some(f => f.code === 'possible-duplicate'), style);
+      }
+      for (const value of ['var(--space-2) 16px', 'calc(var(--space-2) + 8px)']) {
+        const mixed = await runTokens(wrap(theme.replace('--bg:', '--space-2:8px;--bg:'), styles + `.bar{padding:${value}}`, '<div class="bar">Mixed variable and copied literal</div>'));
+        assert.equal(mixed.status, 1, value + mixed.stdout);
+        assert.ok(mixed.data.findings.some(f => f.code === 'possible-duplicate'), value);
+      }
+      for (const value of ['var(--space-2) 16px', 'calc(var(--space-2) + 8px)']) {
+        const mixedGap = await runTokens(wrap(theme.replace('--bg:', '--space-2:8px;--bg:'), styles + `.bar{display:flex;gap:${value}}`, '<div class="bar"><span>One</span><span>Two</span></div>'));
+        assert.equal(mixedGap.status, 1, value + mixedGap.stdout);
+        assert.ok(mixedGap.data.findings.some(f => f.code === 'possible-duplicate'), value);
+      }
+      const mixedAlias = await runTokens(wrap(theme.replace('--bg:', '--space-2:8px;--bg:'), styles + '.bar{--gutter:calc(var(--space-2) + 8px);padding:var(--gutter)}', '<div class="bar">Mixed value behind alias</div>'));
+      assert.equal(mixedAlias.status, 1, mixedAlias.stdout);
+      assert.ok(mixedAlias.data.findings.some(f => f.code === 'possible-duplicate'));
+      const semanticAlias = await runTokens(wrap(theme.replace('--bg:', '--other-space:16px;--bg:'), styles + '.bar{--gutter:var(--other-space);padding:var(--gutter)}', '<div class="bar">Distinct semantic alias</div>'));
+      assert.equal(semanticAlias.status, 0, semanticAlias.stdout);
+      const unsafeAlias = await runTokens(wrap(theme.replace('--bg:', '--other-space:var(--gutter);--bg:'), styles + ':root{--gutter:16px}.bar{padding:var(--other-space)}', '<div class="bar">Alias to copied local value</div>'));
+      assert.equal(unsafeAlias.status, 1, unsafeAlias.stdout);
+      assert.ok(unsafeAlias.data.findings.some(f => f.code === 'possible-duplicate'));
+
+      // border: 0 + color: var(--accent-on) where --accent-on === --bg produces 0 false possible-duplicate.
+      const borderZeroTheme = ':root{--bg:#ffffff;--fg:#111111;--accent:#1d4ed8;--accent-on:#ffffff;--font-body:sans-serif}';
+      const borderZeroCss = 'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}button{background:var(--accent);color:var(--accent-on);border:0;padding:12px 20px}';
+      const borderZeroRes = await runTokens(wrap(borderZeroTheme, borderZeroCss, '<main><button type="button">Primary</button></main>'));
+      assert.equal(borderZeroRes.status, 0, 'border: 0 with --accent-on === --bg produces 0 false possible-duplicate: ' + borderZeroRes.stdout);
+      assert.equal(borderZeroRes.data.findings.length, 0);
+
+      // :hover / :focus-visible tokens resolve as deferredToInteractiveState without mutation-no-effect.
+      const interactiveTheme = ':root{--bg:#ffffff;--fg:#111111;--accent:#1d4ed8;--accent-hover:#1e40af;--focus-ring:#2563eb;--font-body:sans-serif}';
+      const interactiveCss = 'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}button{background:var(--accent);color:var(--bg);border:0;padding:10px 18px}button:hover{background:var(--accent-hover)}button:focus-visible{outline:2px solid var(--focus-ring)}';
+      const interactiveRes = await runTokens(wrap(interactiveTheme, interactiveCss, '<main><button type="button">Hoverable</button></main>'));
+      assert.equal(interactiveRes.status, 0, ':hover/:focus-visible tokens pass strict tokens check: ' + interactiveRes.stdout);
+      assert.equal(interactiveRes.data.frames[0].results.find(x => x.token === '--accent-hover').deferredToInteractiveState, true);
+      assert.equal(interactiveRes.data.frames[0].results.find(x => x.token === '--focus-ring').deferredToInteractiveState, true);
+
+      // Local project --project-css runtime mutation check via shared browser.
+      const linkedRuntime = await runTokensCheck({ file: linkedScreen, widths: [1440], strict: true, json: true, projectCss: true, logger: silentLogger }, sharedBrowser);
+      assert.equal(linkedRuntime.exitCode, 0, 'linked parent stylesheet passes runtime tokens check with --project-css: ' + JSON.stringify(linkedRuntime.report.findings));
+      assert.equal(linkedRuntime.report.projectCssTheme, true);
+
+      // Symlinked directory (/tmp -> /private/tmp style): localCssByUrl matches logical sheet.href without breaking applicabilityKnown.
+      {
+        const symRealDir = join(work, 'sym-real-dir');
+        const symLinkDir = join(work, 'sym-link-dir');
+        mkdirSync(symRealDir, { recursive: true });
+        writeFileSync(join(symRealDir, 'tokens.css'), ':root{--bg:#ffffff;--fg:#0f172a;--accent:#1d4ed8;--accent-hover:#1e40af;--font-body:sans-serif}\n');
+        writeFileSync(join(symRealDir, 'index.html'), '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="./tokens.css"><style>body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}button{background:var(--accent);color:var(--bg);border:0;padding:10px 18px}button:hover{background:var(--accent-hover)}</style><body><main><h1>Symlinked</h1><button type="button">Action</button></main></body></html>');
+        symlinkSync(symRealDir, symLinkDir);
+        const symRes = await runTokensCheck({
+          file: join(symLinkDir, 'index.html'),
+          widths: [1440],
+          strict: true,
+          json: true,
+          projectCss: true,
+          logger: silentLogger,
+        }, sharedBrowser);
+        assert.equal(symRes.exitCode, 0, 'symlinked HTML + local tokens.css passes without false mutation-no-effect: ' + JSON.stringify(symRes.report.findings));
+        assert.equal(symRes.report.findings.length, 0);
+        assert.deepEqual(symRes.report.frames[0].applicabilityLimits, []);
+        assert.equal(symRes.report.frames[0].results.find(x => x.token === '--accent-hover')?.deferredToInteractiveState, true);
+      }
+
+      // Responsive @media cascade override (another semantic token) + single-width DEFERRED_MEDIA viewport feature.
+      {
+        const mediaOverrideTheme = ':root{--bg:#ffffff;--fg:#111111;--font-body:sans-serif;--text-hero:48px;--text-mobile:28px;--space-desk:40px;--space-mob:16px}';
+        const mediaOverrideCss = 'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}.wrap{padding:var(--space-desk)}h1{font-size:var(--text-hero);margin:0}@media(max-width:600px){.wrap{padding:var(--space-mob)}h1{font-size:var(--text-mobile)}}';
+        const mediaOverrideRes = await runTokens(wrap(mediaOverrideTheme, mediaOverrideCss, '<main class="wrap"><h1>Responsive cascade</h1></main>'), { widths: [1440, 390] });
+        assert.equal(mediaOverrideRes.status, 0, 'responsive @media semantic token override passes without false mutation-no-effect: ' + mediaOverrideRes.stdout);
+        assert.equal(mediaOverrideRes.data.findings.length, 0);
+        assert.equal(mediaOverrideRes.data.frames[1].results.find(x => x.token === '--text-hero')?.inactiveInThisViewport, true);
+        assert.equal(mediaOverrideRes.data.frames[1].results.find(x => x.token === '--space-desk')?.inactiveInThisViewport, true);
+
+        // Single-width check where a token is only referenced inside an inactive @media (max-width: 600px) block.
+        const singleWidthMedia = await runTokens(wrap(mediaOverrideTheme, mediaOverrideCss, '<main class="wrap"><h1>Single width</h1></main>'), { widths: [1440] });
+        assert.equal(singleWidthMedia.status, 0, 'single-width inactive @media(max-width) defers cleanly: ' + singleWidthMedia.stdout);
+        assert.equal(singleWidthMedia.data.frames[0].results.find(x => x.token === '--text-mobile')?.deferredToInteractiveState, true);
+        assert.equal(singleWidthMedia.data.frames[0].results.find(x => x.token === '--space-mob')?.deferredToInteractiveState, true);
+      }
+
+      // possible-duplicate suppression: margin-inline: auto / margin: 0 auto AND token-bound border/outline shorthands,
+      // while genuine color literals in border shorthand are still caught.
+      {
+        const autoAndBorderTheme = ':root{--bg:#ffffff;--fg:#111111;--accent:#1d4ed8;--focus-ring:#1d4ed8;--space-8:48px;--font-body:sans-serif}';
+        const autoAndBorderCss = '*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}.shell{width:396px;padding:var(--space-8) 0}.centered-inline{width:300px;margin-inline:auto}.centered-shorthand{width:300px;margin:0 auto}.btn-a{border:1px solid var(--accent);outline:2px solid var(--accent);background:var(--bg);color:var(--fg);padding:8px 16px}.btn-b{color:var(--focus-ring);background:var(--bg);border:0;padding:8px 16px}';
+        const autoBorderOk = await runTokens(wrap(autoAndBorderTheme, autoAndBorderCss, '<div class="shell"><div class="centered-inline">Inline auto</div><div class="centered-shorthand">Shorthand auto</div><button class="btn-a" type="button">A</button><button class="btn-b" type="button">B</button></div>'), { widths: [1440] });
+        assert.equal(autoBorderOk.status, 0, 'margin-inline: auto, margin: 0 auto, and border: 1px solid var(--accent) produce 0 false possible-duplicate: ' + autoBorderOk.stdout);
+        assert.equal(autoBorderOk.data.findings.length, 0);
+
+        const literalBorderRes = await runTokens(wrap(':root{--bg:#ffffff;--fg:#111111;--accent:#1d4ed8;--bw:1px;--font-body:sans-serif}',
+          'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}a{color:var(--accent)}.bad-btn{border:var(--bw) solid #1d4ed8;background:var(--bg);color:var(--fg);padding:8px}',
+          '<main><a href="#x">Link</a><button class="bad-btn" type="button">Literal border</button></main>'), { widths: [1440] });
+        assert.equal(literalBorderRes.status, 1, 'genuine color literal inside border shorthand is still caught');
+        assert.ok(literalBorderRes.data.findings.some(f => f.code === 'possible-duplicate'), 'literal color inside border shorthand triggers possible-duplicate');
+      }
+
+      // Arbitrary CSS variable names + non-color categories (--weight, --tracking, --opacity, --z-modal).
+      const customTheme = ':root{--bg-canvas:#fafafa;--ink-primary:#18181b;--surface-alt:#ffffff;--f-ui:sans-serif;--fs-hero:36px;--pad-box:20px;--round-panel:10px}';
+      const customStyles = 'body{background:var(--bg-canvas);color:var(--ink-primary);font-family:var(--f-ui)}.card{background:var(--surface-alt);padding:var(--pad-box);border-radius:var(--round-panel)}h1{font-size:var(--fs-hero)}';
+      const customOk = await runTokens(wrap(customTheme, customStyles, '<main class="card"><h1>Custom tokens</h1></main>'));
+      assert.equal(customOk.status, 0, 'arbitrary token names pass cleanly: ' + customOk.stdout);
+      const customBroken = await runTokens(wrap(':root{--bg-canvas:#fafafa;--ink-primary:#18181b;--f-ui:sans-serif;--pad-box:20px;--unused-custom:12px}',
+        'body{background:var(--bg-canvas);color:var(--ink-primary);font-family:var(--f-ui)}.card{padding:20px}', '<main class="card"><h1>Broken</h1></main>'));
+      assert.equal(customBroken.status, 1, 'arbitrary token literal/unused failure caught');
+      assert.ok(customBroken.data.findings.some(f => f.code === 'literal' || f.code === 'unused-token'));
+
+      const propKindsTheme = ':root{--bg:#ffffff;--fg:#111111;--font-body:sans-serif;--weight:600;--tracking:0.04em;--fade:0.85;--z-modal:40}';
+      const propKindsStyles = 'body{background:var(--bg);color:var(--fg);font-family:var(--font-body)}h1{font-weight:var(--weight);letter-spacing:var(--tracking);opacity:var(--fade);position:relative;z-index:var(--z-modal)}';
+      const propKindsOk = await runTokens(wrap(propKindsTheme, propKindsStyles, '<main><h1>Typed tokens</h1></main>'));
+      assert.equal(propKindsOk.status, 0, 'weight/tracking/opacity/z-index pass without false mutation-no-effect: ' + propKindsOk.stdout);
+      assert.equal(propKindsOk.data.frames[0].results.find(x => x.token === '--z-modal').skipped, true, 'z-index token is skipped cleanly');
+      const brokenWeight = await runTokens(wrap(':root{--bg:#ffffff;--fg:#111111;--font-body:sans-serif;--weight:600}', 'body{background:var(--bg);color:var(--fg);font-family:var(--font-body)}@media(min-width:1px){h1{font-weight:600}}', '<main><h1>Broken weight</h1></main>'));
+      assert.equal(brokenWeight.status, 1, 'unused/unbound weight token is caught');
+
+      // SVG font-size literal inside <svg> style is still caught.
+      const svgLitTok = await runTokens(wrap(':root{--bg:#ffffff;--fg:#111111}', 'body{margin:0;background:var(--bg);color:var(--fg)}',
+        '<main><svg width="100" height="40"><text x="10" y="20" style="font-size:12px">SVG literal</text></svg></main>'));
+      assert.equal(svgLitTok.status, 1, 'font-size literal inside <svg> style is still caught');
+      assert.ok(svgLitTok.data.findings.some(f => f.code === 'literal' && f.message.includes('font-size')));
+
+      // capture-truncated: with automatic 1:1 viewport strips on --full --inspect, moves to advisory (exit 0) and records uncoveredIntervals.
+      const tallHtml = wrap(theme, styles + 'main{min-height:17000px}', '<main><h1>Beyond the capture limit</h1></main>');
+      const limitWithStrips = await runInspect(tallHtml, join(work, 'limited.png'), ['--width', '390', '--full', '--strict', '--inspect']);
+      assert.equal(limitWithStrips.status, 0, 'with strips, capture-truncated moves to advisory: ' + limitWithStrips.stdout + limitWithStrips.stderr);
+      assert.equal(limitWithStrips.report.capture.limited, true);
+      assert.equal(limitWithStrips.report.capture.fullDocument, false);
+      assert.equal(readFileSync(join(work, 'limited.png')).readUInt32BE(20), limitWithStrips.report.capture.height);
+      assert.ok(limitWithStrips.report.capture.height < limitWithStrips.report.capture.documentHeight);
+      assert.ok(limitWithStrips.report.strips.length > 0, '--full --inspect emits 1:1 viewport strips');
+      assert.ok(limitWithStrips.report.uncoveredIntervals.length > 0, 'uncovered height beyond 16000px is recorded');
+      assert.ok(limitWithStrips.report.advisory.some(f => f.code === 'capture-truncated' && f.severity === 'advisory'), 'with strips, capture-truncated is emitted in advisory');
+      assert.ok(!limitWithStrips.report.findings.some(f => f.code === 'capture-truncated'), 'with strips, capture-truncated is not a blocking error');
+
+      // Horizontal overflow wider than capture.
+      const wideRes = await runInspect(wrap(theme, styles + 'main{min-width:700px;min-height:1200px}', '<main><h1>Wider than the capture</h1></main>'), join(work, 'wide.png'), ['--width', '390', '--full', '--strict', '--inspect']);
+      assert.equal(wideRes.status, 1);
+      assert.equal(wideRes.report.capture.limited, false);
+      assert.equal(wideRes.report.capture.fullDocument, false);
+      assert.ok(wideRes.report.capture.documentWidth > wideRes.report.capture.width);
+      assert.ok(wideRes.report.findings.some(f => f.code === 'horizontal-overflow'));
+
+      // 768px small-target detection.
+      const res768 = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111;--font-body:sans-serif;--text-body:16px}', 'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-body);padding:20px}button{width:36px;height:36px;padding:0}', '<main><button type="button">OK</button></main>'), join(work, 'small-768.png'), ['--width', '768', '--inspect']);
+      assert.ok(res768.report.findings.some(f => f.code === 'small-target'), '768px enforces >= 44px touch target');
+
+      // Geometric --click reachability in shot.mjs & smart possible-occlusion in inspect.mjs.
+      const occludedClick = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111}',
+        'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}.overlay{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,0.2)}#target{margin:40px;padding:12px 20px}',
+        '<div class="overlay"></div><button id="target">Covered button</button>'), join(work, 'occl.png'), ['--width', '1440', '--click', '#target']);
+      assert.notEqual(occludedClick.status, 0, 'shot.mjs rejects --click on occluded target');
+      assert.match(occludedClick.stderr, /occluded by/i);
+
+      const smartOccl = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111;--bar:#e2e8f0}',
+        'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}header{position:fixed;top:0;left:0;right:0;height:60px;background:var(--bar);z-index:10}main{padding-top:80px}section{min-height:1100px}.bottom-bar{position:fixed;bottom:0;left:0;right:0;height:64px;background:var(--bar);z-index:10}#trapped-btn{min-height:44px;padding:10px 16px}',
+        '<header>Top bar</header><main><section><h1>Scrollable feed</h1><p>Normal copy below fixed header.</p></section><button id="trapped-btn">Trapped at bottom</button></main><div class="bottom-bar">Bottom nav</div>'), join(work, 'smart-occl.png'), ['--width', '1440', '--full', '--inspect']);
+      assert.equal(smartOccl.status, 0, smartOccl.stderr);
+      assert.ok(smartOccl.report.findings.some(f => f.code === 'possible-occlusion' && f.selector === '#trapped-btn'), 'trapped bottom button triggers possible-occlusion');
+      assert.ok(!smartOccl.report.findings.some(f => f.code === 'possible-occlusion' && f.selector !== '#trapped-btn'), 'normal flow under fixed header does not false-positive');
+
+      // Extended primitive-svg (box-only rect diagram + tiny <9.5px text) -> advisory.
+      const boxSvg = `<svg width="320" height="180" viewBox="0 0 320 180"><rect x="10" y="10" width="300" height="160" fill="#eee"/><rect x="20" y="20" width="80" height="40" fill="#ccc"/><rect x="120" y="20" width="80" height="40" fill="#ccc"/><rect x="220" y="20" width="80" height="40" fill="#ccc"/><rect x="20" y="70" width="80" height="40" fill="#ccc"/><rect x="120" y="70" width="80" height="40" fill="#ccc"/><rect x="220" y="70" width="80" height="40" fill="#ccc"/><rect x="20" y="120" width="80" height="40" fill="#ccc"/><rect x="120" y="120" width="80" height="40" fill="#ccc"/><rect x="220" y="120" width="80" height="40" fill="#ccc"/><rect x="30" y="30" width="20" height="20" fill="#999"/><rect x="130" y="30" width="20" height="20" fill="#999"/></svg>`;
+      const tinyTextSvg = `<svg width="320" height="180" viewBox="0 0 640 360"><path d="M10 10 L600 10" stroke="#333"/><path d="M10 60 L600 60" stroke="#333"/><path d="M10 110 L600 110" stroke="#333"/><path d="M10 160 L600 160" stroke="#333"/><path d="M10 210 L600 210" stroke="#333"/><path d="M10 260 L600 260" stroke="#333"/><circle cx="100" cy="100" r="10" fill="#333"/><circle cx="200" cy="120" r="10" fill="#333"/><circle cx="300" cy="140" r="10" fill="#333"/><circle cx="400" cy="160" r="10" fill="#333"/><circle cx="500" cy="180" r="10" fill="#333"/><text x="20" y="30" font-size="12">Too small at 0.5x scale (6px)</text></svg>`;
+      const svgRep = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111}', 'body{background:var(--bg);color:var(--fg);font-family:sans-serif}', '<main><section>' + boxSvg + '</section><section>' + tinyTextSvg + '</section><section></section><section></section></main>'), join(work, 'svg.png'), ['--width', '1440', '--inspect']);
+      assert.equal(svgRep.report.advisory.filter(f => f.code === 'primitive-svg').length, 2, 'both box-only and tiny-text SVGs flagged in advisory as primitive-svg');
+
+      // Compressed SVG 300x100 with viewBox 0 0 600 200 -> advisory.
+      const compressedTinySvg = `<svg width="300" height="100" viewBox="0 0 600 200"><rect x="10" y="10" width="580" height="180" fill="#f8fafc" stroke="#cbd5e1"/><text x="30" y="60" font-size="14">7px on screen</text></svg>`;
+      const compressedOkSvg = `<svg width="300" height="100" viewBox="0 0 600 200"><rect x="10" y="10" width="580" height="180" fill="#f8fafc" stroke="#cbd5e1"/><text x="30" y="80" font-size="22">11px on screen</text></svg>`;
+      const compSvgRep = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111}', 'body{background:var(--bg);color:var(--fg);font-family:sans-serif}', `<main><section>${compressedTinySvg}</section><section>${compressedOkSvg}</section></main>`), join(work, 'comp-svg.png'), ['--width', '1440', '--inspect']);
+      const compPrim = compSvgRep.report.advisory.filter(f => f.code === 'primitive-svg');
+      assert.equal(compPrim.length, 1, 'only compressed SVG with <9.5px text is flagged in advisory');
+      assert.ok(compPrim[0].evidence.text.includes('7px'));
+
+      // svg-label-overlap & svg-label-collision (walls, DOM order, translucent pills, halos, large node rect).
+      const overlapSvg = `<svg id="ov" width="280" height="120" viewBox="0 0 280 120"><text x="40" y="60" font-size="14">Alpha Label</text><text x="60" y="64" font-size="14">Beta Label</text></svg>`;
+      const wallCollisionSvg = `<svg id="wc" width="280" height="120" viewBox="0 0 280 120"><rect x="80" y="20" width="120" height="80" fill="none" stroke="#111" stroke-width="2"/><text x="40" y="65" font-size="14">Crosses Wall</text></svg>`;
+      const topWallSvg = `<svg id="tw" width="280" height="120" viewBox="0 0 280 120"><rect x="40" y="40" width="200" height="60" fill="none" stroke="#111" stroke-width="2"/><text x="90" y="44" font-size="14">Top Wall</text></svg>`;
+      const bottomWallSvg = `<svg id="bw" width="280" height="120" viewBox="0 0 280 120"><rect x="40" y="20" width="200" height="60" fill="none" stroke="#111" stroke-width="2"/><text x="90" y="84" font-size="14">Bottom Wall</text></svg>`;
+      const rightWallSvg = `<svg id="rw" width="280" height="120" viewBox="0 0 280 120"><rect x="40" y="20" width="120" height="80" fill="none" stroke="#111" stroke-width="2"/><text x="120" y="65" font-size="14">Right Wall</text></svg>`;
+      const lineCollisionSvg = `<svg id="lc" width="280" height="120" viewBox="0 0 280 120"><line x1="20" y1="60" x2="260" y2="60" stroke="#111" stroke-width="2"/><text x="80" y="64" font-size="14">Crosses Line</text></svg>`;
+      const pillBeforeLineSvg = `<svg id="pbl" width="280" height="120" viewBox="0 0 280 120"><rect x="75" y="45" width="120" height="26" fill="#ffffff"/><line x1="20" y1="60" x2="260" y2="60" stroke="#111" stroke-width="2"/><text x="80" y="64" font-size="14">Pill Under Line</text></svg>`;
+      const faintPillSvg = `<svg id="fp" width="280" height="120" viewBox="0 0 280 120"><line x1="20" y1="60" x2="260" y2="60" stroke="#111" stroke-width="2"/><rect x="75" y="45" width="120" height="26" fill="#ffffff" fill-opacity="0.1"/><text x="80" y="64" font-size="14">Faint Pill</text></svg>`;
+      const opacityPillSvg = `<svg id="op" width="280" height="120" viewBox="0 0 280 120"><line x1="20" y1="60" x2="260" y2="60" stroke="#111" stroke-width="2"/><g opacity="0.2"><rect x="75" y="45" width="120" height="26" fill="#ffffff"/></g><text x="80" y="64" font-size="14">Opacity Pill</text></svg>`;
+      const cleanDiagramSvg = `<svg id="okd" width="280" height="120" viewBox="0 0 280 120"><rect x="20" y="20" width="140" height="80" fill="none" stroke="#111" stroke-width="2"/><text x="36" y="65" font-size="14">Inside Box</text><line x1="20" y1="105" x2="260" y2="105" stroke="#111" stroke-width="2"/><rect x="175" y="90" width="76" height="24" fill="#ffffff"/><text x="180" y="107" font-size="14">With Pill</text><line x1="160" y1="40" x2="195" y2="40" stroke="#111" stroke-width="1.5"/><text x="200" y="45" font-size="14">Callout</text></svg>`;
+      const colRep = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111}', 'body{background:var(--bg);color:var(--fg);font-family:sans-serif}', `<main>${overlapSvg}${wallCollisionSvg}${topWallSvg}${lineCollisionSvg}${cleanDiagramSvg}</main>`), join(work, 'svg-col.png'), ['--width', '1440', '--inspect']);
+      assert.deepEqual(colRep.report.findings.filter(f => f.code === 'svg-label-overlap').map(f => f.selector), ['#ov'], 'overlap detected only on #ov');
+      assert.deepEqual(colRep.report.findings.filter(f => f.code === 'svg-label-collision').map(f => f.selector).sort(), ['#lc', '#tw', '#wc'], 'collision detected on vertical/top walls and line, not #okd');
+
+      const colRep2 = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111}', 'body{background:var(--bg);color:var(--fg);font-family:sans-serif}', `<main>${pillBeforeLineSvg}${faintPillSvg}${opacityPillSvg}</main>`), join(work, 'svg-col2.png'), ['--width', '1440', '--inspect']);
+      assert.deepEqual(colRep2.report.findings.filter(f => f.code === 'svg-label-collision').map(f => f.selector).sort(), ['#fp', '#op', '#pbl']);
+
+      const colRep3 = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111}', 'body{background:var(--bg);color:var(--fg);font-family:sans-serif}', `<main>${bottomWallSvg}${rightWallSvg}</main>`), join(work, 'svg-col3.png'), ['--width', '1440', '--inspect']);
+      assert.deepEqual(colRep3.report.findings.filter(f => f.code === 'svg-label-collision').map(f => f.selector).sort(), ['#bw', '#rw']);
+
+      const svgCalRep = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111}', 'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}',
+        `<main><svg width="320" height="160" viewBox="0 0 320 160"><g opacity="0.12"><line x1="20" y1="40" x2="300" y2="40" stroke="#111" stroke-width="1"/><line x1="20" y1="80" x2="300" y2="80" stroke="#111" stroke-width="1"/><line x1="20" y1="120" x2="300" y2="120" stroke="#111" stroke-width="1"/><rect x="20" y="20" width="280" height="120" fill="none" stroke="#111" stroke-width="1"/></g><line x1="20" y1="100" x2="300" y2="100" stroke="#111" stroke-width="2"/><text x="60" y="84" font-size="12" fill="#111">Faint grid label</text><text x="180" y="104" font-size="12" fill="#111" stroke="#ffffff" stroke-width="4" paint-order="stroke">Halo protected</text></svg></main>`), join(work, 'svg-cal.png'), ['--width', '1440', '--inspect']);
+      assert.ok(!svgCalRep.report.findings.some(f => f.code === 'svg-label-collision'));
+
+      const badHaloRep = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111}', 'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}',
+        `<main><svg width="320" height="160" viewBox="0 0 320 160"><line x1="20" y1="80" x2="300" y2="80" stroke="#111" stroke-width="2"/><text x="100" y="84" font-size="12" fill="#111" stroke="#111" stroke-width="4" paint-order="stroke">Bad halo</text></svg></main>`), join(work, 'bad-halo.png'), ['--width', '1440', '--inspect']);
+      assert.ok(badHaloRep.report.findings.some(f => f.code === 'svg-label-collision'));
+
+      const largeNodeRep = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111}', 'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}',
+        `<main><svg width="320" height="160" viewBox="0 0 320 160"><line x1="20" y1="80" x2="300" y2="80" stroke="#111" stroke-width="2"/><rect x="40" y="50" width="240" height="60" fill="#ffffff" stroke="#111" stroke-width="1"/><text x="120" y="84" font-size="12" fill="#111">Node title</text></svg></main>`), join(work, 'large-node.png'), ['--width', '1440', '--inspect']);
+      assert.ok(!largeNodeRep.report.findings.some(f => f.code === 'svg-label-collision'));
+
+      // broken-theme-toggle vs clicked theme toggle & dialog opener.
+      const toggleThemeCss = ':root{--bg:#ffffff;--fg:#111111}[data-theme="dark"]{--bg:#0f172a;--fg:#f8fafc}body{background:var(--bg);color:var(--fg);font-family:sans-serif;padding:24px}button{min-height:44px;min-width:120px}';
+      const brokenTogRep = await runInspect(wrap('', toggleThemeCss, '<main><button id="open-settings" aria-label="Open theme settings">Settings</button><button data-theme-toggle aria-label="Toggle dark theme">Dark mode</button><h1>Broken toggle</h1></main>'), join(work, 'broken-toggle.png'), ['--width', '1440', '--theme', 'dark', '--inspect']);
+      assert.equal(brokenTogRep.report.state.themeSwitch, 'broken-toggle-fallback');
+      assert.ok(brokenTogRep.report.findings.some(f => f.code === 'broken-theme-toggle' && f.severity === 'review' && !/open-settings/.test(f.selector ?? '')));
+
+      const okTogRep = await runInspect(wrap('', toggleThemeCss, '<main><button id="open-settings" aria-label="Open theme settings">Settings</button><button data-theme-toggle aria-label="Toggle dark theme">Dark mode</button><h1>Working toggle</h1></main><script>document.querySelector("#open-settings").onclick=()=>{document.body.setAttribute("data-opened-settings","1");};document.querySelector("[data-theme-toggle]").onclick=()=>{document.documentElement.setAttribute("data-theme","dark");};</script>'), join(work, 'ok-toggle.png'), ['--width', '1440', '--theme', 'dark', '--inspect']);
+      assert.equal(okTogRep.report.state.themeSwitch, 'clicked');
+      assert.ok(!okTogRep.report.findings.some(f => f.code === 'broken-theme-toggle'));
+
+      const settingsOnlyRep = await runInspect(wrap('', toggleThemeCss, '<main><button id="open-settings" aria-label="Open theme settings" aria-haspopup="dialog">Theme settings</button><h1>Only settings</h1></main>'), join(work, 'settings-only.png'), ['--width', '1440', '--theme', 'dark', '--inspect']);
+      assert.equal(settingsOnlyRep.report.state.themeSwitch, 'attribute-fallback');
+
+      // [hidden] overridden by CSS -> hidden-attribute-visible.
+      const hiddenRep = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111}', 'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}svg{display:block}',
+        '<main><h1>Hidden attr check</h1><svg hidden width="32" height="32" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#111"/></svg></main>'), join(work, 'hidden-vis.png'), ['--width', '1440', '--inspect']);
+      assert.ok(hiddenRep.report.findings.some(f => f.code === 'hidden-attribute-visible' && f.severity === 'error'));
+
+      // Fixed bottom bar safe-area clip checks.
+      const tightBarRep = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111;--surface:#f8fafc}',
+        'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}.tight-bar{box-sizing:border-box;position:fixed;left:0;right:0;bottom:0;height:56px;padding:8px 16px 20px;background:var(--surface);display:flex;align-items:center}.tight-bar button{height:28px}',
+        '<main><h1>Safe area</h1></main><nav class="tight-bar"><button>Home</button></nav>'), join(work, 'tight-bar.png'), ['--width', '390', '--inspect']);
+      assert.ok(tightBarRep.report.findings.some(f => f.code === 'fixed-bar-safe-area-clip'));
+
+      const okBarRep = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111;--surface:#f8fafc}',
+        'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}.ok-bar{position:fixed;left:0;right:0;bottom:0;min-height:64px;padding:8px 16px 16px;background:var(--surface);display:flex;align-items:center}.ok-bar button{min-height:44px;min-width:44px}',
+        '<main><h1>Safe area ok</h1></main><nav class="ok-bar"><button>Home</button></nav>'), join(work, 'ok-bar.png'), ['--width', '390', '--inspect']);
+      assert.ok(!okBarRep.report.findings.some(f => f.code === 'fixed-bar-safe-area-clip'));
+
+      const deskBarRep = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111;--surface:#f8fafc}',
+        'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}.desk-bar{box-sizing:border-box;position:fixed;left:0;right:0;bottom:0;height:40px;padding:3px 16px;background:var(--surface);display:flex;align-items:center}.desk-bar button{height:34px}',
+        '<main><h1>Desktop bar</h1></main><div class="desk-bar"><button>Status</button></div>'), join(work, 'desk-bar.png'), ['--width', '1440', '--inspect']);
+      assert.ok(!deskBarRep.report.findings.some(f => f.code === 'fixed-bar-safe-area-clip'));
+
+      const envBarRep = await runInspect(wrap(':root{--bg:#ffffff;--fg:#111111;--surface:#f8fafc}',
+        'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif}.env-bar{box-sizing:border-box;position:fixed;left:0;right:0;bottom:0;height:56px;padding:6px 16px calc(6px + env(safe-area-inset-bottom));background:var(--surface);display:flex;align-items:center}.env-bar button{min-height:44px}',
+        '<main><h1>Env bar</h1></main><nav class="env-bar"><button>Home</button></nav>'), join(work, 'env-bar.png'), ['--width', '390', '--inspect']);
+      assert.ok(envBarRep.report.findings.some(f => f.code === 'fixed-bar-safe-area-clip'));
+
+      // Close sharedBrowser before verifyInProcess runs (each verifyInProcess owns 1 Chrome cleanly).
+      await sharedBrowser.close();
+
+      // End-to-end verifyInProcess checks (full document, contract, internal scroll, dark theme + tabs, calm UI, horizontal scroll, tab keyboard).
+      writeFileSync(html, wrap(theme, styles + 'main{min-height:1800px;display:flex;flex-direction:column}#pricing{margin-top:auto}@media(max-width:600px){#pricing{display:none}}', '<main><h1>Long page</h1><p>Visible start</p><section id="pricing"><h2>Pricing</h2><p>£24 per month</p></section></main>'));
+      const full = await runVerify();
+      assert.equal(full.status, 0, full.stdout + full.stderr);
+      assert.equal(full.data.coverage.content, 'not checked: compare required facts across every frame');
+      assert.equal(full.data.coverage.screenshots, 'full documents');
+      for (const frame of full.data.frames) {
+        const png = readFileSync(frame.screenshot);
+        assert.equal(png.subarray(1, 4).toString(), 'PNG');
+        assert.equal(png.readUInt32BE(20), frame.capture.documentHeight, 'actual PNG covers the whole measured document');
+        assert.ok(frame.capture.height > frame.height, 'image extends below the viewport');
+      }
+      const contractFile = join(work, 'expectations.json');
+      writeFileSync(contractFile, JSON.stringify({ version: 1, checks: [{ selector: '#pricing', textIncludes: '£24 per month' }] }));
+      const missing = await runVerify(['--contract', contractFile]);
+      assert.equal(missing.status, 1, missing.stdout);
+      assert.equal(missing.data.status, 'failed');
+      assert.equal(missing.data.counts.checkFailures, 0, 'missing required content is a finding, not tool failure');
+      assert.ok(missing.data.frames.find(f => f.width === 390).errors > 0, 'required price hidden on mobile fails explicitly');
+      assert.equal(missing.data.frames.find(f => f.width === 1440).errors, 0);
+
+      writeFileSync(html, wrap(theme, styles + 'html,body{height:100%;overflow:hidden;box-sizing:border-box}main{height:100%;overflow:auto}section{min-height:1400px}', '<main><section><h1>Internal scroll</h1></section><section>Required footer</section></main>'));
+      const nested = await runVerify();
+      assert.ok(nested.data.frames.every(f => f.capture.internalScrollRegions > 0 && !f.capture.fullDocument));
+      assert.match(nested.data.coverage.screenshots, /internal scroll regions/);
+
+      writeFileSync(html, wrap(theme, styles + 'html{height:100%;overflow:hidden}body{height:100%;overflow:auto;box-sizing:border-box}section{min-height:1400px}', '<section><h1>Body scroll region</h1></section><section>Offscreen footer</section>'));
+      const bodyScroll = await runVerify();
+      assert.ok(bodyScroll.data.frames.every(f => f.capture.internalScrollRegions > 0 && !f.capture.fullDocument));
+      assert.match(bodyScroll.data.coverage.screenshots, /internal scroll regions/);
+
+      // Auto-check of [data-theme="dark"] and inactive [role="tab"] across 1440 and 390 + keyboard arrows.
+      const themedTabsTheme = ':root{--bg:#f8fafc;--surface:#ffffff;--fg:#0f172a;--border:#cbd5e1;--accent:#1d4ed8;--accent-on:#ffffff;--font-body:system-ui,sans-serif}[data-theme="dark"]{--bg:#0f172a;--surface:#1e293b;--fg:#f1f5f9;--border:#334155;--accent:#60a5fa;--accent-on:#0f172a}';
+      const themedTabsCss = 'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:24px}.tabs{display:flex;gap:8px;margin-bottom:16px}[role="tab"]{min-height:44px;min-width:88px;padding:10px 16px;border:1px solid var(--border);background:var(--surface);color:var(--fg)}[role="tab"][aria-selected="true"]{background:var(--accent);color:var(--accent-on)}.panel{padding:20px;background:var(--surface);border:1px solid var(--border)}[hidden]{display:none}';
+      const themedTabsBody = `<main><div role="tablist" class="tabs"><button role="tab" id="t1" aria-selected="true" aria-controls="p1">Overview</button><button role="tab" id="t2" aria-selected="false" aria-controls="p2">Details</button></div><section id="p1" class="panel"><h1>Overview</h1><p>Primary panel content with readable contrast.</p></section><section id="p2" class="panel" hidden><h2>Details</h2><p>Secondary tab panel content.</p></section></main><script>const tabs=[...document.querySelectorAll('[role=tab]')];const activate=b=>{for(const x of tabs){const on=x===b;x.setAttribute('aria-selected',String(on));document.getElementById(x.getAttribute('aria-controls')).hidden=!on;}};for(const b of tabs){b.onclick=()=>activate(b);b.onkeydown=e=>{const i=tabs.indexOf(b);if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const n=tabs[(i+(e.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length];n.focus();activate(n);}};}</script>`;
+      writeFileSync(html, wrap(themedTabsTheme, themedTabsCss, themedTabsBody));
+      const goodStates = await runVerify();
+      assert.equal(goodStates.status, 0, 'page with valid dark theme and 2 tabs passes: ' + goodStates.stdout);
+      assert.equal(goodStates.data.stateCoverage.darkTheme.declared, true);
+      assert.equal(goodStates.data.stateCoverage.darkTheme.checked, true);
+      assert.equal(goodStates.data.stateCoverage.tabs.total, 2);
+      assert.equal(goodStates.data.stateCoverage.tabs.checked, 2);
+      assert.equal(goodStates.data.stateCoverage.tabs.keyboard?.passed, true);
+      assert.deepEqual(goodStates.data.stateCoverage.tabs.perWidth, [{ width: 1440, total: 2, inactive: 1, checked: 1 }, { width: 390, total: 2, inactive: 1, checked: 1 }]);
+      assert.ok(goodStates.data.stateCoverage.tabs.frames.some(f => f.width === 1440 && f.screenshot.endsWith('state-tab-1-1440.png')));
+      assert.ok(goodStates.data.stateCoverage.tabs.frames.some(f => f.width === 390 && f.screenshot.endsWith('state-tab-1-390.png')));
+
+      // Long page with tabs + --contract targeting default panel #p1: verifyInProcess scopes tab strips (--strips-near-click)
+      // and does not forward --contract into tab-state captures (N1).
+      const longTabsCss = themedTabsCss + '.spacer{height:2200px;background:var(--bg)}';
+      const longTabsBody = `<main><section class="spacer"><h1>Long document</h1><p>Top section content.</p></section>${themedTabsBody.replace(/^<main>|<\/main>$/g, '')}<section class="spacer"><p>Footer section content.</p></section></main>`;
+      writeFileSync(html, wrap(themedTabsTheme, longTabsCss, longTabsBody));
+      const tabContract = join(work, 'tab-contract.json');
+      writeFileSync(tabContract, JSON.stringify({ version: 1, checks: [{ selector: '#p1', textIncludes: 'Primary panel content' }] }));
+      const longTabsVerify = await runVerify(['--contract', tabContract]);
+      assert.equal(longTabsVerify.status, 0, 'long page with default-panel --contract and tabs passes verifyInProcess: ' + longTabsVerify.stdout);
+      const base1440 = longTabsVerify.data.frames.find(f => f.width === 1440);
+      const tab1440 = longTabsVerify.data.stateFrames.find(f => f.state === 'tab-1' && f.width === 1440);
+      assert.ok(base1440.strips.length >= 4, 'baseline 1440 frame keeps full-page strips');
+      assert.equal(tab1440.stripScope, 'click-region', 'tab state frame records stripScope: click-region');
+      assert.ok(tab1440.strips.length >= 1 && tab1440.strips.length < base1440.strips.length, `tab strips (${tab1440.strips.length}) are fewer than full-page strips (${base1440.strips.length})`);
+      assert.deepEqual(tab1440.uncoveredIntervals, [], 'click-region does not emit false uncoveredIntervals');
+
+      // Bad dark theme contrast fails verify.
+      writeFileSync(html, wrap(themedTabsTheme.replace('--fg:#f1f5f9', '--fg:#1e293b'), themedTabsCss, themedTabsBody));
+      const badDark = await runVerify();
+      assert.equal(badDark.status, 1, 'low contrast in dark theme fails verify');
+      assert.ok(badDark.data.diagnostics.some(d => d.code === 'text-contrast' && d.state === 'dark-theme'));
+
+      // Runtime error on 2nd tab fails verify.
+      writeFileSync(html, wrap(themedTabsTheme, themedTabsCss, themedTabsBody.replace('document.getElementById(x.getAttribute(\'aria-controls\')).hidden=!on;', 'if(b.id==="t2")throw new Error("tab2 boom");document.getElementById(x.getAttribute("aria-controls")).hidden=!on;')));
+      const badTab = await runVerify();
+      assert.equal(badTab.status, 1, 'runtime error on 2nd tab fails verify');
+      assert.ok(badTab.data.diagnostics.some(d => d.code === 'runtime-error' && d.state === 'tab-1'));
+
+      // Calm restrained light interface passes cleanly (0 errors, 0 reviews, no tabs keyboard tested=false).
+      writeFileSync(html, wrap(':root{--bg:#f8f9fa;--surface:#ffffff;--fg:#111827;--muted:#4b5563;--border:#d1d5db;--accent:#1d4ed8;--accent-on:#ffffff;--font-body:system-ui,sans-serif;--text-hero:34px;--text-body:16px}',
+        '*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);line-height:1.5;padding:32px 20px}main{max-width:760px;margin:0 auto;background:var(--surface);border:1px solid var(--border);padding:32px}h1{font-size:var(--text-hero);margin:0 0 12px}p{font-size:var(--text-body);color:var(--muted);margin:0 0 24px}button{min-height:44px;min-width:140px;padding:12px 20px;background:var(--accent);color:var(--accent-on);border:1px solid var(--accent);font-size:var(--text-body);cursor:pointer}button:hover{background:var(--fg);border-color:var(--fg)}',
+        '<main data-craft-id="hero"><h1>Calm Studio Brief</h1><p>Restrained light layout with clear contrast and a single primary action.</p><button type="button">Request proposal</button></main>'));
+      const calmVerify = await runVerify();
+      assert.equal(calmVerify.status, 0, 'calm restrained UI passes verify cleanly: ' + calmVerify.stdout);
+      assert.equal(calmVerify.data.passed, true);
+      assert.equal(calmVerify.data.clean, true);
+      assert.equal(calmVerify.data.counts.renderErrors, 0);
+      assert.equal(calmVerify.data.counts.renderReviews, 0);
+      assert.equal(calmVerify.data.stateCoverage.tabs.keyboard.tested, false);
+      assert.equal(calmVerify.data.stateCoverage.tabs.keyboard.passed, null);
+
+      // internal-horizontal-scroll at 390px (clean on 1440px, vertical scroll unaffected).
+      writeFileSync(html, wrap(':root{--bg:#ffffff;--fg:#111111;--border:#cbd5e1}',
+        'body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif;padding:16px}.tbl-wrap{overflow-x:auto;max-width:100%;border:1px solid var(--border)}table{min-width:680px;width:100%;border-collapse:collapse}th,td{padding:8px 12px;border-bottom:1px solid var(--border)}.vscroll{height:60px;overflow-y:auto}',
+        '<main><h1>Schedule</h1><div class="tbl-wrap"><table><thead><tr><th>Stage</th><th>Metric</th><th>Target</th><th>Notes</th></tr></thead><tbody><tr><td>Build</td><td>120ms</td><td>150ms</td><td>Optimal</td></tr></tbody></table></div><div class="vscroll"><p>Row 1</p><p>Row 2</p><p>Row 3</p><p>Row 4</p></div></main>'));
+      const hScrollRes = await runVerify();
+      assert.equal(hScrollRes.status, 1, 'internal-horizontal-scroll at 390px triggers needs-review');
+      assert.ok(hScrollRes.data.diagnostics.some(d => d.code === 'internal-horizontal-scroll' && d.width === 390));
+      assert.ok(!hScrollRes.data.diagnostics.some(d => d.code === 'internal-horizontal-scroll' && d.width === 1440));
+      assert.ok(!hScrollRes.data.diagnostics.some(d => d.code === 'internal-horizontal-scroll' && /vscroll/.test(d.selector ?? '')));
+
+      // Missing / one-way ArrowRight/ArrowLeft keyboard navigation on [role="tablist"].
+      const oneWayTabHtml = wrap(':root{--bg:#ffffff;--fg:#111111;--border:#cbd5e1;--font-body:sans-serif}',
+        'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:24px}[role="tablist"]{display:flex;gap:8px}[role="tab"]{min-height:44px;min-width:88px;border:1px solid var(--border);background:transparent}[hidden]{display:none}',
+        '<main><div role="tablist"><button role="tab" aria-selected="true" aria-controls="p1" id="t1">Tab 1</button><button role="tab" aria-selected="false" aria-controls="p2" id="t2">Tab 2</button></div><section id="p1" role="tabpanel">Panel 1</section><section id="p2" role="tabpanel" hidden>Panel 2</section></main><script>const ts=[...document.querySelectorAll("[role=tab]")];ts.forEach((b,i)=>{b.onclick=()=>{ts.forEach(x=>x.setAttribute("aria-selected",String(x===b)));};b.onkeydown=e=>{if(e.key==="ArrowRight"){ts[(i+1)%ts.length].focus();ts[(i+1)%ts.length].click();}};});</script>');
+      writeFileSync(html, oneWayTabHtml);
+      const oneWayRes = await runVerify();
+      assert.equal(oneWayRes.status, 1, 'one-way arrow navigation fails tab-keyboard-navigation');
+      assert.equal(oneWayRes.data.stateCoverage.tabs.keyboard.passed, false);
+      assert.ok(oneWayRes.data.diagnostics.some(d => d.code === 'tab-keyboard-navigation'));
+    } finally {
+      await sharedBrowser.close();
+    }
+  }
+
+  // Non-browser: validatePlan rejects tools.*.status='unavailable' when evidence only says "not needed" / "не нужна".
+  for (const badEv of ['не нужна', 'не требуется', 'MCP не нужна', 'browser not needed', 'not needed', 'unnecessary']) {
+    assert.throws(() => validatePlan({
+      visualPath: 'direct', reason: 'Direct HTML build',
+      tools: { generation: { status: 'unavailable', evidence: badEv }, viewing: { status: 'available', evidence: 'Browser screenshots' } },
+      visualContract: { source: 'project-brand', brandSource: 'brand.css' },
+      use: ['inspection'],
+    }), /cannot be "unavailable"/i, `rejects unavailable with "${badEv}"`);
+  }
+  assert.doesNotThrow(() => validatePlan({
+    visualPath: 'direct', reason: 'Direct HTML build',
+    tools: { generation: { status: 'unavailable', evidence: 'Image generation MCP tool not available in environment' }, viewing: { status: 'available', evidence: 'Browser screenshots' } },
+    visualContract: { source: 'project-brand', brandSource: 'brand.css' },
+    use: ['inspection'],
+  }), 'accepts unavailable with factual absence evidence');
+  console.log('Review regression checks passed' + (process.env.CI ? ' (browser cases skipped in CI)' : ''));
+} finally { rmSync(work, { recursive: true, force: true }); }

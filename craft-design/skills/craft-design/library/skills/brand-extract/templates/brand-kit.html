@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>__CRAFT_BRAND_TITLE__</title>
 <!--
-  Self-contained brand-kit page. The daemon's brand-kit renderer replaces the
+  Self-contained brand-kit page. `scripts/brand-kit.mjs` replaces the
   payload token in the script tag below with a JSON blob { status, brand,
   assets }. Everything renders from that single embedded object — no external
-  requests, so it works under the FileViewer's sandboxed URL-load iframe.
+  requests, so it works standalone and inside `preview.mjs`.
   While status is "extracting" the page softly reloads itself so the user
   watches the kit fill in as the agent writes brand.json and re-renders.
 -->
@@ -357,8 +357,8 @@
   }
 
   // Big "Ag" specimen tile per real family (display / body / mono), each set in
-  // its own face via the injected @font-face / googleFontsUrl — matches the
-  // Lovart 字体 tiles. Empty until at least one family is known.
+  // its own face via the injected @font-face / googleFontsUrl — styled as
+  // specimen tiles. Empty until at least one family is known.
   function fontTilesHtml() {
     var tiles = [
       { role: txt('display', 'Display'), spec: typo.display },
@@ -901,7 +901,7 @@
   });
 
   // While extraction is live, softly reload so the page fills in as the agent
-  // updates brand.json + re-runs `craft brand preview`. Stops the moment the
+  // updates brand.json + re-runs `brand-kit.mjs`. Stops the moment the
   // payload reports a ready brand. While a preview overlay is open the reload
   // is deferred (re-armed) so it never yanks the lightbox / asset modal out
   // from under the user mid-interaction.

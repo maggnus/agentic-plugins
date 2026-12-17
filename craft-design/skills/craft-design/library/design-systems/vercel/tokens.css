@@ -130,7 +130,7 @@
    * decorative use ("Color is functional, never decorative — workflow
    * colors (Red/Pink/Blue) mark pipeline stages only").
    *
-   * Primary CTAs in Vercel are BLACK, not blue. components.html
+   * Primary CTAs in Vercel are BLACK, not blue. component styles
    * encodes that pattern via `background: var(--fg)` on the primary
    * button, so `--accent` stays reserved for the chromatic moments
    * where blue actually appears. */

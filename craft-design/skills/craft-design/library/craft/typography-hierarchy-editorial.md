@@ -29,7 +29,7 @@ it is a visual event.
 
 | Level | Typical range | Notes |
 |---|---|---|
-| Display / lede | 56–96 px | (editorial override) May intentionally exceed the default `typography.md` display range |
+| Display / lede | 56–96 px | Editorial article/magazine range (exceeds product UI `48–72 px` in `typography.md`; poster-scale landing heroes at 1440 px may go larger per `charter-craft.md`) |
 | Deck / standfirst | 18–24 px | Large jump down — intentional |
 | Body | 16–18 px | Close to deck is fine; they're in the same reading register |
 | Pull quote | 28–40 px | Disrupts body rhythm; treated as a visual break, not a heading |
@@ -137,9 +137,7 @@ between compression and expansion:
 
 ## Anti-patterns
 
-- **Bold display headline** — editorial display is usually light or regular.
-  Bold display reads as billboard advertising. If the design system's display
-  weight is heavy, either use the regular cut or revisit the choice.
+- **Heavy bold editorial display headline** — unlike product UI headlines (`590–600` in `typography.md`), editorial long-form display is usually light or regular (`300–400`) so scale and whitespace carry hierarchy. Heavy bold on an article title reads as billboard advertising unless the design system explicitly calls for it.
 - **Uniform section padding** — every section has the same gap. No pacing.
   The page reads as a list of content blocks.
 - **Pull quote styled as a callout box** — border-left, background tint,
@@ -175,7 +173,7 @@ between compression and expansion:
 - [ ] Section spacing alternates — one gap ≥ 1.5× baseline rhythm while another
       is ≤ 1.2×. (long-form only — guidance)
 - [ ] Bold used ≤ 2 times per 400 words in body copy. (long-form only)
-- [ ] `var(--accent)` is used sparingly as a single focal accent without competing solid buttons (see `color.md` §Figure-ground scarcity & conditional roles).
+- [ ] `var(--accent)` is used sparingly as a single focal accent without competing solid buttons (see `color.md` §Palette structure).
 - [ ] Section separators (rules, dingbats) are used only when they
   reinforce publication identity or clearly mark unrelated-content boundaries;
   they must not be used as a hierarchy fallback. (guidance)

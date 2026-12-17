@@ -961,7 +961,7 @@ When an agent generates UI using the Urdu Modern design system, it **must** foll
 
 ---
 
-## Design System Metadata (For the Studio Daemon)
+## Design System Metadata
 
 ```yaml
 name: Urdu Modern

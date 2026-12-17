@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Check the craft-design package: manifests, the single router skill, library
-// integrity and a smoke run of the bundled scripts.
+// Check the craft-design package: manifests, JSON schemas, the single router skill,
+// library integrity, token import/export roundtrips, parallel child suites and a
+// shared-browser end-to-end smoke run of the bundled scripts.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -9,8 +10,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
-import { importTokens, inspectHtml, themeRange } from '../skills/craft-design/scripts/tokens.mjs';
-import { findBrowser } from '../skills/craft-design/scripts/craft-guide.mjs';
+import { exportTokens, importTokens, inspectHtml, runTokensCheck, themeRange } from '../skills/craft-design/scripts/tokens.mjs';
+import { findBrowser, launchBrowser } from '../skills/craft-design/scripts/cdp.mjs';
+import { parseShotArgs, runShot } from '../skills/craft-design/scripts/shot.mjs';
 
 const plugin = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repo = join(plugin, '..');
@@ -61,6 +63,31 @@ function screenshot(path) {
   return { width, height, pixel: (x, y) => [...pixels.subarray((y * width + x) * channels, (y * width + x) * channels + 3)] };
 }
 
+function runScriptAsync(scriptPath) {
+  const started = Date.now();
+  return new Promise(resolveRun => {
+    const child = spawn(process.execPath, [scriptPath], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', err => resolveRun({ scriptPath, code: 1, signal: null, stdout, stderr: stderr + err.message, ms: Date.now() - started }));
+    child.on('close', (code, signal) => resolveRun({ scriptPath, code: code ?? 1, signal, stdout, stderr, ms: Date.now() - started }));
+  });
+}
+
+async function runPool(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 // Manifests share the repository version and differ only by the Codex suffix.
 const claude = json(join(plugin, '.claude-plugin/plugin.json'));
 const codex = json(join(plugin, '.codex-plugin/plugin.json'));
@@ -73,6 +100,36 @@ assert.equal(codex.skills, './skills/');
 assert.ok(codex.interface?.displayName && codex.interface?.defaultPrompt?.length);
 const market = json(join(repo, '.claude-plugin/marketplace.json')).plugins.find(p => p.name === 'craft-design');
 assert.equal(market?.source, './craft-design');
+
+// Validate plugin.json, hooks.json, and hooks/hooks.json schemas.
+const rootManifest = json(join(plugin, 'plugin.json'));
+assert.equal(rootManifest.name, 'craft-design', 'plugin.json name');
+assert.ok(typeof rootManifest.description === 'string' && rootManifest.description.trim().length > 20, 'plugin.json description');
+assert.ok(typeof rootManifest.author?.name === 'string' && rootManifest.author.name.trim().length > 0, 'plugin.json author.name');
+assert.match(String(rootManifest.repository ?? ''), /^https:\/\/github\.com\//, 'plugin.json repository URL');
+
+const topHooks = json(join(plugin, 'hooks.json'));
+assert.ok(Array.isArray(topHooks?.['craft-design-guard']?.PreToolUse) && topHooks['craft-design-guard'].PreToolUse.length > 0, 'hooks.json defines craft-design-guard.PreToolUse');
+for (const entry of topHooks['craft-design-guard'].PreToolUse) {
+  assert.ok(typeof entry.matcher === 'string' && entry.matcher.length > 0, 'hooks.json entry.matcher');
+  assert.ok(Array.isArray(entry.hooks) && entry.hooks.length > 0, 'hooks.json entry.hooks');
+  for (const h of entry.hooks) {
+    assert.equal(h.type, 'command');
+    assert.match(String(h.command ?? ''), /guard\.mjs/);
+    assert.ok(Number.isInteger(h.timeout) && h.timeout > 0, 'hooks.json positive timeout');
+  }
+}
+
+const claudeHooks = json(join(plugin, 'hooks/hooks.json'));
+assert.ok(Array.isArray(claudeHooks?.hooks?.PreToolUse) && claudeHooks.hooks.PreToolUse.length > 0, 'hooks/hooks.json defines hooks.PreToolUse');
+for (const entry of claudeHooks.hooks.PreToolUse) {
+  assert.ok(Array.isArray(entry.hooks) && entry.hooks.length > 0, 'hooks/hooks.json entry.hooks');
+  for (const h of entry.hooks) {
+    assert.equal(h.type, 'command');
+    assert.match(String(h.command ?? ''), /guard\.mjs/);
+    assert.ok(Number.isInteger(h.timeout) && h.timeout > 0, 'hooks/hooks.json positive timeout');
+  }
+}
 
 // Exactly one discoverable skill; library entries are ENTRY.md.
 const skills = walk(plugin).filter(p => p.endsWith('/SKILL.md')).map(p => relative(plugin, p));
@@ -92,20 +149,22 @@ for (const ref of new Set(router.match(/<skill>\/[\w./-]+\.(?:md|mjs|tsv)/g))) {
 }
 assert.ok(existsSync(join(skill, 'agents/openai.yaml')));
 
-// Catalog rows resolve and match the recorded counts.
+// Catalog rows resolve and match the recorded curated counts.
 const source = json(join(plugin, 'library-source.json'));
 const rows = read(join(library, 'catalog.tsv')).trimEnd().split('\n').map(line => line.split('\t'));
 assert.deepEqual(rows[0], ['kind', 'id', 'mode', 'platform', 'scenario', 'design_system', 'craft', 'path', 'summary']);
 const counts = {};
 const crafts = new Set(readdirSync(join(library, 'craft')).map(n => n.replace(/\.md$/, '')));
+const catalogSystemIds = [];
 for (const row of rows.slice(1)) {
   assert.equal(row.length, 9, `catalog row has 9 columns: ${row[1]}`);
   counts[row[0]] = (counts[row[0]] ?? 0) + 1;
   assert.ok(existsSync(join(skill, row[7])), `catalog path exists: ${row[7]}`);
   if (row[0] === 'skill') for (const c of row[6].split(',').filter(Boolean)) assert.ok(crafts.has(c), `craft rule exists: ${c} (${row[1]})`);
+  if (row[0] === 'system') catalogSystemIds.push(row[1]);
 }
 assert.deepEqual(counts, source.counts);
-assert.ok(counts.skill >= 100 && counts.system >= 100, 'library is complete');
+assert.ok(counts.skill >= 30 && counts.system >= 30, 'curated library meets minimum counts (>=30 skills, >=30 systems)');
 
 // Split entries link to existing sections; overlays are applied.
 for (const entry of readdirSync(join(library, 'skills'))) {
@@ -121,20 +180,30 @@ for (const name of readdirSync(join(plugin, 'overlays'))) {
   const overlay = read(join(plugin, 'overlays', name)).trim().split('\n')[0];
   assert.ok(read(join(library, 'skills', id, 'ENTRY.md')).includes(overlay), `overlay applied: ${id}`);
 }
-for (const system of readdirSync(join(library, 'design-systems')).filter(n => !n.startsWith('_'))) {
-  assert.ok(existsSync(join(library, 'design-systems', system, 'DESIGN.md')), `DESIGN.md exists: ${system}`);
-  assert.ok(!existsSync(join(library, 'design-systems', system, 'preview')), `no preview bundle: ${system}`);
+for (const system of catalogSystemIds) {
+  const sysDir = join(library, 'design-systems', system);
+  assert.ok(existsSync(join(sysDir, 'DESIGN.md')), `DESIGN.md exists: ${system}`);
+  assert.ok(existsSync(join(sysDir, 'tokens.css')), `tokens.css exists: ${system}`);
+  assert.ok(!existsSync(join(sysDir, 'preview')), `no preview bundle: ${system}`);
+  for (const forbidden of ['tailwind-v4.css', 'USAGE.md', 'design-tokens.json']) {
+    assert.ok(!existsSync(join(sysDir, forbidden)), `no ${forbidden} in curated system: ${system}`);
+  }
 }
 const atelierTokens = read(join(library, 'design-systems/atelier-zero/tokens.css'));
 assert.ok(atelierTokens.includes('#efe7d2') && atelierTokens.includes('#ed6f5c'), 'atelier-zero tokens.css matches its DESIGN.md');
 const size = walk(library).reduce((sum, p) => sum + statSync(p).size, 0);
-assert.ok(size < 40 * 1024 * 1024, `library stays under 40 MB (${(size / 1048576).toFixed(1)} MB)`);
+assert.ok(size < 5 * 1024 * 1024, `curated library stays under 5 MB (${(size / 1048576).toFixed(2)} MB)`);
+assert.ok(statSync(join(skill, 'references/charter-craft.md')).size < 24500, 'charter-craft.md stays under 24.5 KB');
+for (const overlayId of ['dashboard', 'mobile-app']) {
+  const overlayBody = read(join(plugin, 'overlays', overlayId + '.md')).trim();
+  const entryBody = read(join(library, 'skills', overlayId, 'ENTRY.md'));
+  assert.ok(overlayBody.length > 50 && entryBody.includes(overlayBody), `${overlayId}/ENTRY.md includes its adaptation overlay`);
+}
 
-// Ratchet: the skill directory speaks only in craft-design's own terms. The
-// upstream name lives only in LICENSE-library and the maintainer-only sync
-// files, all outside skills/craft-design/. Case-insensitive names, plus the
-// short `od` forms matched narrowly so that code, mode, good or period (and the
-// Polish word "od") never trip it.
+// Run sync-library.mjs --check (rebrand & hygiene verification).
+execFileSync(process.execPath, [join(plugin, 'scripts/sync-library.mjs'), '--check'], { stdio: 'inherit' });
+
+// Ratchet: the skill directory speaks only in craft-design's own terms.
 const upstreamNames = [
   /open ?design|opendesign|open-design|nexu|claude design|data-od-|\$OD_/i,
   /\bOD\b|(?<![A-Za-z0-9])OD_/,
@@ -151,21 +220,40 @@ for (const path of walk(skill)) {
 }
 assert.equal(leaks.length, 0, `upstream names inside the skill directory:\n${leaks.slice(0, 40).join('\n')}`);
 
-// Scripts parse; preview and brand kit run end to end.
+// Syntax-check all bundled scripts.
 const scripts = join(skill, 'scripts');
 for (const name of readdirSync(scripts)) execFileSync(process.execPath, ['--check', join(scripts, name)]);
 execFileSync(process.execPath, ['--check', join(plugin, 'scripts/sync-library.mjs')]);
-execFileSync(process.execPath, [join(plugin, 'scripts/check-guard.mjs')], { stdio: 'inherit' });
-execFileSync(process.execPath, [join(plugin, 'scripts/check-guide.mjs')], { stdio: 'inherit' });
-execFileSync(process.execPath, [join(plugin, 'scripts/check-inspection.mjs')], { stdio: 'inherit' });
-execFileSync(process.execPath, [join(plugin, 'scripts/check-contract.mjs')], { stdio: 'inherit' });
-execFileSync(process.execPath, [join(plugin, 'scripts/check-review-fixes.mjs')], { stdio: 'inherit' });
-execFileSync(process.execPath, [join(plugin, 'scripts/check-scenario.mjs')], { stdio: 'inherit' });
+
+// Run the 6 independent child test suites in parallel (bounded concurrency = 4; longest first).
+const childSuites = [
+  'check-review-fixes.mjs',
+  'check-contract.mjs',
+  'check-inspection.mjs',
+  'check-guide.mjs',
+  'check-scenario.mjs',
+  'check-guard.mjs',
+].map(name => join(plugin, 'scripts', name));
+
+const suiteResults = await runPool(childSuites, 4, runScriptAsync);
+const failedSuites = [];
+for (const res of suiteResults) {
+  const label = relative(plugin, res.scriptPath);
+  if (res.stdout.trim()) process.stdout.write(res.stdout.endsWith('\n') ? res.stdout : res.stdout + '\n');
+  if (res.code !== 0 || res.signal) {
+    if (res.stderr.trim()) process.stderr.write(res.stderr.endsWith('\n') ? res.stderr : res.stderr + '\n');
+    failedSuites.push(`${label} (exit ${res.code}${res.signal ? ', signal ' + res.signal : ''}, ${res.ms}ms)`);
+  }
+}
+if (failedSuites.length) {
+  throw new Error(`Child test suite(s) failed:\n  ${failedSuites.join('\n  ')}`);
+}
 
 const work = mkdtempSync(join(tmpdir(), 'craft-design-check-'));
 const root = join(work, 'design');
 mkdirSync(join(root, 'demo'), { recursive: true });
 writeFileSync(join(root, 'demo/index.html'), '<!doctype html><h1 data-craft-id="title">Demo</h1>');
+
 // Theme fixtures live with the screenshot demos and require no installed plugin.
 const tokenScript = join(scripts, 'tokens.mjs');
 const goodTokens = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -221,35 +309,35 @@ const scripted = goodTokens.replace('--accent: #b12642;', '--accent: #b12642; --
   .replace('</body>', '<script>const v = c => `var(--flora-${c})`; el.style.setProperty("--chart", "1");</script></body>');
 assert.deepEqual(inspectHtml(scripted).warnings, [], 'tokens referenced from scripts, including built names, count as used');
 
-const runTokens = (args, options = {}) => spawnSync(process.execPath, [tokenScript, ...args], { encoding: 'utf8', timeout: 60000, ...options });
+const runTokensCli = (args, options = {}) => spawnSync(process.execPath, [tokenScript, ...args], { encoding: 'utf8', timeout: 60000, ...options });
 const noBrowser = { env: { ...process.env, CHROME_PATH: join(work, 'no-browser') } };
-const staticGood = runTokens(['check', goodFile, '--strict'], noBrowser);
+const staticGood = runTokensCli(['check', goodFile, '--strict'], noBrowser);
 assert.equal(staticGood.status, 3, staticGood.stderr);
 assert.match(staticGood.stdout, /browser unavailable: static checks only/);
-const staticBad = runTokens(['check', badFile, '--strict'], noBrowser);
+const staticBad = runTokensCli(['check', badFile, '--strict'], noBrowser);
 assert.equal(staticBad.status, 1, 'strict static warnings take precedence over no browser');
 assert.match(staticBad.stdout, /undefined-token/);
 assert.equal(read(goodFile), goodTokens, 'check does not change HTML');
 
 const sharedTokens = join(root, 'demo/tokens.css');
-let operation = runTokens(['extract', goodFile, '--out', sharedTokens]);
+let operation = runTokensCli(['extract', goodFile, '--out', sharedTokens]);
 assert.equal(operation.status, 0, operation.stderr);
 const range = themeRange(goodTokens), originalTheme = goodTokens.slice(range.start, range.end);
 assert.equal(read(sharedTokens), originalTheme, 'extract preserves theme contents exactly');
 const copyFile = join(root, 'demo/tokens-copy.html');
 writeFileSync(copyFile, goodTokens);
-operation = runTokens(['sync', sharedTokens, copyFile]);
+operation = runTokensCli(['sync', sharedTokens, copyFile]);
 assert.equal(operation.status, 0, operation.stderr);
 assert.equal(read(copyFile), goodTokens, 'unchanged round trip is byte-identical');
 const updatedTheme = originalTheme.replace('#b12642', '#bc2345');
 writeFileSync(sharedTokens, updatedTheme);
-operation = runTokens(['sync', sharedTokens, copyFile, join(root, 'demo/index.html')]);
+operation = runTokensCli(['sync', sharedTokens, copyFile, join(root, 'demo/index.html')]);
 assert.equal(operation.status, 2, 'missing markers are reported without changing that file');
 assert.match(operation.stdout, /updated:/);
 assert.match(operation.stderr, /not changed:.*index.html/);
 assert.equal(read(join(root, 'demo/index.html')), '<!doctype html><h1 data-craft-id="title">Demo</h1>');
 assert.equal(read(copyFile), goodTokens.slice(0, range.start) + updatedTheme + goodTokens.slice(range.end), 'sync preserves all content outside the theme');
-operation = runTokens(['extract', copyFile, '--out', sharedTokens]);
+operation = runTokensCli(['extract', copyFile, '--out', sharedTokens]);
 assert.equal(operation.status, 0, operation.stderr);
 assert.equal(read(sharedTokens), updatedTheme, 'updated theme also survives extract');
 
@@ -349,57 +437,254 @@ for (const badFontUrl of [
   const htmlWithBadFont = goodTokens.replace('<meta name="viewport"', `<link rel="stylesheet" href="${badFontUrl}"><meta name="viewport"`);
   assert.ok(inspectHtml(htmlWithBadFont).warnings.some(w => w.code === 'external-css'), `rejects bypass font URL: ${badFontUrl}`);
 }
-for (const sysName of ['atelier-zero', 'bold', 'clean', 'minimal', 'mono']) {
-  const sysDir = join(library, 'design-systems', sysName);
-  const css = read(join(sysDir, 'tokens.css'));
-  const json = JSON.parse(read(join(sysDir, 'design-tokens.json')));
-  const cssMap = new Map([...css.matchAll(/^\s*(--[\w-]+)\s*:\s*([^;]+);/gm)].map(m => [m[1], m[2].trim()]));
-  for (const tok of json.tokens) {
-    if (cssMap.has(tok.name)) assert.equal(tok.value, cssMap.get(tok.name), `${sysName} ${tok.name} matches between tokens.css and design-tokens.json`);
-  }
-}
-assert.ok(statSync(join(skill, 'references/charter-craft.md')).size < 24500, 'charter-craft.md stays under 24.5 KB');
-for (const overlayId of ['dashboard', 'mobile-app']) {
-  const overlayBody = read(join(plugin, 'overlays', overlayId + '.md')).trim();
-  const entryBody = read(join(library, 'skills', overlayId, 'ENTRY.md'));
-  assert.ok(overlayBody.length > 50 && entryBody.includes(overlayBody), `${overlayId}/ENTRY.md includes its adaptation overlay`);
-}
+
 const importedTheme = goodTokens.replace(/\/\* tokens:start \*\/[^]*\/\* tokens:end \*\//, `/* tokens:start */\n${imported.css}/* tokens:end */`)
   .replace('var(--text-4xl)', 'var(--text-lg)').replace('var(--font-display)', 'var(--font-body)').replace('var(--radius-card)', 'var(--radius-ctl)');
 assert.ok(!inspectHtml(importedTheme).warnings.some(w => w.code !== 'unused-token'), 'an imported theme passes the static checks apart from unused scale steps');
-for (const [name, json] of Object.entries({ 'dtcg.json': dtcg, 'sd.json': styleDictionary, 'plain.json': plain, 'dark.json': darkSet, 'map.json': registryMap, 'cycle.json': { a: { $value: '{b}' }, b: { $value: '{a}' } } })) writeFileSync(join(root, name), JSON.stringify(json));
-operation = runTokens(['import', 'dtcg.json', 'sd.json', 'plain.json', '--dark', 'dark.json', '--map', 'map.json', '--out', join(root, 'brand/tokens.css')], { cwd: root });
+for (const [name, payload] of Object.entries({ 'dtcg.json': dtcg, 'sd.json': styleDictionary, 'plain.json': plain, 'dark.json': darkSet, 'map.json': registryMap, 'cycle.json': { a: { $value: '{b}' }, b: { $value: '{a}' } } })) writeFileSync(join(root, name), JSON.stringify(payload));
+operation = runTokensCli(['import', 'dtcg.json', 'sd.json', 'plain.json', '--dark', 'dark.json', '--map', 'map.json', '--out', join(root, 'brand/tokens.css')], { cwd: root });
 assert.equal(operation.status, 0, operation.stderr);
 assert.match(operation.stdout, /imported: .*brand\/tokens.css \(\d+ token\(s\), \d+ dark, 0 warning\(s\)\)/);
 assert.match(operation.stderr, /note: registry names not bound by the map: --surface, --surface-2, --fg-2, --border/, 'the CLI lists registry names the map leaves unbound');
 const written = read(join(root, 'brand/tokens.css'));
 assert.match(written, /^\/\* Imported by tokens\.mjs import: import dtcg\.json sd\.json plain\.json --dark dark\.json --map map\.json\. /, 'the header records the relative command');
 assert.ok(written.includes('--radius-ctl: 10px;') && written.includes('[data-theme=dark] {'), 'the CLI writes the function result');
-operation = runTokens(['import', join(root, 'cycle.json'), '--out', join(root, 'brand/cycle.css')]);
+operation = runTokensCli(['import', join(root, 'cycle.json'), '--out', join(root, 'brand/cycle.css')]);
 assert.equal(operation.status, 2, 'an invalid import exits 2');
 assert.match(operation.stderr, /nothing written:\n  :root: alias cycle --a → --b → --a/);
 assert.ok(!existsSync(join(root, 'brand/cycle.css')), 'an invalid import writes nothing');
-operation = runTokens(['sync', join(root, 'brand/tokens.css'), copyFile]);
+operation = runTokensCli(['sync', join(root, 'brand/tokens.css'), copyFile]);
 assert.equal(operation.status, 0, 'an imported theme syncs into an artifact');
-assert.equal(runTokens(['import', join(root, 'dtcg.json'), '--dark']).status, 2, 'a flag without a value is an input error');
-assert.equal(runTokens(['import', join(root, 'dtcg.json'), '--out', copyFile]).status, 2, 'import refuses to overwrite HTML');
+assert.equal(runTokensCli(['import', join(root, 'dtcg.json'), '--dark']).status, 2, 'a flag without a value is an input error');
+assert.equal(runTokensCli(['import', join(root, 'dtcg.json'), '--out', copyFile]).status, 2, 'import refuses to overwrite HTML');
 assert.equal(read(copyFile).includes('--radius-ctl: 10px;'), true, 'sync placed the imported theme');
-writeFileSync(join(root, 'brand.json'), JSON.stringify({ name: 'Demo', sourceUrl: 'https://www.example.com/', note: '</script> ' }));
+
+// export: css, dtcg (with import roundtrip!), tailwind-v4, --project-css, --out atomic write and fail-closed errors.
+const exportHtmlFile = join(root, 'demo/export-source.html');
+writeFileSync(exportHtmlFile, `<!doctype html><style>/* tokens:start */
+:root {
+  --bg: #ffffff;
+  --surface: #f8fafc;
+  --ink: #0f172a;
+  --ink-0: #ffffff;
+  --ink-950: #0b0b0c;
+  --border: #e2e8f0;
+  --accent: #2563eb;
+  --accent-on: #ffffff;
+  --font-display: "Inter Tight", system-ui, sans-serif;
+  --font-body: Inter, system-ui, sans-serif;
+  --text-base: 16px;
+  --leading-body: 1.5;
+  --space-4: 16px;
+  --radius-md: 8px;
+  --shadow-card: 0 4px 12px rgba(0, 0, 0, 0.12);
+  --elev-flat: none;
+  --motion-fast: 150ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+[data-theme="dark"] {
+  --bg: var(--ink-950);
+  --surface: #1e293b;
+  --ink: var(--ink-0);
+  --accent: #60a5fa;
+}
+/* tokens:end */
+body { background: var(--bg); color: var(--ink); }</style><body><h1>Export</h1></body>`);
+
+// Pure function exportTokens (from path & parsed object) + CLI tests.
+const cssExport = runTokensCli(['export', exportHtmlFile, '--format', 'css']);
+assert.equal(cssExport.status, 0, cssExport.stderr);
+assert.match(cssExport.stdout, /:root \{[\s\S]*--bg: #ffffff;[\s\S]*\[data-theme="dark"\] \{[\s\S]*--bg: var\(--ink-950\);/);
+assert.equal(exportTokens(exportHtmlFile, { format: 'css' }).output, cssExport.stdout, 'CLI stdout matches exportTokens() deterministically');
+
+const dtcgOutPath = join(root, 'exports/tokens.dtcg.json');
+const dtcgCli = runTokensCli(['export', exportHtmlFile, '--format', 'dtcg', '--out', dtcgOutPath]);
+assert.equal(dtcgCli.status, 0, dtcgCli.stderr);
+assert.equal(dtcgCli.stdout.trim(), dtcgOutPath, 'export --out prints the written path');
+const dtcgExported = JSON.parse(read(dtcgOutPath));
+assert.equal(dtcgExported.$extensions['craft-design'].source, 'export-source.html', 'export outside cwd records clean basename as source without ../ traversal');
+assert.ok(!cssExport.stdout.includes('..'), 'CSS export header outside cwd omits ../ path traversal');
+assert.equal(dtcgExported.color.bg.$value, '#ffffff');
+assert.equal(dtcgExported.color.bg.$type, 'color');
+assert.equal(dtcgExported.color.bg.$extensions['craft-design'].modes.dark, '{color.ink-950}');
+assert.equal(dtcgExported.font.display.$type, 'fontFamily');
+assert.deepEqual(dtcgExported.font.display.$value, ['Inter Tight', 'system-ui', 'sans-serif']);
+assert.equal(dtcgExported.typography['leading-body'].$type, 'number');
+assert.equal(dtcgExported.typography['leading-body'].$value, 1.5);
+assert.equal(dtcgExported.spacing['4'].$type, 'dimension');
+assert.equal(dtcgExported.shadow.card.$type, 'shadow');
+assert.equal(dtcgExported.motion.fast.$type, 'duration');
+assert.equal(dtcgExported.motion['ease-standard'].$type, 'cubicBezier');
+assert.deepEqual(dtcgExported.motion['ease-standard'].$value, [0.2, 0, 0, 1]);
+assert.equal(dtcgExported.other['elev-flat'].$type, 'string');
+
+// Roundtrip: exported DTCG JSON passes back through tokens.mjs import with 0 warnings!
+const roundtripCssPath = join(root, 'exports/roundtrip.css');
+const roundtripCli = runTokensCli(['import', dtcgOutPath, '--out', roundtripCssPath]);
+assert.equal(roundtripCli.status, 0, roundtripCli.stderr);
+assert.match(roundtripCli.stdout, /0 warning\(s\)/);
+const roundtripCss = read(roundtripCssPath);
+assert.ok(roundtripCss.includes('--bg: #ffffff;') && roundtripCss.includes('--font-display: "Inter Tight", system-ui, sans-serif;'));
+assert.ok(roundtripCss.includes('[data-theme=dark] {') && roundtripCss.includes('--bg: var(--ink-950);') && roundtripCss.includes('--accent: #60a5fa;'));
+
+// Tailwind v4 export check.
+const twOutPath = join(root, 'exports/theme.tailwind.css');
+const twCli = runTokensCli(['export', exportHtmlFile, '--format', 'tailwind-v4', '--out', twOutPath]);
+assert.equal(twCli.status, 0, twCli.stderr);
+const twCss = read(twOutPath);
+assert.ok(twCss.includes(':root {') && twCss.includes('[data-theme="dark"] {') && twCss.includes('@theme inline {'));
+for (const expected of [
+  '--color-bg: var(--bg);',
+  '--color-surface: var(--surface);',
+  '--color-ink: var(--ink);',
+  '--color-accent: var(--accent);',
+  '--font-display: "Inter Tight", system-ui, sans-serif;',
+  '--radius-md: 8px;',
+  '--spacing-4: var(--space-4);',
+  '--shadow-card: 0 4px 12px rgba(0, 0, 0, 0.12);',
+  '--ease-standard: cubic-bezier(0.2, 0, 0, 1);',
+]) {
+  assert.ok(twCss.includes(expected), `tailwind-v4 export includes ${expected}`);
+}
+assert.ok(!/(--[\w-]+):\s*var\(\1\)/.test(twCss), 'tailwind-v4 export has no self-referencing custom properties');
+
+// B3 regressions: (1) Tailwind v4 dark override on already-prefixed tokens,
+// (2) DTCG type inference order for `--font-*-size` / `--font-*-weight`,
+// (3) Unsafe JS keys (`--color-constructor`, `--__proto__`, etc.) and dark-only CSS roundtrip.
+{
+  const cssWithColorBrandDark = join(root, 'demo/brand-dark.css');
+  writeFileSync(cssWithColorBrandDark, `:root {
+  --color-brand: #2563eb;
+  --color-static: #0f766e;
+  --bg: #ffffff;
+  --radius-md: 8px;
+}
+[data-theme="dark"] {
+  --color-brand: #60a5fa;
+  --bg: #0f172a;
+}
+`);
+  const twDarkPrefixed = exportTokens(cssWithColorBrandDark, { format: 'tailwind-v4' }).output;
+  const plainThemeMatch = twDarkPrefixed.match(/@theme \{\n([\s\S]*?)\n\}/);
+  const inlineThemeMatch = twDarkPrefixed.match(/@theme inline \{\n([\s\S]*?)\n\}/);
+  assert.ok(plainThemeMatch && plainThemeMatch[1].includes('--color-brand: #2563eb;'), 'B3: dark-overridden --color-brand goes into plain @theme { ... }');
+  assert.ok(inlineThemeMatch && inlineThemeMatch[1].includes('--color-bg: var(--bg);'), 'B3: unprefixed --bg stays in @theme inline { ... }');
+  assert.ok(inlineThemeMatch && inlineThemeMatch[1].includes('--color-static: #0f766e;') && inlineThemeMatch[1].includes('--radius-md: 8px;'), 'B3: static prefixed tokens stay in @theme inline { ... }');
+  assert.ok(!inlineThemeMatch[1].includes('--color-brand:'), 'B3: dark-overridden --color-brand is NOT baked into @theme inline');
+  assert.ok(twDarkPrefixed.includes('[data-theme="dark"] {') && twDarkPrefixed.includes('--color-brand: #60a5fa;'), 'B3: dark override for --color-brand preserved');
+  assert.ok(!/(--[\w-]+):\s*var\(\1\)/.test(twDarkPrefixed), 'B3: no self-referencing custom properties');
+
+  const fontTypesCss = join(root, 'demo/font-types.css');
+  writeFileSync(fontTypesCss, `:root {
+  --font-display: "Inter Tight", sans-serif;
+  --font-display-size: 48px;
+  --font-heading-weight: 600;
+  --font-display-duration: 150ms;
+  --font-display-ease: cubic-bezier(0.2, 0, 0, 1);
+}
+`);
+  const fontDtcg = exportTokens(fontTypesCss, { format: 'dtcg' }).json;
+  assert.equal(fontDtcg.font.display.$type, 'fontFamily', 'B3: --font-display is fontFamily');
+  assert.deepEqual(fontDtcg.font.display.$value, ['Inter Tight', 'sans-serif']);
+  assert.equal(fontDtcg.typography['font-display-size'].$type, 'dimension', 'B3: --font-display-size: 48px is dimension');
+  assert.equal(fontDtcg.typography['font-display-size'].$value, '48px');
+  assert.equal(fontDtcg.typography['font-heading-weight'].$type, 'number', 'B3: --font-heading-weight: 600 is number');
+  assert.equal(fontDtcg.typography['font-heading-weight'].$value, 600);
+  assert.equal(fontDtcg.motion['font-display-duration'].$type, 'duration', 'B3: --font-display-duration is duration');
+  assert.equal(fontDtcg.motion['font-display-ease'].$type, 'cubicBezier', 'B3: --font-display-ease is cubicBezier');
+  const fontRoundtrip = importTokens({ sources: [{ file: 'font-types.json', json: fontDtcg }] });
+  assert.deepEqual(fontRoundtrip.warnings, [], 'B3: font-types DTCG roundtrips with 0 warnings');
+  assert.ok(fontRoundtrip.css.includes('--font-display-size: 48px;') && fontRoundtrip.css.includes('--font-heading-weight: 600;'));
+
+  const unsafeKeysCss = join(root, 'demo/unsafe-keys.css');
+  writeFileSync(unsafeKeysCss, `:root {
+  --color-constructor: #123456;
+  --color-prototype: #654321;
+  --color-toString: #abcdef;
+  --constructor: #111111;
+  --__proto__: #222222;
+}
+`);
+  const unsafeDtcg = exportTokens(unsafeKeysCss, { format: 'dtcg' }).json;
+  for (const dangerous of ['constructor', 'prototype', '__proto__', 'toString']) {
+    assert.equal(Object.hasOwn(unsafeDtcg.color, dangerous), false, `B3: DTCG group omits unsafe key "${dangerous}"`);
+  }
+  const unsafeRoundtrip = importTokens({ sources: [{ file: 'unsafe-keys.json', json: unsafeDtcg }] });
+  assert.deepEqual(unsafeRoundtrip.warnings, [], 'B3: unsafe-keys DTCG roundtrips with 0 warnings');
+  for (const expectedVar of ['--color-constructor: #123456;', '--color-prototype: #654321;', '--color-toString: #abcdef;', '--constructor: #111111;', '--__proto__: #222222;']) {
+    assert.ok(unsafeRoundtrip.css.includes(expectedVar), `B3: unsafe key roundtrip restores ${expectedVar}`);
+  }
+
+  const darkOnlyCss = join(root, 'demo/dark-only.css');
+  writeFileSync(darkOnlyCss, `[data-theme="dark"] {
+  --ink-950: #0b0b0c;
+  --bg: var(--ink-950);
+  --accent: #60a5fa;
+}
+`);
+  const darkOnlyExport = exportTokens(darkOnlyCss, { format: 'dtcg' });
+  assert.equal(darkOnlyExport.count, 0);
+  assert.equal(darkOnlyExport.darkCount, 3);
+  assert.equal(darkOnlyExport.json.color.bg.$type, 'color', 'B3: dark-only alias infers color type');
+  assert.equal(darkOnlyExport.json.color.bg.$value, '{color.ink-950}', 'B3: dark-only alias resolves to DTCG ref');
+  assert.equal(darkOnlyExport.json.color.bg.$extensions['craft-design'].darkOnly, true);
+  assert.equal(darkOnlyExport.json.color.bg.$extensions['craft-design'].modes.dark, '{color.ink-950}');
+  const darkOnlyRoundtrip = importTokens({ sources: [{ file: 'dark-only.json', json: darkOnlyExport.json }] });
+  assert.deepEqual(darkOnlyRoundtrip.warnings, [], 'B3: dark-only DTCG roundtrips with 0 warnings');
+  assert.equal(darkOnlyRoundtrip.count, 0, 'B3: dark-only roundtrip keeps :root empty');
+  assert.equal(darkOnlyRoundtrip.darkCount, 3, 'B3: dark-only roundtrip preserves all 3 dark tokens');
+  assert.ok(!darkOnlyRoundtrip.css.includes(':root {'), 'B3: dark-only roundtrip emits no :root block');
+  assert.ok(
+    darkOnlyRoundtrip.css.includes('[data-theme=dark] {') &&
+    darkOnlyRoundtrip.css.includes('--ink-950: #0b0b0c;') &&
+    darkOnlyRoundtrip.css.includes('--bg: var(--ink-950);') &&
+    darkOnlyRoundtrip.css.includes('--accent: #60a5fa;'),
+    'B3: dark-only roundtrip preserves exact dark custom properties'
+  );
+}
+
+// Export from library tokens.css + parsed object + --project-css.
+const stripeDtcg = exportTokens(join(library, 'design-systems/stripe/tokens.css'), { format: 'dtcg' });
+assert.deepEqual(importTokens({ sources: [{ file: 'stripe.json', json: stripeDtcg.json }] }).warnings, [], 'stripe/tokens.css DTCG roundtrips with 0 warnings');
+const parsedExport = exportTokens({ root: { '--bg': '#fff', '--accent': '#111' }, dark: { '--bg': '#000' } }, { format: 'tailwind-v4' });
+assert.ok(parsedExport.output.includes('--color-bg: var(--bg);') && parsedExport.output.includes('[data-theme="dark"]'));
+mkdirSync(join(root, 'shared-proj'), { recursive: true });
+writeFileSync(join(root, 'shared-proj/tokens.css'), ':root{--bg:#faf9f6;--accent:#e11d48}\n');
+const projExportHtml = join(root, 'demo/linked-export.html');
+writeFileSync(projExportHtml, '<!doctype html><link rel="stylesheet" href="../shared-proj/tokens.css"><style>body{background:var(--bg);color:var(--accent)}</style><body><p>Linked</p></body>');
+const projExport = runTokensCli(['export', projExportHtml, '--format', 'css', '--project-css']);
+assert.equal(projExport.status, 0, projExport.stderr);
+assert.ok(projExport.stdout.includes('--bg: #faf9f6;') && projExport.stdout.includes('--accent: #e11d48;'), 'export --project-css reads linked parent stylesheet');
+
+// tokens.mjs --help prints concise linking and export-grouping guidance and exits 0.
+const tokensHelp = runTokensCli(['--help']);
+assert.equal(tokensHelp.status, 0, tokensHelp.stderr);
+for (const expected of ['--project-css', 'tokens:start', '--bg', '--font-*', '--text-*', '--space-*', '--radius-*', '--shadow-*', '--motion-*', '--ease-*', 'DTCG', '@theme']) {
+  assert.ok(tokensHelp.stdout.includes(expected), `tokens.mjs --help mentions ${expected}`);
+}
+
+// Export fail-closed error handling (exit 2).
+assert.equal(runTokensCli(['export', exportHtmlFile, '--format', 'yaml']).status, 2, 'invalid export format exits 2');
+assert.equal(runTokensCli(['export', join(root, 'missing.css'), '--format', 'css']).status, 2, 'missing source exits 2');
+assert.equal(runTokensCli(['export', join(root, 'demo/index.html'), '--format', 'css']).status, 2, 'source without tokens exits 2');
+assert.equal(runTokensCli(['export', exportHtmlFile, '--format', 'css', '--out', exportHtmlFile]).status, 2, 'export refuses to overwrite source');
+
+writeFileSync(join(root, 'brand.json'), JSON.stringify({ name: 'Demo', sourceUrl: 'https://www.example.com/', note: '</script>\u2028' }));
 const kit = execFileSync(process.execPath, [join(scripts, 'brand-kit.mjs'), join(root, 'brand.json'), '--status', 'ready'], { encoding: 'utf8' }).trim();
 const kitHtml = read(kit);
 assert.ok(!kitHtml.includes('__CRAFT_BRAND_'), 'brand kit tokens replaced');
-assert.ok(!kitHtml.includes('</script> ') && kitHtml.includes('"host":"example.com"'), 'brand payload escaped');
+assert.ok(!kitHtml.includes('</script>\u2028') && kitHtml.includes('"host":"example.com"'), 'brand payload escaped');
 
 const port = 47000 + Math.floor(Math.random() * 2000);
 const server = spawn(process.execPath, [join(scripts, 'preview.mjs'), root, '--port', String(port)], { stdio: ['ignore', 'pipe', 'inherit'] });
 try {
   let printed = '';
-  const base = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('preview did not start')), 10000);
+  const base = await new Promise((resolveBase, rejectBase) => {
+    const timer = setTimeout(() => rejectBase(new Error('preview did not start')), 10000);
     server.stdout.on('data', chunk => {
       printed += chunk;
       const url = printed.match(/http:\/\/[\d.]+:\d+\//)?.[0];
-      if (url && printed.includes('view/demo/index.html')) { clearTimeout(timer); resolve(url); }
+      if (url && printed.includes('view/demo/index.html')) { clearTimeout(timer); resolveBase(url); }
     });
   });
   const boardRes = await fetch(base);
@@ -449,8 +734,8 @@ try {
   writeFileSync(join(root, 'design.json'), JSON.stringify({
     artboards: [
       { id: 'home', title: 'Home', file: 'demo/index.html', width: 1280, height: 800, group: 'Main' },
-      { id: 'bad', file: '../../etc/passwd', width: 800 }
-    ]
+      { id: 'bad', file: '../../etc/passwd', width: 800 },
+    ],
   }));
   try {
     const manifestBoard = await (await fetch(`${base}api/board`)).json();
@@ -460,168 +745,178 @@ try {
   } finally {
     unlinkSync(join(root, 'design.json'));
   }
-  // Screenshots need a local browser; CI runners lack a usable Chrome sandbox.
-  if (!process.env.CI) {
-    const checked = runTokens(['check', goodFile, '--width', '1440,390', '--strict']);
-    if (checked.status !== 3) {
-      assert.equal(checked.status, 0, `good theme has no warnings, including mutations: ${checked.stdout}\n${checked.stderr}`);
-      assert.match(checked.stdout, /1440px --text-4xl: [1-9]\d* element\(s\) changed; restored/);
-      assert.match(checked.stdout, /390px --text-4xl: [1-9]\d* element\(s\) changed; restored/);
-      assert.match(checked.stdout, /tokens: 0 warning/);
-      const hiddenFile=join(root,'demo/tokens-responsive.html');
-      writeFileSync(hiddenFile,goodTokens.replace('</style>','@media(max-width:600px){h1{display:none}}</style>'));
-      const responsive=runTokens(['check',hiddenFile,'--width','1440,390','--strict','--json']);
-      assert.equal(responsive.status,0,responsive.stderr+responsive.stdout);
-      const responsiveReport=JSON.parse(responsive.stdout);
-      assert.equal(responsiveReport.summary.warnings,0);
-      assert.equal(responsiveReport.frames[1].results.find(r=>r.token==='--text-4xl').inactiveInThisViewport,true,'hidden desktop consumer is inactive on phone, with demonstrated desktop binding');
-      const onlyPhone=runTokens(['check',hiddenFile,'--width','390','--strict','--json']);
-      assert.equal(onlyPhone.status,1,'no effect anywhere remains unverified');
-      assert.ok(JSON.parse(onlyPhone.stdout).findings.some(f=>f.code==='mutation-no-effect'));
-      writeFileSync(hiddenFile,goodTokens.replace('h1 { font-size: var(--text-4xl); margin: 0; }','h1{margin:0}@media(min-width:600px){h1{font-size:var(--text-4xl)}}'));
-      const media=runTokens(['check',hiddenFile,'--width','1440,390','--strict','--json']);
-      assert.equal(media.status,0,media.stderr+media.stdout);
-      assert.equal(JSON.parse(media.stdout).frames[1].results.find(r=>r.token==='--text-4xl').activeConsumers,0);
-      writeFileSync(hiddenFile,goodTokens.replace('font-size: var(--text-4xl);','font:var(--text-4xl) var(--font-display);').replace('</style>','@media(max-width:600px){h1{font-size:36px}}</style>'));
-      const shorthand=runTokens(['check',hiddenFile,'--width','1440,390','--strict','--json']);
-      assert.equal(shorthand.status,1);
-      assert.ok(JSON.parse(shorthand.stdout).findings.some(f=>f.code==='mutation-no-effect'&&f.message.includes('390px --text-4xl')),'an overridden visible shorthand is not an inactive token');
-      const broken = runTokens(['check', badFile, '--width', '1440,390']);
-      assert.equal(broken.status, 0, `warnings are nonblocking by default: ${broken.stderr}`);
-      assert.match(broken.stdout, /1440px --text-4xl: [1-9]\d* element\(s\) changed; restored/);
-      assert.match(broken.stdout, /mutation-no-effect:.*390px --text-4xl/);
-      assert.match(broken.stdout, /possible-duplicate:.*390px --text-4xl:.*h1#title.*font-size/);
-      const strict = runTokens(['check', badFile, '--width', '390', '--strict']);
-      assert.equal(strict.status, 1, strict.stderr);
-      const narrowDesktop = runTokens(['check', goodFile, '--width', '480', '--mode', 'desktop', '--strict', '--json']);
-      assert.equal(narrowDesktop.status, 0, narrowDesktop.stderr + narrowDesktop.stdout);
-      assert.equal(JSON.parse(narrowDesktop.stdout).summary.warnings, 0);
+
+  // Browser checks: reuse 1 shared Chrome across tokens, shot, hover, and preview geometry checks.
+  if (!process.env.CI && findBrowser()) {
+    const browser = await launchBrowser({ prefix: 'craft-package-check-' });
+    const silentLogger = { log: () => {}, error: () => {} };
+    const checkTok = async (file, opts = {}) => runTokensCheck({
+      file,
+      widths: opts.widths ?? [1440, 390],
+      mode: opts.mode ?? 'auto',
+      strict: opts.strict ?? true,
+      json: true,
+      logger: silentLogger,
+    }, browser);
+    const capture = async argv => {
+      const lines = [];
+      const logger = { log: (...a) => lines.push(a.join(' ')), error: (...a) => lines.push(a.join(' ')) };
+      let status = 0, stderr = '';
+      try {
+        const res = await runShot({ ...parseShotArgs(argv), logger }, browser);
+        status = res.exitCode;
+      } catch (err) {
+        status = err?.exitCode ?? 1;
+        stderr = err?.userMessage ?? err.message;
+      }
+      return { status, stdout: lines.join('\n'), stderr };
+    };
+    try {
+      const checked = await checkTok(goodFile, { widths: [1440, 390], strict: true });
+      assert.equal(checked.exitCode, 0, `good theme has no warnings, including mutations: ${checked.logText}`);
+      assert.match(checked.logText, /1440px --text-4xl: [1-9]\d* element\(s\) changed; restored/);
+      assert.match(checked.logText, /390px --text-4xl: [1-9]\d* element\(s\) changed; restored/);
+      assert.match(checked.logText, /tokens: 0 warning/);
+
+      const hiddenFile = join(root, 'demo/tokens-responsive.html');
+      writeFileSync(hiddenFile, goodTokens.replace('</style>', '@media(max-width:600px){h1{display:none}}</style>'));
+      const responsive = await checkTok(hiddenFile, { widths: [1440, 390], strict: true });
+      assert.equal(responsive.exitCode, 0, responsive.logText);
+      assert.equal(responsive.report.summary.warnings, 0);
+      assert.equal(responsive.report.frames[1].results.find(r => r.token === '--text-4xl').inactiveInThisViewport, true, 'hidden desktop consumer is inactive on phone, with demonstrated desktop binding');
+
+      const onlyPhone = await checkTok(hiddenFile, { widths: [390], strict: true });
+      assert.equal(onlyPhone.exitCode, 1, 'no effect anywhere remains unverified');
+      assert.ok(onlyPhone.report.findings.some(f => f.code === 'mutation-no-effect'));
+
+      writeFileSync(hiddenFile, goodTokens.replace('h1 { font-size: var(--text-4xl); margin: 0; }', 'h1{margin:0}@media(min-width:600px){h1{font-size:var(--text-4xl)}}'));
+      const media = await checkTok(hiddenFile, { widths: [1440, 390], strict: true });
+      assert.equal(media.exitCode, 0, media.logText);
+      assert.equal(media.report.frames[1].results.find(r => r.token === '--text-4xl').activeConsumers, 0);
+
+      writeFileSync(hiddenFile, goodTokens.replace('font-size: var(--text-4xl);', 'font:var(--text-4xl) var(--font-display);').replace('</style>', '@media(max-width:600px){h1{font-size:36px}}</style>'));
+      const shorthand = await checkTok(hiddenFile, { widths: [1440, 390], strict: true });
+      assert.equal(shorthand.exitCode, 1);
+      assert.ok(shorthand.report.findings.some(f => f.code === 'mutation-no-effect' && f.message.includes('390px --text-4xl')), 'an overridden visible shorthand is not an inactive token');
+
+      const broken = await checkTok(badFile, { widths: [1440, 390], strict: false });
+      assert.equal(broken.exitCode, 0, 'warnings are nonblocking by default');
+      assert.match(broken.logText, /1440px --text-4xl: [1-9]\d* element\(s\) changed; restored/);
+      assert.match(broken.logText, /mutation-no-effect:.*390px --text-4xl/);
+      assert.match(broken.logText, /possible-duplicate:.*390px --text-4xl:.*h1#title.*font-size/);
+      const strict = await checkTok(badFile, { widths: [390], strict: true });
+      assert.equal(strict.exitCode, 1);
+
+      const narrowDesktop = await checkTok(goodFile, { widths: [480], mode: 'desktop', strict: true });
+      assert.equal(narrowDesktop.exitCode, 0, narrowDesktop.logText);
+      assert.equal(narrowDesktop.report.summary.warnings, 0);
+
       const fontLinkHtml = goodTokens.replace('<meta name="viewport"', '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter&display=swap"><meta name="viewport"');
       const fontLinkFile = join(root, 'demo/font-link.html');
       writeFileSync(fontLinkFile, fontLinkHtml);
-      const fontLinkCheck = runTokens(['check', fontLinkFile, '--width', '1440', '--strict', '--json']);
-      assert.equal(fontLinkCheck.status, 0, fontLinkCheck.stderr + fontLinkCheck.stdout);
+      const fontLinkCheck = await checkTok(fontLinkFile, { widths: [1440], strict: true });
+      assert.equal(fontLinkCheck.exitCode, 0, fontLinkCheck.logText);
+
       const hiddenStateHtml = goodTokens.replace('--space-4: 19px;', '--space-4: 19px; --space-8: 24px;')
         .replace('</style>', '.drawer{padding:var(--space-8)}</style>')
         .replace('</body>', '<div class="drawer" hidden>Drawer</div></body>');
       const hiddenStateFile = join(root, 'demo/hidden-state.html');
       writeFileSync(hiddenStateFile, hiddenStateHtml);
-      const hiddenStateCheck = runTokens(['check', hiddenStateFile, '--width', '1440', '--strict', '--json']);
-      assert.equal(hiddenStateCheck.status, 0, hiddenStateCheck.stderr + hiddenStateCheck.stdout);
-      assert.equal(JSON.parse(hiddenStateCheck.stdout).frames[0].results.find(r => r.token === '--space-8').deferredToHiddenState, true);
+      const hiddenStateCheck = await checkTok(hiddenStateFile, { widths: [1440], strict: true });
+      assert.equal(hiddenStateCheck.exitCode, 0, hiddenStateCheck.logText);
+      assert.equal(hiddenStateCheck.report.frames[0].results.find(r => r.token === '--space-8').deferredToHiddenState, true);
       assert.equal(read(goodFile), goodTokens, 'browser mutations leave the good file unchanged');
       assert.equal(read(badFile), badTokens, 'browser mutations leave the bad file unchanged');
-    }
-    writeFileSync(join(root, 'demo/wide.html'), '<!doctype html><meta name="viewport" content="width=device-width"><body style="margin:0"><div data-craft-id="wide" style="width:700px;height:40px"></div>');
-    const shot = spawnSync(process.execPath, [join(scripts, 'shot.mjs'), join(root, 'demo/wide.html'), '--width', '1440,390', '--wait', '0', '--out', join(work, 'shot.png')], { encoding: 'utf8' });
-    if (shot.status !== 3) {
+
+      // shot.mjs: responsive overflow, lazy full capture + strips, 5350px strips coverage, hover contrast, scroll/click/fragment states.
+      writeFileSync(join(root, 'demo/wide.html'), '<!doctype html><meta name="viewport" content="width=device-width"><body style="margin:0"><div data-craft-id="wide" style="width:700px;height:40px"></div>');
+      const shot = await capture([join(root, 'demo/wide.html'), '--width', '1440,390', '--wait', '0', '--out', join(work, 'shot.png')]);
       assert.equal(shot.status, 0, `shot.mjs runs: ${shot.stderr}`);
       assert.match(shot.stdout, /1440x900, page height \d+px, no horizontal overflow/);
       assert.match(shot.stdout, /390x844 mobile.*HORIZONTAL OVERFLOW.*\[wide\]/);
       assert.ok(existsSync(join(work, 'shot-390.png')), 'one PNG per width');
 
-      // No dimensions are reserved for this far-below-the-fold lazy image.
-      // Its decoded height must enter the report and the full-page capture.
       writeFileSync(join(root, 'demo/lazy.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"><path fill="#0000ff" d="M0 0h1000v1000H0z"/></svg>');
       writeFileSync(join(root, 'demo/full.html'), `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
         <style>html{scroll-behavior:smooth}body{margin:0;background:white}img{display:block;width:100%;height:auto}</style>
         <div style="height:50vh;background:red"></div><div id="target" style="height:80px;background:#ff00ff"></div>
         <div style="height:4200px"></div><img src="lazy.svg" loading="lazy"><footer style="height:80px;background:#00ff00"></footer>`);
-      const full = spawnSync(process.execPath, [join(scripts, 'shot.mjs'), join(root, 'demo/full.html'), '--width', '1440,390', '--wait', '0', '--full', '--strips', '--out', join(work, 'full.png')], { encoding: 'utf8', timeout: 60000 });
+      const full = await capture([join(root, 'demo/full.html'), '--width', '1440,390', '--wait', '0', '--full', '--strips', '--out', join(work, 'full.png')]);
       assert.equal(full.status, 0, `full capture runs: ${full.stderr}`);
       assert.ok(existsSync(join(work, 'full-1440-s1.png')), '--strips creates 1:1 viewport strip PNGs');
-      // Verify 5350px page bottom coverage by last 1:1 strip on 1440x900 (continuous overlapping strips without cap=6).
+
       writeFileSync(join(root, 'demo/strips-bottom.html'), '<!doctype html><body style="margin:0;background:white"><div style="height:5270px"></div><footer style="height:80px;background:#00ff00"></footer></body>');
-      const stripsBottom = spawnSync(process.execPath, [join(scripts, 'shot.mjs'), join(root, 'demo/strips-bottom.html'), '--width', '1440', '--wait', '0', '--full', '--strips', '--out', join(work, 'strips5350.png')], { encoding: 'utf8', timeout: 60000 });
+      const stripsBottom = await capture([join(root, 'demo/strips-bottom.html'), '--width', '1440', '--wait', '0', '--full', '--strips', '--out', join(work, 'strips5350.png')]);
       assert.equal(stripsBottom.status, 0, stripsBottom.stderr);
       const stripFiles = readdirSync(work).filter(n => /^strips5350-s\d+\.png$/.test(n)).sort((a, b) => Number(a.match(/s(\d+)/)[1]) - Number(b.match(/s(\d+)/)[1]));
       assert.ok(stripFiles.length >= 6, 'continuous 1:1 strips cover 5350px document');
       assert.deepEqual(screenshot(join(work, stripFiles[stripFiles.length - 1])).pixel(10, 899), [0, 255, 0], 'last 1:1 strip reaches bottom of 5350px document');
-      // Verify hover-contrast-loss triggers on a button with CSS transition.
+
       writeFileSync(join(root, 'demo/hover-trans.html'), '<!doctype html><style>body{margin:0;background:#fff}button{background:#111;color:#fff;padding:12px 20px;border:0;transition:background-color 0.4s}button:hover{background:#eee}</style><button>Hover me</button>');
-      const hoverCheck = spawnSync(process.execPath, [join(scripts, 'shot.mjs'), join(root, 'demo/hover-trans.html'), '--width', '1440', '--wait', '0', '--inspect', '--out', join(work, 'hover-trans.png')], { encoding: 'utf8', timeout: 60000 });
+      const hoverCheck = await capture([join(root, 'demo/hover-trans.html'), '--width', '1440', '--wait', '0', '--inspect', '--out', join(work, 'hover-trans.png')]);
       assert.equal(hoverCheck.status, 0, hoverCheck.stderr);
-      const hoverReport = JSON.parse(read(join(work, 'hover-trans.json')));
-      assert.ok(hoverReport.findings.some(f => f.code === 'hover-contrast-loss'), 'hover-contrast-loss detected despite transition: 0.4s');
+      assert.ok(JSON.parse(read(join(work, 'hover-trans.json'))).findings.some(f => f.code === 'hover-contrast-loss'), 'hover-contrast-loss detected despite transition: 0.4s');
+
       writeFileSync(join(root, 'demo/hover-oklab.html'), '<!doctype html><style>body{margin:0;background:#fff}button{background:#111;color:#fff;padding:12px 20px;border:0}button:hover{background:color-mix(in oklab, #ffffff 95%, #111111)}</style><button>Hover oklab</button>');
-      const hoverOklab = spawnSync(process.execPath, [join(scripts, 'shot.mjs'), join(root, 'demo/hover-oklab.html'), '--width', '1440', '--wait', '0', '--inspect', '--out', join(work, 'hover-oklab.png')], { encoding: 'utf8', timeout: 60000 });
+      const hoverOklab = await capture([join(root, 'demo/hover-oklab.html'), '--width', '1440', '--wait', '0', '--inspect', '--out', join(work, 'hover-oklab.png')]);
       assert.equal(hoverOklab.status, 0, hoverOklab.stderr);
-      const hoverOklabReport = JSON.parse(read(join(work, 'hover-oklab.json')));
-      assert.ok(hoverOklabReport.findings.some(f => f.code === 'hover-contrast-loss'), 'hover-contrast-loss detected with color-mix(in oklab, ...)');
-      // Verify preview.mjs .group-title / .board-label / .board geometry at Fit, 100%, 200% and #layout-group hidden in manifest mode.
-      const chromePath = findBrowser();
-      if (chromePath) {
-        writeFileSync(join(root, 'design.json'), JSON.stringify({
-          artboards: [
-            { id: 'home', title: 'Home', file: 'demo/index.html', width: 1280, height: 800, group: 'Group One' },
-            { id: 'detail', title: 'Detail', file: 'demo/tokens-good.html', width: 1280, height: 800, group: 'Group Two' },
-          ],
-        }));
-        const chromeProfile = join(work, 'chrome-preview');
-        mkdirSync(chromeProfile, { recursive: true });
-        const chromeProc = spawn(chromePath, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1440,900', '--remote-debugging-port=0', `--user-data-dir=${chromeProfile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
-        try {
-          const wsUrl = await new Promise((resolveWs, rejectWs) => {
-            const t = setTimeout(() => rejectWs(new Error('chrome did not start for preview test')), 10000);
-            let errBuf = '';
-            chromeProc.stderr.on('data', d => {
-              errBuf += d;
-              const m = errBuf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-              if (m) { clearTimeout(t); resolveWs(m[1]); }
-            });
-          });
-          const targets = await (await fetch(wsUrl.replace(/^ws:/, 'http:').replace(/\/devtools\/browser\/.*/, '/json/list'))).json();
-          const pageWs = new WebSocket(targets.find(t => t.type === 'page').webSocketDebuggerUrl);
-          await new Promise((res, rej) => { pageWs.onopen = res; pageWs.onerror = rej; });
-          let cdpId = 0;
-          const pending = new Map();
-          pageWs.onmessage = ev => {
-            const msg = JSON.parse(ev.data);
-            if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
-          };
-          const cdp = (method, params = {}) => new Promise(res => {
-            const id = ++cdpId;
-            pending.set(id, res);
-            pageWs.send(JSON.stringify({ id, method, params }));
-          });
-          await cdp('Page.enable');
-          await cdp('Page.navigate', { url: base });
-          await new Promise(r => setTimeout(r, 800));
-          const evalRes = await cdp('Runtime.evaluate', {
-            returnByValue: true,
-            expression: `(() => {
-              const layoutHidden = getComputedStyle(document.getElementById('layout-group')).display === 'none';
-              const checkMode = label => {
-                const titles = [...document.querySelectorAll('.group-title')].map(el => el.getBoundingClientRect());
-                const labels = [...document.querySelectorAll('.board-label')].map(el => el.getBoundingClientRect());
-                const boardsEl = [...document.querySelectorAll('.board')].map(el => el.getBoundingClientRect());
-                if (titles.length !== 2 || labels.length !== 2 || boardsEl.length !== 2) return { ok: false, reason: label + ' counts' };
-                for (let i = 0; i < 2; i++) {
-                  if (titles[i].bottom > labels[i].top + 0.5) return { ok: false, reason: label + ' title-label overlap ' + i + ': ' + titles[i].bottom + ' > ' + labels[i].top };
-                }
-                if (boardsEl[0].bottom > titles[1].top + 0.5) return { ok: false, reason: label + ' prev-board overlap: ' + boardsEl[0].bottom + ' > ' + titles[1].top };
-                return { ok: true };
-              };
-              document.getElementById('btn-fit').click();
-              const fit = checkMode('fit');
-              document.getElementById('btn-zoom-reset').click();
-              const z100 = checkMode('100%');
-              for (let i = 0; i < 6; i++) document.getElementById('btn-zoom-in').click();
-              const z200 = checkMode('200%');
-              return { layoutHidden, fit, z100, z200 };
-            })()`,
-          });
-          pageWs.close();
-          const g = evalRes.result.result.value;
-          assert.equal(g.layoutHidden, true, '#layout-group hidden when design.json is present');
-          assert.equal(g.fit.ok, true, g.fit.reason);
-          assert.equal(g.z100.ok, true, g.z100.reason);
-          assert.equal(g.z200.ok, true, g.z200.reason);
-        } finally {
-          chromeProc.kill();
-          unlinkSync(join(root, 'design.json'));
-        }
+      assert.ok(JSON.parse(read(join(work, 'hover-oklab.json'))).findings.some(f => f.code === 'hover-contrast-loss'), 'hover-contrast-loss detected with color-mix(in oklab, ...)');
+
+      // Inverting button with CSS transition must settle back to exact rest color after checkHoverContrast (no mid-transition grey frame).
+      writeFileSync(join(root, 'demo/hover-invert.html'), '<!doctype html><style>body{margin:0;background:#fff}#inv{display:block;width:200px;height:60px;border:0;background:#ffffff;color:#111111;transition:background-color 0.5s ease,color 0.5s ease}#inv:hover{background:#000000;color:#ffffff}</style><button id="inv" type="button">Invert</button>');
+      const hoverInvert = await capture([join(root, 'demo/hover-invert.html'), '--width', '1440', '--wait', '0', '--inspect', '--out', join(work, 'hover-invert.png')]);
+      assert.equal(hoverInvert.status, 0, hoverInvert.stderr);
+      assert.deepEqual(screenshot(join(work, 'hover-invert.png')).pixel(20, 10), [255, 255, 255], 'inverting button returns cleanly to rest background after hover probe without mid-transition ghosting');
+
+      // Verify preview.mjs .group-title / .board-label / .board geometry at Fit, 100%, 200% and #layout-group hidden in manifest mode using shared CDP page.
+      writeFileSync(join(root, 'design.json'), JSON.stringify({
+        artboards: [
+          { id: 'home', title: 'Home', file: 'demo/index.html', width: 1280, height: 800, group: 'Group One' },
+          { id: 'detail', title: 'Detail', file: 'demo/tokens-good.html', width: 1280, height: 800, group: 'Group Two' },
+        ],
+      }));
+      const prevPage = await browser.openPage();
+      try {
+        await prevPage.send('Page.enable');
+        await prevPage.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        const loaded = prevPage.once('Page.loadEventFired', 15000);
+        await prevPage.send('Page.navigate', { url: base });
+        await loaded;
+        await new Promise(r => setTimeout(r, 400));
+        const evalRes = await prevPage.send('Runtime.evaluate', {
+          returnByValue: true,
+          expression: `(() => {
+            const layoutHidden = getComputedStyle(document.getElementById('layout-group')).display === 'none';
+            const checkMode = label => {
+              const titles = [...document.querySelectorAll('.group-title')].map(el => el.getBoundingClientRect());
+              const labels = [...document.querySelectorAll('.board-label')].map(el => el.getBoundingClientRect());
+              const boardsEl = [...document.querySelectorAll('.board')].map(el => el.getBoundingClientRect());
+              if (titles.length !== 2 || labels.length !== 2 || boardsEl.length !== 2) return { ok: false, reason: label + ' counts' };
+              for (let i = 0; i < 2; i++) {
+                if (titles[i].bottom > labels[i].top + 0.5) return { ok: false, reason: label + ' title-label overlap ' + i + ': ' + titles[i].bottom + ' > ' + labels[i].top };
+              }
+              if (boardsEl[0].bottom > titles[1].top + 0.5) return { ok: false, reason: label + ' prev-board overlap: ' + boardsEl[0].bottom + ' > ' + titles[1].top };
+              return { ok: true };
+            };
+            document.getElementById('btn-fit').click();
+            const fit = checkMode('fit');
+            document.getElementById('btn-zoom-reset').click();
+            const z100 = checkMode('100%');
+            for (let i = 0; i < 6; i++) document.getElementById('btn-zoom-in').click();
+            const z200 = checkMode('200%');
+            return { layoutHidden, fit, z100, z200 };
+          })()`,
+        });
+        const g = evalRes.result.value;
+        assert.equal(g.layoutHidden, true, '#layout-group hidden when design.json is present');
+        assert.equal(g.fit.ok, true, g.fit.reason);
+        assert.equal(g.z100.ok, true, g.z100.reason);
+        assert.equal(g.z200.ok, true, g.z200.reason);
+      } finally {
+        await prevPage.close();
+        unlinkSync(join(root, 'design.json'));
       }
+
       for (const [width, viewportHeight] of [[1440, 900], [390, 844]]) {
         const png = screenshot(join(work, `full-${width}.png`));
         const expected = viewportHeight / 2 + 80 + 4200 + width + 80;
@@ -633,24 +928,31 @@ try {
         assert.deepEqual(png.pixel(10, expected - 90), [0, 0, 255], 'lazy image is visible');
         assert.deepEqual(png.pixel(10, expected - 1), [0, 255, 0], 'footer is not cropped');
       }
-      const scrolled = spawnSync(process.execPath, [join(scripts, 'shot.mjs'), join(root, 'demo/full.html'), '--width', '390', '--wait', '0', '--at', '#target', '--out', join(work, 'at.png')], { encoding: 'utf8', timeout: 60000 });
+
+      const scrolled = await capture([join(root, 'demo/full.html'), '--width', '390', '--wait', '0', '--at', '#target', '--out', join(work, 'at.png')]);
       assert.equal(scrolled.status, 0, `scrolled capture runs: ${scrolled.stderr}`);
       assert.deepEqual(screenshot(join(work, 'at.png')).pixel(10, 0), [255, 0, 255], 'scroll target is reached even when CSS requests smooth scrolling');
+
       writeFileSync(join(root, 'demo/state.html'), `<!doctype html><style>body{margin:0}#panel{height:100vh;background:red;transition:background-color .6s}
         .on #panel{background:#0000ff}:target{background:#00ff00!important}</style>
         <button id="open" onclick="document.body.classList.add('on')">open</button><div id="panel"></div>`);
-      const clicked = spawnSync(process.execPath, [join(scripts, 'shot.mjs'), join(root, 'demo/state.html'), '--width', '390', '--wait', '0', '--click', '#open', '--out', join(work, 'state.png')], { encoding: 'utf8', timeout: 60000 });
+      const clicked = await capture([join(root, 'demo/state.html'), '--width', '390', '--wait', '0', '--click', '#open', '--out', join(work, 'state.png')]);
       assert.equal(clicked.status, 0, `clicked capture runs: ${clicked.stderr}`);
       assert.deepEqual(screenshot(join(work, 'state.png')).pixel(10, 400), [0, 0, 255], 'the click is captured after its transition ends');
-      const targeted = spawnSync(process.execPath, [join(scripts, 'shot.mjs'), `${join(root, 'demo/state.html')}#panel`, '--width', '390', '--wait', '0', '--out', join(work, 'target.png')], { encoding: 'utf8', timeout: 60000 });
+
+      const targeted = await capture([`${join(root, 'demo/state.html')}#panel`, '--width', '390', '--wait', '0', '--out', join(work, 'target.png')]);
       assert.equal(targeted.status, 0, `fragment capture runs: ${targeted.stderr}`);
       assert.deepEqual(screenshot(join(work, 'target.png')).pixel(10, 400), [0, 255, 0], 'a #fragment in the file path opens that state');
-      const queryTargeted = spawnSync(process.execPath, [join(scripts, 'shot.mjs'), `${join(root, 'demo/state.html')}?view=card#panel`, '--width', '390', '--wait', '0', '--out', join(work, 'query-target.png')], { encoding: 'utf8', timeout: 60000 });
+
+      const queryTargeted = await capture([`${join(root, 'demo/state.html')}?view=card#panel`, '--width', '390', '--wait', '0', '--out', join(work, 'query-target.png')]);
       assert.equal(queryTargeted.status, 0, `query+fragment capture runs: ${queryTargeted.stderr}`);
       assert.deepEqual(screenshot(join(work, 'query-target.png')).pixel(10, 400), [0, 255, 0], 'a ?query#fragment in the file path opens that state');
-      const missing = spawnSync(process.execPath, [join(scripts, 'shot.mjs'), join(root, 'demo/state.html'), '--width', '390', '--wait', '0', '--click', '#nope', '--out', join(work, 'nope.png')], { encoding: 'utf8', timeout: 60000 });
+
+      const missing = await capture([join(root, 'demo/state.html'), '--width', '390', '--wait', '0', '--click', '#nope', '--out', join(work, 'nope.png')]);
       assert.notEqual(missing.status, 0, 'a selector that matches nothing fails the capture');
       assert.match(missing.stderr + missing.stdout, /no element matches #nope/);
+    } finally {
+      await browser.close();
     }
   }
 } finally {
@@ -658,4 +960,4 @@ try {
   rmSync(work, { recursive: true, force: true });
 }
 
-console.log(`craft-design package ok: ${JSON.stringify(counts)}, ${(size / 1048576).toFixed(1)} MB`);
+console.log(`craft-design package ok: ${JSON.stringify(counts)}, ${(size / 1048576).toFixed(2)} MB`);

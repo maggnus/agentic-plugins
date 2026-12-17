@@ -58,7 +58,7 @@
  *      schema slot must pick one — and Orange 10 is the only entry
  *      DESIGN.md prefixes with "primary orange accent". The blue
  *      and green variants live as semantic / inline values in
- *      components.html; promoting any of them to a second accent
+ *      component styles; promoting any of them to a second accent
  *      slot would require a C-extension, which the brand contract
  *      defers until ≥2 brands need the same name. `--accent-on` is
  *      `#000000` because saturated orange against black reads best
@@ -101,7 +101,7 @@
  *      compresses harder than Domaine Display (`-0.01em` at 96px),
  *      so binding the slot to the ABC Favorit characteristic value
  *      gives every display-tier element the brand's "engineered
- *      masthead" feel. The hero in components.html can opt back
+ *      masthead" feel. The hero in component styles can opt back
  *      into the gentler Domaine tracking inline if needed.
  *
  *   9. `--font-display` lists ABC Favorit first, with Inter as the

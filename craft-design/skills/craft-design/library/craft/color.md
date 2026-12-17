@@ -10,35 +10,26 @@ design system supplies the palette tokens; this file enforces how to
 
 ## Palette structure
 
-Plan only the palette layers that the artifact actually needs before writing any CSS (by default, a quiet neutral or contract canvas plus 0–10% of a single focal `--accent`; secondary and semantic layers are strictly conditional).
+Plan only the palette layers that the artifact actually needs before writing any CSS (quiet neutral or contract canvas + 0–10% of one focal `--accent`; `--accent-2` and semantic status hues only when real data series or live states require them; pure monochrome/print with 0% chromatic accent is equally valid):
 
 | Layer | Share of pixels | Tokens |
 |---|---|---|
-| **Neutrals / base** | Dominant (or contract canvas) | `--bg`, `--surface`, `--surface-2`, `--fg`, `--muted`, `--border`, `--border-strong` |
-| **Focal accent** (one) | 0–10% | `--accent` used sparingly (0% in pure monochrome/print) |
-| **Conditional secondary** | Only if data/poles require | `--accent-2` |
+| **Neutrals / base** | Dominant (70–90% or contract canvas) | `--bg`, `--surface`, `--surface-2`, `--fg`, `--muted`, `--border`, `--border-strong` |
+| **Focal accent** (one) | 0–10% | `--accent`, `--accent-on`, optional quiet tint `--accent-soft` (`color-mix(in oklch, var(--accent) 12%, transparent)`, never for body text) |
+| **Conditional secondary** | Only if distinct data series/poles require | `--accent-2` |
 | **Conditional semantic** | Only for live states/incidents | `--success`, `--warn`, `--danger` |
 | **Effect** | <1% | gradients, glows; rarely justified |
 
 ## Surface planes & separation
 
-Two equally valid ways to organize a plane exist — choose the one that fits the genre and medium:
+Choose the surface organization that fits the genre and medium:
 
-1. **Airy / structural:** whitespace, typographic scale, and hairline dividers (`1px solid var(--border)`) carry the hierarchy with no boxes, fills, or drop shadows.
+1. **Airy / structural:** whitespace, typographic scale, and hairline dividers (`1px solid var(--border)`) carry hierarchy without boxes, fills, or drop shadows.
 2. **Layered / tactile:** stepped surfaces and subtle elevation separate interactive controls, panels, and overlays. When using layered surfaces in `oklch()`, obey monotonic lightness and avoid **contour congestion** ("box inside a box"):
    - **Light mode (`L_bg <= L_surface2 <= L_surface`):** `--bg` (`oklch(0.968 0.004 H)`) → elevated `--surface` (`oklch(0.998 0.002 H)`) with `1px solid oklch(0.20 0.01 H / 0.10)` and a two-layer physical shadow (contact occlusion + soft penumbra). Never make `--surface-2` darker than `--bg` (keep it `oklch(0.980 0.003 H)`).
    - **Dark mode (monotonic step-up):** `--bg` (`oklch(0.14 0.015 H)`) → `--surface` (`oklch(0.19 0.016 H)`) → `--surface-2` (`oklch(0.23 0.018 H)`) with `oklch(1 0 0 / 0.08)` border and `inset 0 1px 0 oklch(1 0 0 / 0.06)` top highlight.
-   - **Keep nested card regions transparent:** charts, KPI summaries, logs, specs, and button footers inside `--surface` use `background: transparent` with whitespace and `1px solid var(--border)` hairlines. Reserve `--surface-2` strictly for functional wells (`thead`, switch tracks, code blocks). Never paint nested blocks inside `--surface` back to `--bg`.
-- **Action restraint:** keep at most ONE solid high-contrast button per action group (including `--danger`: beside `--accent`, style destructive actions as quiet outlined/transparent buttons with `--danger` text). Avoid the default warm-beige + terracotta cliché (`#F4F1EA + #A8421E`) unless requested by the brand.
-
-## Figure-ground scarcity & conditional roles
-
-By default, any composition rests on the universal law of **figure-ground scarcity**: a dominant quiet neutral canvas (or contract paper/brand ground) plus **0 to ~10% of ONE focal accent (`--accent`)** used sparingly. Pure monochrome or print-style compositions with 0% chromatic accent are equally valid.
-
-- **Primary focal accent (`--accent`, `--accent-on`) & soft tint (`--accent-soft`):** give `--accent` crisp clarity while keeping the canvas quiet and uncrowded. `--accent-soft` (`color-mix(in oklch, var(--accent) 12%, transparent)`) is an optional quiet tint of that same accent for selected rows, active ranges, or focus bands (never for body text). Keep at most ONE solid high-contrast button per action group.
-- **Conditional secondary color (`--accent-2`) — NOT mandatory:** do not invent a second chromatic accent just to fill a palette. Add `--accent-2` or categorical series colors only when real informational necessity demands distinguishing independent data series, streams, or opposing poles.
-- **Conditional semantic signals (`--danger`, `--warn`, `--success`) — NOT mandatory:** use status colors only when the interface reports real system states, validations, or critical incidents (where an incident must stand out from calm nominal rows); omit them from editorial, print, or brand pages that carry no live status.
-- **Dark contrast masses (`.on-dark`):** treat full-width dark bands or inverted anchor slabs as a rare dramatic device when the subject truly warrants contrast, never as an obligatory default on light/airy compositions.
+   - **Transparent inner regions:** charts, KPI summaries, logs, specs, and button footers inside `--surface` use `background: transparent` with hairline `1px solid var(--border)` dividers. Reserve `--surface-2` strictly for functional wells (`thead`, switch tracks, code blocks); never paint nested blocks back to `--bg`.
+   - **Dark contrast masses (`.on-dark`):** reserve full-width inverted bands for rare dramatic emphasis, not as a mandatory default.
 
 ## Contrast minimums
 
@@ -46,9 +37,9 @@ Run these as gates, not goals:
 
 | Pair | Minimum |
 |---|---|
-| Body text (≤16 px) on background | **4.5:1** |
-| Large text (>18 px or 14 px bold) | **3:1** |
-| UI components against adjacent surfaces | **3:1** |
+| Normal text (<24 px regular, or <18.66 px bold) on background | **4.5:1** |
+| Large text (≥24 px regular or ≥18.66 px bold, per WCAG 2.1/2.2) | **3:1** |
+| UI components and graphical objects against adjacent surfaces | **3:1** |
 
 When the brand color clashes (low-contrast indigo on light background is
 common), darken the accent to a `600`-level shade for text use; reserve
@@ -87,8 +78,8 @@ Always name tokens by **purpose**, never by hue:
   AI-slop tell. The active `DESIGN.md` provides `--accent`; use it. If
   the brief truly needs indigo, make the user say so explicitly. If
   your `DESIGN.md` encodes indigo as `--accent`, that is intentional —
-  the linter only flags hardcoded hex, so `var(--accent)` uses are
-  unaffected even when the resolved color happens to be `#6366f1`.
+  `scripts/tokens.mjs` only flags hardcoded literals outside `:root`, so
+  `var(--accent)` passes cleanly.
 - **Two-stop "trust" gradient** (purple → blue, blue → cyan, etc.) on a
   hero is the second most reliable tell. A flat surface + one
   type-driven hierarchy beats it every time.

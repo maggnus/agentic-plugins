@@ -4,14 +4,13 @@ description: |
   Kanban / task board with columns (To do / In progress / In review / Done),
   draggable-looking cards, assignee avatars, swimlanes, and a top filter
   bar. Use when the brief mentions "kanban", "task board", "sprint board",
-  "trello", "看板".
+  "trello".
 triggers:
   - "kanban"
   - "task board"
   - "sprint board"
   - "trello"
   - "jira board"
-  - "看板"
 craft:
   mode: prototype
   platform: desktop
@@ -44,7 +43,4 @@ Produce a single-screen kanban board.
 
 ## Output contract
 
-```
-<artifact identifier="kanban-board" type="text/html" title="Sprint Board">
-<!doctype html>...</artifact>
-```
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

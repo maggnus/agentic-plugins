@@ -9,8 +9,6 @@ triggers:
   - "animation philosophy"
   - "component design"
   - "invisible details"
-  - "界面哲学"
-  - "设计工程"
 craft:
   mode: prototype
   surface: web

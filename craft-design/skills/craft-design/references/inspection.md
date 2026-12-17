@@ -3,48 +3,110 @@
 ## Complete verification and repair
 
 Use `verify.mjs FILE --state STATE --width 1440,390 --fit` for a responsive
-single-screen artifact (default heights 900 and 844). Omit --fit when scrolling
-is intended: ordinary pages are captured in full by default. Explicit --at keeps
-a targeted capture; --fit keeps the viewport. It runs strict theme checks and render inspection, then validates
-the source and PNG hashes before reporting a pass. It returns current counts,
-per-frame reports, a bounded diagnostic list and the exact repeatCommand.
-Read the saved summary.json for any omitted diagnostics. Repair confirmed causes
-and repeat the full command after edits; inspect **EVERY** new PNG (every width `frame-*.png`, **ALL** 1:1 viewport strips `frame-*-s*.png`, and every state capture `frame-dark-*.png` and `state-tab-*-<width>.png` on each width). A previously
-passing width may regress after a shared style change. Never copy an old PNG or
-count into the final delivery. `technicalPassed` covers mandatory technical checks (`unchanged`, zero `checkFailures`, `tokenWarnings`, `renderErrors`, and all requested frames). `passed` also requires zero `unresolvedReviews` (`reviewResolved: true`); `clean` requires zero `renderReviews` altogether. When `technicalPassed` is true but `unresolvedReviews > 0`, `verify.mjs` returns `passed: false`, `status: 'needs-review'`, and exit code `1`. Fix review defects in the layout, or supply `--resolutions FILE` (`version: 1`, matching `sourceSha256`, `items: [{ code, width?, state?, selector?, resolution: 'false-positive'|'source-exception'|'verified-after-scroll', rationale (>= 15 chars), evidence (>= 10 chars) }])` (`state` defaults to `'default'`; set `'dark-theme'` or `'tab-N'` to resolve findings in non-default states). Stale `sourceSha256` invalidates all resolutions, and `false-positive` is rejected for mobile/tablet `small-target` (`<= 768px`), `hover-contrast-loss`, and `competing-solid-actions`. In `--stage full` without `--at`, `verify.mjs` also automatically verifies declared `[data-theme="dark"]` states and up to 6 inactive tabs (`stateCoverage`, `stateFrames`). `status` separates `passed`, `needs-review`, `failed` (confirmed technical findings) and `incomplete` (missing evidence or tool failure).
+single-screen artifact (default heights 900 and 844). Omit `--fit` when scrolling
+is intended: ordinary pages are captured in full by default, and long scrolling
+pages also emit overlapping **1:1 viewport strips** (`frame-*-s1.png`,
+`frame-*-s2.png`, …) with per-strip hashes and `uncoveredIntervals` so fine
+typography and SVG details can be audited at true 1:1 pixel scale. Explicit `--at`
+keeps a targeted capture; `--fit` keeps the viewport. `verify.mjs` runs strict
+theme checks and render inspection in a shared Chromium session, then validates
+source, PNG and strip hashes before reporting a pass. It returns current counts,
+per-frame reports, a bounded diagnostic list and the exact `repeatCommand`.
+
+Read the saved `summary.json` for any omitted diagnostics. Repair confirmed causes
+and repeat the full command after edits; inspect **EVERY** new PNG (every width
+`frame-*.png`, **ALL** 1:1 viewport strips `frame-*-s*.png`, and every state
+capture `frame-dark-*.png` and `state-tab-*-<width>.png` on each width). A
+previously passing width may regress after a shared style change. Never copy an
+old PNG or count into the final delivery.
+
+Findings are split into three severities:
+
+- **`error` (blocking):** objective render, layout, accessibility-name, image,
+  truncation or contract/scenario failures; fail `technicalPassed` (`status: 'failed'`, exit 1).
+- **`review` (blocking until fixed or resolved):** objective visual or interaction
+  defects (`text-contrast`, `possible-occlusion`, `small-target`,
+  `bloated-mobile-header`, `hover-contrast-loss`, `competing-solid-actions`,
+  `broken-theme-toggle`, `tab-keyboard-navigation`, `internal-horizontal-scroll`,
+  `svg-label-overlap`, `svg-label-collision`, runtime errors). When
+  `technicalPassed` is true but `unresolvedReviews > 0`, `verify.mjs` returns
+  `passed: false`, `status: 'needs-review'`, and exit code `1`.
+- **`advisory` (non-blocking):** compositional and aesthetic heuristics
+  (`primitive-svg`, `card-grid-monotony`, `sunken-inner-surface`,
+  `weak-surface-separation`, `canvas-bleed-through`, `flat-hierarchy`,
+  `cramped-uppercase`, and `capture-truncated` when 1:1 `strips` are emitted).
+  They never fail `passed`, never require `--resolutions`, and serve as
+  visual-review cues alongside the PNGs.
+
+`technicalPassed` covers mandatory technical checks (`unchanged`, zero
+`checkFailures`, `tokenWarnings`, `renderErrors`, and all requested frames).
+`passed` also requires zero `unresolvedReviews` (`reviewResolved: true`); `clean`
+requires zero `renderReviews` altogether. Fix review defects in the layout, or
+supply `--resolutions FILE` (`version: 1`, matching `sourceSha256`,
+`items: [{ code, width, selector, state?, resolution: 'false-positive'|'source-exception'|'verified-after-scroll', rationale|reason (>= 15 chars), evidence? (>= 10 chars) }]`;
+`state` defaults to `'default'`, set `'dark-theme'` or `'tab-N'` for non-default
+states). `evidence` (`>= 10 chars`) is required for `'source-exception'` and
+`'verified-after-scroll'` (and optional for `'false-positive'`, where
+`rationale`/`reason` alone suffices; if provided on `false-positive`, it must
+still be `>= 10 chars`). Both `width` and `selector` (for element-level
+findings) are required so one entry cannot bulk-waive every element or viewport
+of a code. Stale `sourceSha256` fails before browser work; targeted
+`false-positive` resolutions with explicit `width`, exact `selector`, and
+`rationale`/`reason` are accepted, while bulk waivers omitting `width` or
+`selector` are rejected. In `--stage full` without `--at`, `verify.mjs` also
+verifies declared `[data-theme="dark"]` states and up to 6 inactive tabs
+(`stateCoverage`, `stateFrames`). For `state-tab-*` captures on long pages, 1:1
+strips are automatically scoped to the switched tab region (`--strips-near-click`),
+while baseline `frame-*` and `frame-dark-*` captures keep full-page strips. When
+no visible `[data-theme-toggle]` control is found, dark mode is activated by
+setting `data-theme="dark"` on `<html>`, so dynamic theme-label scripts should
+observe `<html>` attribute changes (`MutationObserver`) or mark their toggle
+button with `data-theme-toggle`. `status` separates `passed`, `needs-review`,
+`failed` (confirmed technical findings) and `incomplete` (missing evidence or tool
+failure).
 A warning exit is a quality result, not a tool failure. Neither boolean proves
 visual quality or content. `coverage` states the scope explicitly; each frame's
 `capture` records image dimensions, document height and whether the whole document
-was captured. A full capture exceeding the image height limit is an error and
-requires explicit captures/review of the remaining sections. Never remove content
-or merely switch to --at to claim full coverage. Preserve the incomplete full
-report, take additional --at captures, and state that the complete page was
+was captured. When a full capture exceeds the image height limit,
+`capture-truncated` is emitted as `advisory` if 1:1 viewport `strips` are
+generated (with `uncoveredIntervals` recorded for any remaining sections) and as
+a blocking `error` only when no `strips` are present; in either case, inspect
+the strips and capture any uncovered sections explicitly. Never remove content
+or merely switch to `--at` to claim full coverage. Preserve the incomplete full
+report, take additional `--at` captures, and state that the complete page was
 reviewed through multiple images rather than a single full verification. Internal
 scroll regions are reported separately: a full document canvas does not capture
 their offscreen contents. Capture their relevant states explicitly.
 
 `tokens.mjs check FILE --width 1440,390 --strict --json` returns structured theme
-evidence. Check responsive widths together. A token with no visible matched
-consumer at one width, and an observed binding at another requested width, is
-recorded as inactive there rather than broken. An overridden visible consumer,
-unknown stylesheet applicability, or no observed effect anywhere still warns.
-This is a conservative heuristic; it does not prove every consumer follows a
-token. Matching values alone do not make distinct semantic tokens duplicates;
-browser defaults are not copied author values. A complete, unchanged bundled
-:root scale is recognized by its declarations: unused values in that scale are
-recorded in `exceptions` with a normalized token-map hash and all matching systems, not as warnings.
-Matching definitions do not prove which file was the source.
-Additional or changed author tokens still undergo the ordinary checks. This is
-not automatic recognition of arbitrary project/imported scales; preserve those
-sources and report unresolved source-contract exceptions explicitly.
+evidence. Check responsive widths together. It supports both self-contained HTML
+themes (`/* tokens:start */ ... /* tokens:end */`) and **local project CSS**
+linked via relative `<link rel="stylesheet" href="...">` inside the artifact or
+project directory (distinct from untrusted external CSS CDNs flagged by
+`external-css`; only allowlisted font CDNs are permitted). A token with no visible
+matched consumer at one width, and an observed binding at another requested width,
+is recorded as inactive there rather than broken; tokens bound exclusively to
+dynamic pseudo-class states (`:hover`, `:focus-visible`, `:active`, `:disabled`,
+`:invalid`) or inactive media blocks are deferred rather than flagged as
+`mutation-no-effect`, and zero-width invisible borders (`border: 0`) do not trigger
+`possible-duplicate`. An overridden visible consumer, unknown stylesheet
+applicability, or no observed effect anywhere still warns. This is a conservative
+heuristic; it does not prove every consumer follows a token. Matching values alone
+do not make distinct semantic tokens duplicates; browser defaults are not copied
+author values. Bundled design-system scales remain protected in `exceptions` even
+when key brand tokens (such as `--accent` or `--font-*`) are adapted for the brief;
+custom author tokens still undergo the ordinary checks. Preserve project/imported
+scales and report unresolved source-contract exceptions explicitly.
 
 `node <skill>/scripts/inspect.mjs <file-or-url> --width 1440,390`
 
 This uses shot.mjs's browser, viewport, clicks and capture. Each PNG has a JSON
 report with the input, frame/state, source hash (local files), rendered-HTML hash,
-PNG hash, findings and coverage limits. It does not modify the source. The hash
-of the entry file does not include linked resources. Non-file URLs have no local source
-hash. Dynamic content may change during a capture; this is not an atomic export.
+PNG hash, findings and coverage limits. It does not modify the source. For local
+HTML files, `sourceSha256` (`computeSourceDigest`) includes both the entry file
+and its linked local relative CSS/JS assets (bounded by project root; remote
+URLs are excluded). Non-file URLs have no local source hash. Dynamic content may
+change during a capture; this is not an atomic export.
 
 Use `--height`, `--out`, `--full`, `--at` and repeated `--click` as with shot.mjs.
 `--out` is a PNG filename, not a directory. `--mode auto` preserves the default:
@@ -199,7 +261,14 @@ node <skill>/scripts/inspect.mjs design/export/index.html --width 390 --height 8
   (`stroke-width >= 2` with opaque stroke).
 - **text-contrast / small-target:** review findings. Contrast uses computed solid
   backgrounds; images, gradients, effects, interaction states and intended target
-  spacing need visual/platform review.
+  spacing need visual/platform review. `small-target` checks interactive controls
+  (`< 44×44px` on `<= 768px`) and excludes inline text links (`<a href>` with
+  `display: inline` inside flowing paragraphs/text blocks, matching the WCAG 2.5.8
+  Inline exception).
+- **advisory findings:** non-blocking compositional cues (such as surface
+  separation, card-grid repetition, SVG primitive density, or hierarchy heuristics)
+  recorded separately from blocking `errors` and `reviews`; inspect them visually
+  on the PNGs without chasing synthetic metrics.
 - **fonts:** requested CSS families and the actual Chromium font usage for up to
   48 distinct family/weight/style/script samples. Compare these with the contract.
   Family aliases and fallback glyphs are legitimate, so differing names alone
@@ -207,10 +276,13 @@ node <skill>/scripts/inspect.mjs design/export/index.html --width 390 --height 8
 
 Findings include viewport-relative bounds and stable `data-craft-id` where present;
 use them to inspect the affected area. Full-page captures still measure the
-original viewport. Read the report's limitations: no claims about unexamined
-iframes, shadow roots, pseudo-elements, canvas or SVG text. Pointer-transparent
-overlays and small glyph clipping can escape geometric checks. Content correctness,
-hierarchy, suitability and all relevant interaction states still need review.
+original viewport, while long pages emit 1:1 viewport `strips` (`frame-*-s*.png`)
+for full-resolution visual review. Read the report's limitations: no claims about
+unexamined iframes, shadow roots, pseudo-elements, canvas, or SVG text
+semantics/contrast (geometric checks inspect SVG `<text>` label overlap and
+border/line collisions only). Pointer-transparent overlays and small glyph
+clipping can escape geometric checks. Content correctness, hierarchy, suitability
+and all relevant interaction states still need review.
 
 Do not announce "everything verified" from a clean JSON report. State what was
 measured, what was viewed, and what remains unverified. Fix evidence-backed issues,

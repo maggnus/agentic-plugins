@@ -15,8 +15,6 @@ triggers:
   - "essay"
   - "manifesto"
   - "long-form poster"
-  - "杂志海报"
-  - "报纸版式"
 craft:
   featured: 0.02
   mode: prototype
@@ -77,13 +75,4 @@ Sunday paper. Long-form, deliberate, type-driven.
 
 ## Output contract
 
-Emit between `<artifact>` tags:
-
-```
-<artifact identifier="poster-slug" type="text/html" title="Poster Title">
-<!doctype html>
-<html>...</html>
-</artifact>
-```
-
-One sentence before the artifact, nothing after.
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

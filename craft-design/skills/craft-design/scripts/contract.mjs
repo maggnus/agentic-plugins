@@ -134,8 +134,9 @@ export async function waitForExpectations(send, contract) {
     ]).finally(() => clearTimeout(timer));
     if (response) results = response;
     const waitedMs = Date.now() - start;
-    if (!response || waitedMs >= timeout) return { waitedMs, timedOut: true, results };
+    if (!response) return { waitedMs, timedOut: true, results };
     if (results.every(r => r.pass)) return { waitedMs, timedOut: false, results };
+    if (waitedMs >= timeout) return { waitedMs, timedOut: true, results };
     await new Promise(ok => setTimeout(ok, Math.min(100, timeout - waitedMs)));
   }
 }

@@ -63,6 +63,17 @@ with the brief, then confirm any ambiguity in the image itself. A model reader i
 a proxy, not a user study or an objective taste judge. Do not add this step to
 every simple artifact or equate a clean scenario report with visual quality.
 
+## Closed-loop design-system workflow
+
+`craft-design` bridges exploration and production code through one shared token contract—no hand conversion or guessed token names:
+
+1. **Ingest:** import W3C Design Tokens (DTCG), Style Dictionary or plain JSON into a theme (`tokens.mjs import … --out tokens.css`), or inspect/bind an existing repository stylesheet directly with `--project-css` (for both `tokens.mjs check` and `verify.mjs`).
+2. **Synchronize across screens:** keep one `tokens.css` as the source of truth across related HTML artifacts via `tokens.mjs sync tokens.css screen1.html screen2.html`, render brand specs with `brand-kit.mjs`, and inspect paired frames live in `preview.mjs` (using `design.json` for multi-screen boards).
+3. **Export to production:** once verified, emit production-ready artifacts directly from the verified HTML or `tokens.css` with `tokens.mjs export <source> --format <css|dtcg|tailwind-v4> [--out FILE] [--project-css]`:
+   - `css` — deterministic standalone `:root` and `[data-theme="dark"]` / `[data-theme="light"]` tokens;
+   - `dtcg` — W3C Design Tokens JSON (`$value`, `$type`, dark mode in `$extensions["craft-design"].modes.dark`) that round-trips cleanly back through `tokens.mjs import`;
+   - `tailwind-v4` — `:root` / `[data-theme="dark"]` theme tokens plus `@theme inline { ... }` mapped to Tailwind v4 namespaces (`--color-*`, `--font-*`, `--radius-*`, `--spacing-*`, `--shadow-*`) for direct drop-in use in Tailwind v4 / Next / Nuxt / Vite projects.
+
 ## Learn from confirmed changes
 
 Specific element feedback fixes that artifact, not the global design system. A conversation is not authorization to

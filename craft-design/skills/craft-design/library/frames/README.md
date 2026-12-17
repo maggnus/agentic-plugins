@@ -7,15 +7,11 @@ snippet that renders a device shell and embeds its inner screen via an
 
 ## Why these exist
 
-The mobile-app skill has a one-screen iPhone frame baked into its seed
-template. That covers ~80% of mobile prototypes. These shared frames cover
-the remaining 20%:
+Mobile and web screen artifacts in `craft-design` are built as clean, full-bleed responsive HTML with zero fake OS chrome baked inside. When a presentation specifically requires an outer device shell around an existing screen, compose these frames externally so the shell can always be removed without modifying the screen:
 
-- **Multi-screen flows** — three iPhones side by side showing onboarding 1
-  / 2 / 3.
+- **Single-screen presentation** — wrap a full-bleed `390×844` mobile screen inside an iPhone or Pixel frame for stakeholder review.
+- **Multi-screen flows** — three phones side by side showing onboarding 1 / 2 / 3.
 - **Multi-device sets** — desktop + tablet + phone of the same product.
-- **Future skills** — \`watch-app\`, \`tablet-app\`, \`tv-app\` can reuse
-  these without re-inventing the chrome.
 
 ## Files
 

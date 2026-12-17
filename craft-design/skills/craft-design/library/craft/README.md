@@ -1,18 +1,19 @@
 # Craft references
 
 Brand-agnostic craft knowledge. Each file is a small, dense rulebook on one
-dimension of professional UI craft (typography, color, motion, …). Skills
-opt into the references they need; the daemon injects only the requested
-ones into the system prompt above the active skill body.
+dimension of professional UI craft (typography, color, motion, accessibility,
+forms, states, RTL, UX laws). Skills opt into the references they need, and
+`scripts/craft-guide.mjs` delivers the core craft stack plus any entry-specific
+requirements into the preparation packets.
 
-## Why a fourth axis next to skills, templates, and design systems
+## How library axes fit together
 
 | Axis | Scope | Example |
 |---|---|---|
-| `skills/` | Functional capabilities invoked while doing work | `design-brief`, `brand-extract`, `imagegen` |
-| `design-templates/` | Packaged artifact shapes | `saas-landing`, `dashboard`, `pricing-page` |
-| `design-systems/` | Brand package: prose, token contract, and optional rich resources | `linear-app`, `apple`, `notion` |
-| `craft/` | **Universal** craft knowledge — true regardless of brand | letter-spacing rules, figure-ground color scarcity, anti-AI-slop |
+| `skills/` | Artifact templates, functional workflows, and craft methodologies | `saas-landing`, `dashboard`, `mobile-app`, `brand-extract` |
+| `design-systems/` | Curated brand packages (`DESIGN.md` + `tokens.css`) | `linear-app`, `apple`, `stripe`, `atelier-zero` |
+| `frames/` | Optional outer device-chrome wrappers (`?screen=...`) | `iphone-15-pro.html`, `macbook.html` |
+| `craft/` | **Universal** craft knowledge — true regardless of brand | letter-spacing rules, contrast floors, WCAG baseline, anti-AI-slop |
 
 `DESIGN.md` tells the agent which colors and fonts a brand uses. `craft/`
 tells the agent the universal rules a competent designer applies on top —
@@ -20,14 +21,15 @@ e.g. ALL CAPS always needs ≥0.06em tracking, regardless of the brand.
 
 ## How a skill opts in
 
-Add a `craft.craft.requires` array to the skill's front-matter. Only the
-listed sections are injected, so a skill that needs only typography pays
-no token cost for color/motion content.
+Add a `craft.craft.requires` array to the skill's front-matter (`ENTRY.md`).
+`scripts/craft-guide.mjs` resolves these names from `catalog.tsv` (falling back
+to `ENTRY.md` front-matter) and delivers the matching `library/craft/<slug>.md`
+files alongside the core stack.
 
 ```yaml
 craft:
   craft:
-    requires: [typography, color, anti-ai-slop]
+    requires: [state-coverage, accessibility-baseline, laws-of-ux]
 ```
 
 Use the layered stack for editorial skills that require authored hierarchy
@@ -39,68 +41,41 @@ craft:
     requires: [typography, typography-hierarchy, typography-hierarchy-editorial]
 ```
 
-Allowed shipped values match the file names in this directory minus the `.md`
-extension. The runtime skips an absent file for compatibility, but repository
-authoring does not silently accept arbitrary values.
+Allowed values match the file names in this directory minus the `.md`
+extension. `scripts/check-package.mjs` verifies that every craft slug listed in
+`catalog.tsv` resolves to an existing `library/craft/<slug>.md` file.
 
-Run `pnpm lint:craft` after adding or changing `craft.craft.requires`. The
-repository guard reports unresolved slugs with their manifest paths, so typos
-cannot silently drop a craft section from the runtime prompt. If a slug is an
-intentional forward reference, list it in `craft/FUTURE_SECTIONS.md` until the
-matching `craft/<slug>.md` file ships.
-
-### Runtime compatibility and authoring failures
-
-The loader remains tolerant because externally installed or older bundles may
-reference a section that is unavailable in the current resource set. A missing
-optional paragraph must not make an otherwise usable runtime bundle fail.
-
-Checked-in content has a stronger contract: `pnpm lint:craft` and
-`pnpm guard` fail on malformed slugs and unresolved references. A deliberate
-forward reference is valid only when it is listed in
-`craft/FUTURE_SECTIONS.md`; this makes planned work explicit while preserving
-the runtime compatibility behavior.
-
-Note for skill authors arriving from older guidance: an earlier draft
-used `motion` as the future-slug placeholder. The shipped equivalent
-today is `animation-discipline`. Use that one if your skill emits
-motion.
+Note for authors arriving from older drafts: `motion` was renamed to
+`animation-discipline`.
 
 ### Enforcement levels
 
-Craft files mix auto-checked rules and guidance.
+Craft files mix auto-checked rules and author/reviewer guidance:
 
-- **Auto-checked.** Rules enforced by `scripts/tokens.mjs`, `scripts/inspect.mjs`, and `scripts/verify.mjs` (token bindings, contrast, hover contrast loss, competing solid actions, surface separation, SVG detail). `verify.mjs` blocks `passed: true` when technical checks fail or unresolved review findings remain.
-- **Guidance.** The rest. The agent reads the rules, reviewers apply them, the automated scripts don't check them.
-
-A purely behavioral craft file (state-coverage, animation-discipline) is guidance unless a specific rule is enforced by `scripts/inspect.mjs` or `scripts/tokens.mjs`.
+- **Auto-checked.** Rules enforced by `scripts/tokens.mjs`, `scripts/inspect.mjs`, and `scripts/verify.mjs` (token bindings, contrast floors, hover contrast loss, clipped text/controls, overflow, SVG label checks). `verify.mjs` blocks `passed: true` when technical checks fail or unresolved review findings remain.
+- **Guidance (manual audit).** Aesthetic, structural, and behavioral rules (anti-AI-slop, state-coverage, animation-discipline, laws-of-ux). The agent applies them during authoring and verifies them visually on 1:1 PNGs.
 
 ## Files
 
 | File | Section name | When to require |
 |---|---|---|
 | `typography.md` | `typography` | Any skill that emits typed content (~all skills) |
-| `typography-hierarchy.md` | `typography-hierarchy` | Any skill that emits typed content where hierarchy must feel authored, not assembled — especially surfaces with a strong entry point, varied levels, or intentional rhythm. Compose with `typography`. |
-| `typography-hierarchy-editorial.md` | `typography-hierarchy-editorial` | Skills whose primary artifact is a sustained reading surface: `blog-post`, `docs-page`, `digital-eguide`. Requires `typography` + `typography-hierarchy`. |
+| `typography-hierarchy.md` | `typography-hierarchy` | Any skill that emits typed content where hierarchy must feel authored, not assembled. Compose with `typography`. |
+| `typography-hierarchy-editorial.md` | `typography-hierarchy-editorial` | Skills whose primary artifact is a sustained reading or editorial surface: `blog-post`, `docs-page`, `magazine-poster`. Requires `typography` + `typography-hierarchy`. |
 | `color.md` | `color` | Any skill that emits styled output (~all skills) |
-| `anti-ai-slop.md` | `anti-ai-slop` | Marketing pages, landing pages, decks |
+| `anti-ai-slop.md` | `anti-ai-slop` | Marketing pages, landing pages, posters, product prototypes |
 | `state-coverage.md` | `state-coverage` | Any skill with stateful UI (dashboards, mobile apps, forms, list/table views) |
-| `animation-discipline.md` | `animation-discipline` | Any skill that ships motion: mobile apps, multi-screen flows, gamified UI, transitions, microinteractions |
+| `animation-discipline.md` | `animation-discipline` | Any skill that ships motion: mobile apps, multi-screen flows, transitions, microinteractions |
 | `accessibility-baseline.md` | `accessibility-baseline` | Any skill that ships interactive UI: dashboards, forms, mobile flows, anything with focus/labels/keyboard paths |
-| `rtl-and-bidi.md` | `rtl-and-bidi` | Any skill that ships localized text or layout: blogs, docs, financial tables, mobile apps, anything that may render Arabic / Hebrew / Persian |
+| `rtl-and-bidi.md` | `rtl-and-bidi` | Any skill that ships localized text or layout that may render Arabic, Hebrew, Persian, or Urdu |
 | `form-validation.md` | `form-validation` | Any skill whose primary artifact contains an interactive form: lead capture, sign-in, signup, settings, multi-step intake |
-| `laws-of-ux.md` | `laws-of-ux` | Any skill whose composition decisions hit named cognitive limits: pricing pages (Hick's, Choice Overload, Von Restorff), dashboards (Pareto, Selective Attention, Working Memory), onboarding (Goal-Gradient, Zeigarnik, Peak-End), modals (Fitts's, Tesler's). Sibling axis to the rendering-rule files above — covers what to compose, not how to render. |
+| `laws-of-ux.md` | `laws-of-ux` | Any skill whose composition decisions hit named cognitive limits: pricing pages, dashboards, onboarding, modals |
 
 **Partial-stateful skills.** A skill that's mostly static but contains an embedded form, data table, or query surface should opt in. State-coverage rules apply to the stateful component, not the whole page.
-
-Planned-but-unshipped slugs are recorded in
-[`FUTURE_SECTIONS.md`](FUTURE_SECTIONS.md); do not hard-code a second future
-list here.
 
 ## Attribution
 
 Craft content is adapted from the MIT-licensed
 [refero_skill](https://github.com/referodesign/refero_skill) project
-(© Refero Design), with edits to fit this library's house style and link
-back to the design tokens (`var(--accent)` etc.) instead of generic
-Tailwind hex values.
+(© Refero Design), curated and maintained directly inside `craft-design`
+with bindings to standard `:root` tokens (`var(--accent)` etc.).

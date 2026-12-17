@@ -13,8 +13,6 @@ triggers:
   - "email blast"
   - "product launch email"
   - "mjml"
-  - "邮件营销"
-  - "邮件模板"
 craft:
   mode: prototype
   platform: desktop
@@ -72,13 +70,4 @@ email body. Treat it like a marketing artifact: one big idea, one CTA.
 
 ## Output contract
 
-Emit between `<artifact>` tags:
-
-```
-<artifact identifier="email-slug" type="text/html" title="Email — Subject Line">
-<!doctype html>
-<html>...</html>
-</artifact>
-```
-
-One sentence before the artifact, nothing after.
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

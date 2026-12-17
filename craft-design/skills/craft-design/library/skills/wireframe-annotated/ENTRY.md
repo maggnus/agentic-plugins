@@ -8,7 +8,7 @@ description: |
   This is the "wireframe + redline spec" style — clean, flat, low-fidelity, NOT
   hand-drawn. Use when the brief asks for "annotated wireframe", "redline
   wireframe", "wireframe with spec", "lo-fi landing wireframe", "low fidelity",
-  "线框图", "标注线框", or "redline".
+  or "redline".
 triggers:
   - "annotated wireframe"
   - "redline"
@@ -16,8 +16,6 @@ triggers:
   - "lo-fi landing"
   - "wireframe"
   - "low fidelity"
-  - "标注线框图"
-  - "redline 标注"
 craft:
   mode: prototype
   platform: desktop
@@ -77,13 +75,4 @@ hand-drawn or scribbly.
 
 ## Output contract
 
-Emit between `<artifact>` tags:
-
-```
-<artifact identifier="wireframe-slug" type="text/html" title="Annotated Wireframe — Title">
-<!doctype html>
-<html>...</html>
-</artifact>
-```
-
-One sentence before the artifact, nothing after.
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

@@ -1,8 +1,9 @@
 ---
 name: saas-landing
 description: |
-  Single-page SaaS landing with hero, features, social proof, pricing, and CTA.
-  Respects the active DESIGN.md color/typography/layout tokens.
+  Single-page SaaS or product landing page with bespoke section architecture,
+  strong typographic hierarchy, and self-contained HTML/CSS. Respects the
+  active visual contract and DESIGN.md tokens.
   Trigger keywords: "saas landing", "marketing page", "product landing".
 triggers:
   - "saas landing"
@@ -36,91 +37,56 @@ craft:
       default: 3
       min: 0
       max: 6
-  parameters:
-    - name: hero_density
-      type: spacing
-      default: 96
-      range: [48, 200]
-    - name: accent_strength
-      type: opacity
-      default: 1.0
-      range: [0.5, 1.0]
   outputs:
     primary: index.html
   capabilities_required:
     - file_write
 ---
 
-> **craft-design adaptation.** Reuse engineering primitives (reset, responsive tokens, accessible controls) when helpful, but DO NOT copy a canned section sequence from `layouts.md` or freeze global classes when designing a bespoke subject. Derive section types, rhythm, tonal hierarchy (using whitespace, type scale, and hairline rules, and reserving `.on-dark` or tinted slabs only for rare dramatic contrast), and grid proportions from the subject's design spec, apply an economical palette (neutral canvas + one restrained focal `--accent`, adding extra colors only for distinct data or real alerts), vary section structures (tables, interactive tools, asymmetric splits) instead of repeating uniform 3-card grids, and keep every visual value bound to the `:root` theme.
+> **craft-design adaptation.** Derive section types, rhythm, tonal hierarchy (using whitespace, type scale, and hairline rules, reserving `.on-dark` or tinted slabs for rare dramatic contrast), and grid proportions from the subject's visual contract rather than a canned section sequence. Apply an economical palette (neutral canvas + one restrained focal `--accent`, adding extra colors only for distinct data or real alerts), vary section structures (tables, interactive tools, asymmetric splits) instead of repeating uniform card grids, and keep every visual value bound to the `:root` theme.
 
 # SaaS Landing Skill
 
-Produce a single-page SaaS landing. Agent, follow this workflow exactly.
+Produce a single-page, self-contained SaaS or product landing page (`index.html`).
 
-## 1. Read context
+## 1. Read the visual contract
 
-Before writing anything:
-- Read `DESIGN.md` in the current working directory. If missing, stop and ask for one.
-- Identify the color palette, typography tokens, and layout principles.
-- Note the "Agent Prompt Guide" section — it overrides any instruction here if they conflict.
+Before writing HTML:
+- Read the active `DESIGN.md` and `tokens.css` (or project brand / custom visual contract).
+- Map palette roles, display/body/mono fonts, spacing scale, and elevation posture into `:root` tokens inside `/* tokens:start */ ... /* tokens:end */`.
+- Respect any "Agent Prompt Guide" or brand posture rules in `DESIGN.md`—they take precedence over generic defaults.
 
-## 2. Plan sections
+## 2. Design the section architecture from the brief
 
-Required sections, in order:
-1. **Hero** — logo-or-wordmark, headline (tagline input), subhead (1–2 sentences), primary CTA, secondary CTA. Use the hero_density parameter as vertical padding in px.
-2. **Features** — 3–6 feature tiles. Each: icon, short title, 1–2 sentence body.
-3. **Social proof** — `proof_count` logos or testimonials. If 0, skip this section.
-4. **Pricing** — 2–3 tiers. Include only if `has_pricing` is true.
-5. **Footer CTA** — large accent-colored band with one-button call to action.
-6. **Footer** — minimal: links + copyright.
+Compose the section cadence around what helps a visitor decide—do not stamp out an identical 6-band template for every product:
+- **Opening hero**: clear focal thesis (short headline at display scale, concise subhead, one primary CTA + optional quiet secondary action) paired with a concrete product visual, live interactive preview, or structured specification.
+- **Evidence & capabilities**: vary structure across bands—asymmetric splits, comparison tables, interactive calculators/tabs, ruled specifications, or real product workflows rather than stacked uniform 3-card grids.
+- **Proof & pricing** (when relevant to the brief): grounded customer quotes/logos or concrete transparent pricing tiers with interactive billing toggle if applicable.
+- **Closing action & minimal footer**: repeat the primary CTA once at the end (never multiple competing primary buttons in the same viewport), followed by a crisp footer.
 
-## 3. Apply design system
+## 3. Apply tokens, typography, and restraint
 
-- All colors must come from DESIGN.md tokens. Do not invent hex values.
-- Typography: use the declared display font for headlines, body font for everything else.
-- Layout: respect the grid, max-width, and section spacing rules.
-- Components: use declared button/card/input patterns. Do not add shadows if DESIGN.md's Depth & Elevation says minimal.
-- Accent: use the accent color only once in the hero, once in the footer CTA, and for all links. Do not flood the page.
+- Bind every color, font, spacing, and radius to `:root` CSS variables—no stray hardcoded decorative hex values.
+- Let whitespace, type scale, and `1px solid var(--border)` hairlines carry structure; treat `.on-dark` or tinted bands as rare dramatic contrast rather than default stripes.
+- Reserve `--accent` for primary actions and key focal highlights; keep neutral canvas dominant (70–90%).
+- Keep display and body voices distinct unless the contract specifies a single utilitarian family, with reachable fonts and sensible system fallbacks.
 
-## 4. Write the file
+## 4. Write the self-contained file
 
 Output a single self-contained `index.html` with:
-- All CSS inlined in a `<style>` block in `<head>`.
-- System font fallbacks if DESIGN.md fonts aren't loadable from Google Fonts etc.
-- No external JS.
-- Semantic HTML (`<header>`, `<main>`, `<section>`, `<footer>`).
-- Each editable element tagged with `data-craft-id="<unique-slug>"` so the host app's comment mode can target it.
+- All CSS inline in `<style>` with `/* tokens:start */ ... /* tokens:end */`.
+- Plain inline JS only for real interactive controls (tabs, pricing toggles, interactive demos, form validation)—no external JS bundles.
+- Semantic HTML (`<header>`, `<nav>`, `<main>`, `<section>`, `<footer>`) and `data-craft-id="<unique-slug>"` on regions, headings, CTAs, and repeated items.
+- Intrinsic responsive grids (`repeat(auto-fit, minmax(min(100%, Npx), 1fr))`, `clamp()`) so `1440px`, `768px`, and `390px` all reflow cleanly with zero horizontal overflow.
 
 ## 5. Self-check
 
-Before finishing, verify:
-- [ ] All text is content-meaningful, not lorem ipsum (use product_name and tagline inputs; generate plausible specific copy for the rest).
-- [ ] No broken color references (every CSS color value is in DESIGN.md's palette or a valid alpha/fallback variant).
-- [ ] Responsive breakpoints match DESIGN.md's Responsive Behavior section.
-- [ ] The page looks good at 1440w, 768w, and 375w (mentally simulate).
-- [ ] Accent used no more than twice total.
+Before running `verify.mjs`, verify:
+- [ ] Every block carries concrete, subject-specific facts—no filler copy or invented vanity metrics.
+- [ ] All visual values resolve through `:root` tokens; no dead links or `href="#"` primary CTAs.
+- [ ] Section structures alternate cleanly; no two consecutive bands share the same card grid.
+- [ ] Desktop (`1440px`) and mobile (`390px`) layouts keep readable line lengths, crisp contrast, and `>= 44×44px` mobile touch targets.
 
-## 6. Done
+## Output contract
 
-Write only `index.html`. Do not generate a separate CSS file, JS file, or README.
-
----
-
-## For skill authors reading this as a reference
-
-This is a minimal but complete skill. Structure:
-
-```
-saas-landing-skill/
-├── SKILL.md    ← you are here
-└── assets/
-    └── base.html    (optional starter template; this skill doesn't use one)
-```
-
-Things to notice:
-- The `craft:` front-matter block is optional for Claude-Code-only compatibility, but adding it lights up the studio's typed inputs, sliders, preview metadata, and capability gating.
-- The workflow below the front-matter is plain Markdown that the agent reads as its system prompt.
-- DESIGN.md is treated as a collaborator, not an override. The skill gives the agent authority to override when the brief conflicts, but never to invent new tokens.
-- `data-craft-id` tagging is how we wire elements to comment mode. Skills that want comment-mode compatibility must annotate their output.
-
-See [`../../docs/skills-protocol.md`](../../docs/skills-protocol.md) for the full protocol.
+Write `index.html` directly to disk and verify it with `verify.mjs`.

@@ -26,7 +26,7 @@
  *   3. `--accent` is Framer Blue (`#0099ff`), the one-and-only chromatic
  *      move. DESIGN.md §2 forbids decorative use ("one-accent-color
  *      system"). Primary CTAs in Framer are SOLID WHITE, not blue —
- *      the components.html encodes that by using `#ffffff` as the
+ *      component styles encode that by using `#ffffff` as the
  *      primary button background, so `--accent` stays reserved for
  *      links, borders, focus rings, and the chromatic moments where
  *      blue actually appears.
@@ -114,7 +114,7 @@
    * Used in links, ring borders, focus rings, and badge tints.
    *
    * Primary CTAs in Framer are SOLID WHITE PILL on black, not blue.
-   * components.html encodes that pattern via `background: #ffffff`
+   * component styles encode that pattern via `background: #ffffff`
    * on the primary button, so `--accent` stays reserved for the
    * chromatic moments where blue actually appears. */
   --accent: #0099ff;                   /* Framer Blue */
@@ -153,7 +153,7 @@
 
   /* `--leading-tight: 0.95` sits at the Section-Display tier from
    * DESIGN.md §3. The most extreme 0.85 line-height is reserved for
-   * the display hero h1 (applied inline in components.html).
+   * the display hero h1 (applied inline in component styles).
    * `--tracking-display: -0.05em` is the em-relative form of
    * "-5.5px at 110px" — letter-spacing in em scales proportionally
    * with size, matching DESIGN.md §3's principle that tracking

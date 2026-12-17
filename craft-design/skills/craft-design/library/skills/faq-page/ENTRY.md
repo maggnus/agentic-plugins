@@ -11,8 +11,6 @@ triggers:
   - "help center"
   - "support page"
   - "Q&A"
-  - "常见问题"
-  - "帮助中心"
 craft:
   mode: prototype
   platform: desktop
@@ -74,17 +72,7 @@ Produce a single FAQ page with collapsible accordion sections, search, and categ
 
 ## Output contract
 
-Emit between `<artifact>` tags:
-
-```
-<artifact identifier="faq-page" type="text/html" title="FAQ Page">
-<!doctype html>
-<html>...</html>
-</artifact>
-```
-
-One sentence before the artifact, nothing after.
-
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.
 ## Example questions by category
 
 **Billing**

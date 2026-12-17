@@ -1,75 +1,50 @@
 # Anti-AI-slop rules
 
 Concrete, checkable rules that distinguish "designed by a human who has
-shipped product" from "default LLM output." Several rules below are
-auto-enforced by `scripts/tokens.mjs`, `scripts/inspect.mjs`, and
-`scripts/verify.mjs` — failing an enforced rule is not a style preference,
-it is a regression. The rest are guidance for agents and reviewers and are
-flagged inline as "(guidance, not auto-checked)" so the contract with the
-automated checks stays honest.
+shipped product" from "default LLM output."
+
+### Enforcement boundary (be honest about what scripts check)
+
+- **Auto-checked by scripts (`tokens.mjs`, `inspect.mjs`, `verify.mjs`):** hardcoded color/font/spacing/radius literals outside `:root`, undefined or unused tokens, broken variable mutations, WCAG contrast minimums (`4.5:1` / `3:1`), hover contrast drops, clipped text/controls, and viewport overflow.
+- **Author & visual-review audit (NOT auto-checked by scripts):** the seven aesthetic/content red flags below, placeholder CDNs, layout template monotony, and defensive simplification of diagrams. Catch these during visual review of rendered 1:1 PNGs before shipping.
 
 > Adapted from [refero_skill](https://github.com/referodesign/refero_skill)
-> (MIT), tightened to match this library's lint surface.
+> (MIT), calibrated to match craft-design's actual verification surface.
 
-## The seven cardinal sins
+## Seven visual & content red flags (P0 manual audit — must fix)
 
-These are the patterns the linter blocks at P0 (must-fix):
-
-1. **Default Tailwind indigo as accent** — exactly `#6366f1`, `#4f46e5`,
-   `#4338ca`, `#3730a3`, `#8b5cf6`, `#7c3aed`, `#a855f7`. The active
-   `DESIGN.md` or visual contract provides `--accent`; use it. Indigo is the
-   textbook AI tell (keep semantic tokens bound and checked via `scripts/tokens.mjs`).
+1. **Default Tailwind indigo as uncontracted accent** — `#6366f1`, `#4f46e5`,
+   `#4338ca`, `#3730a3`, `#8b5cf6`, `#7c3aed`, `#a855f7`. Use `--accent` from
+   the active `DESIGN.md` or visual contract. (Note: `tokens.mjs` catches
+   hardcoded hex outside `:root`, not an indigo value placed inside `:root`.)
 2. **Two-stop "trust" gradient on the hero** — purple→blue, blue→cyan,
-   indigo→pink. A flat surface + intentional type beats this every
-   time.
-3. **Emoji as feature icons** — `✨`, `🚀`, `🎯`, `⚡`, `🔥`, `💡`
-   inside `<h*>`, `<button>`, `<li>`, or `class*="icon"`. Use
-   1.6–1.8px-stroke monoline SVG with `currentColor`.
-4. **Sans-serif on display text when the seed binds a serif** — h1/h2
-   must use `var(--font-display)`, not a hardcoded Inter / Roboto /
-   `system-ui`.
+   indigo→pink. A clean surface + decisive typography beats it every time.
+3. **Emoji as functional icons** — `✨`, `🚀`, `🎯`, `⚡`, `🔥`, `💡` inside
+   headings, buttons, lists, or icon slots. Use 1.6–1.8px-stroke monoline SVG
+   with `currentColor`.
+4. **Generic sans-serif overriding a serif display contract** — `h1`/`h2` must
+   honour `var(--font-display)`, never falling back to hardcoded Inter, Roboto,
+   or `system-ui` when the contract calls for serif or a distinct display face.
 5. **Rounded card with a colored left-border accent** — the canonical
-   "AI dashboard tile" shape. Drop either the radius or the left
-   border.
-6. **Invented metrics** — "10× faster", "99.9% uptime", "3× more
-   productive". Either pull from a real source or use a labelled
-   placeholder.
+   "AI dashboard tile" cliché. Drop either the radius or the left accent bar.
+6. **Invented metrics** — "10× faster", "99.9% uptime", "3× more productive"
+   without a real source. Use real figures or an explicitly labelled placeholder.
 7. **Filler copy** — `lorem ipsum`, `feature one / two / three`,
-   `placeholder text`, `sample content`. An empty section is a design
-   problem to solve with composition, not by inventing words.
+   `placeholder text`, `sample content`. Cut empty sections instead of padding.
 
 ## Soft tells (P1 — should fix)
 
-- **Standard "Hero → Features → Pricing → FAQ → CTA" sequence with no
-  variation** *(guidance, not auto-checked)*. This is the AI-template
-  skeleton; introduce at least one unconventional section (testimonial
-  wall as full-bleed quote, pricing as comparison-against-status-quo,
-  an inline mini-product-demo).
-- **External placeholder image CDNs** (`unsplash.com`, `placehold.co`,
-  `placekitten.com`, `picsum.photos`). Fragile and obvious. Use bundled
-  assets, `scripts/images.mjs`, or inline SVG/CSS media frames.
-- **Hardcoded literals outside `:root`.** Tokens were not honoured (`scripts/tokens.mjs`).
-- **Competing solid action buttons or unfocused accent scatter.** Keep at
-  most one solid CTA per action group; let neutral surfaces carry 70–90% of
-  the canvas and reserve `--accent` for the primary focal point rather than
-  sprinkling solid fills everywhere.
-- **Chromatic noise and unmotivated multi-color** *(guidance, not
-  auto-checked)*. Adding a second accent (`--accent-2`), colored badges, or
-  status hues without genuine informational necessity (independent data
-  series or real system incidents) dilutes hierarchy.
-- **Defensive simplification** *(guidance, not auto-checked)*. Replacing
-  informative annotated diagrams, architectural plans, or rich charts with
-  empty cards, bare numbers, or stripped-down boxes merely to pass automated
-  checks easily. Preserve real structural detail and clean label placement.
+- **Monotonous "Hero → 3-card Features → Pricing → FAQ → CTA" skeleton** *(manual review)*. Vary section grammar: full-bleed pull quote, structured comparison table, ruled ledger, or an inline interactive tool.
+- **External placeholder image CDNs** (`unsplash.com`, `placehold.co`, `placekitten.com`, `picsum.photos`) *(manual review)*. Localize verified real images via `scripts/images.mjs` into `img/`, or compose deliberate art-directed placeholders.
+- **Hardcoded literals outside `:root`** *(auto-checked by `scripts/tokens.mjs`)*.
+- **Competing solid buttons or unmotivated multi-color scatter** *(manual review; hover/contrast auto-checked)*. Keep at most one solid CTA per action group; let neutral surfaces carry 70–90% of the canvas and reserve `--accent-2` / status hues for real data series or live incidents.
+- **Defensive simplification** *(manual review)*. Never replace informative annotated diagrams, architectural plans, or rich data charts with empty cards or bare numbers just to pass geometry checks easily.
 
 ## Polish tells (P2 — nice to fix)
 
-- **Sections without `data-craft-id`** — comment mode can't target them.
-- **Decorative blob / wave SVG backgrounds** *(guidance, not
-  auto-checked)* — meaningless geometry.
-- **Perfect symmetric layout with no visual tension** *(guidance, not
-  auto-checked)* — alternating density (one tight section, one
-  breathing section) reads as intentional.
+- **Sections without `data-craft-id`** — inspection reports and preview overlays rely on `data-craft-id` to target regions and repeated items.
+- **Decorative blob / wave SVG backgrounds** *(manual review)* — meaningless geometry.
+- **Uniform density across every section** *(manual review)* — alternating tight and breathing bands reads as authored rather than assembled.
 
 ## How to add soul without breaking the rules
 
@@ -81,10 +56,9 @@ should live in:
 - Voice and microcopy — a button that says "Start tracking" beats one
   that says "Get started".
 - One micro-interaction the user will remember — a button press that
-  moves 2px, a number that counts up.
-- One detail that could only have been put there by someone who used
-  the product (a subtle kbd shortcut hint, a status badge with
-  product-specific phrasing).
+  moves 2px, a live filter or calculated output that responds crisply.
+- One detail that could only belong to this product (a domain shortcut hint,
+  real operational units, or a status readout with product-specific phrasing).
 
 If a reviewer screenshots the artifact and someone outside the project
 can identify which product it's from — you have soul. If not, you

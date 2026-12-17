@@ -9,17 +9,17 @@ behave at every size.
 
 ## Type scale
 
-Use a mathematical modular scale (`1.200` Minor Third for operational consoles; `1.333–1.414` Perfect/Augmented Fourth for editorial and brand pages). Cap at 6–8 sizes per artifact and respect Gestalt proximity in vertical rhythm (`label→value < sibling gap < container padding < section rhythm`).
+Use a mathematical modular scale (`1.200` Minor Third for operational UI; `1.333–1.414` Perfect/Augmented Fourth for editorial and brand pages) and cap at 6–8 sizes per artifact.
 
-| Role | Range |
-|---|---|
-| Display | 48–72 px |
-| H1 | 32–48 px |
-| H2 | 24–32 px |
-| H3 | 20–24 px |
-| Body | 15–18 px |
-| Small | 13–14 px |
-| Caption | 11–12 px |
+| Role | Product UI range | Notes |
+|---|---|---|
+| Display (product UI) | 48–72 px | Editorial long-form uses `56–96 px` (`typography-hierarchy-editorial.md`); poster / landing heroes at 1440 px may scale higher (up to ~8× body) |
+| H1 | 32–48 px | Primary screen/section title |
+| H2 | 24–32 px | Section heading |
+| H3 | 20–24 px | Sub-section / card heading |
+| Body | 15–18 px | Reading baseline (`≥15 px` on mobile) |
+| Small | 13–14 px | Secondary labels, table cells |
+| Caption | 11–12 px | Metadata, eyebrows (`≥12 px` on screen) |
 
 ## Line height (leading)
 
@@ -43,8 +43,7 @@ collide.
 | Body (15–18 px) | `1.5`–`1.6` | `1.7`–`1.8` |
 
 The CJK floor has **no upper size tier**. It applies to every heading
-level, including the **cover / hero main title** — the single biggest
-headline on a deck's first slide. A Chinese cover title at 72 px,
+level, including the **poster or landing hero main title**. A Chinese hero title at 72 px,
 96 px, or larger, especially one split into multiple lines with
 `<br>`, is still CJK display text: set `line-height: 1.3`–`1.4` on
 it, never the Latin `1.0`–`1.2`. At 96 px a `1.05` leading makes the
@@ -89,34 +88,25 @@ disintegrating into letters.
 ## Font pairing
 
 - Maximum 2 typefaces per artifact (display + body, or one variable face
-  used at multiple weights).
-- Always declare a system fallback chain. If the active `DESIGN.md`
-  ships a webfont URL, the fallback must still produce a coherent look.
-- Choose an expressive typographic voice suited to the genre and medium: delicate serifs are welcome for print, cultural, and editorial work, while crisp engineered grotesks fit operational UIs. Load real webfonts supporting the document's script (e.g. Cyrillic subsets for Russian) and check 1:1 PNG screenshots so stroke weight and optical contrast remain legible at the rendered size and medium.
-- Never leave generic `Inter`, `Roboto`, `Arial`, or bare `system-ui` as
-  `--font-display` unless an external brand contract explicitly requires them —
-  even utilitarian dashboards should pair a distinct engineered grotesk with a
-  tabular monospace face (`font-variant-numeric: tabular-nums`).
+  used at multiple weights); add a tabular monospace (`font-variant-numeric: tabular-nums`) when displaying code, IDs, or dense numeric tables.
+- Always declare a coherent system fallback chain alongside any loaded webfont supporting the document's target script (e.g. Cyrillic subsets for Russian).
 
 ## Line length
 
-Limit body copy to **50–75 characters** per line. In CSS:
-`max-width: 65ch` is a safe default.
+Limit body copy to **50–75 characters** per line (`max-width: 65ch` is a safe default; editorial long-form tightens to `60–70ch`).
 
-## Three-weight system
+## Three-weight system (product UI vs. editorial)
 
-Most well-crafted UIs use exactly 3 weights:
+Most product UIs use exactly 3 weights:
 - **Read** (400 / 450) — body copy
 - **Emphasize** (510 / 550) — UI text, labels, navigation
-- **Announce** (590 / 600) — headlines, buttons
+- **Announce** (590 / 600) — product UI headlines, buttons
 
-Weight 700+ is rarely needed. If your design uses bold for "emphasis on
-emphasis," it likely lacks weight discipline elsewhere. For Cyrillic text,
-avoid shouting with `800/900` weights across headings, prices, and logos at once:
-prefer crisp `400–600` weights and add `+0.03–0.05` line-height over Latin
-baselines to open the dense vertical rhythm of Cyrillic stems.
+*Editorial exception:* sustained editorial and magazine display headlines often stay light or regular (`300–400`), carrying hierarchy through scale and whitespace instead of weight (see `typography-hierarchy-editorial.md`).
 
-## Common mistakes (lint these)
+Weight 700+ is rarely needed. For Cyrillic text, avoid shouting with `800/900` weights across headings, prices, and logos at once: prefer crisp `400–600` weights and add `+0.03–0.05` line-height over Latin baselines to open the dense vertical rhythm of Cyrillic stems.
+
+## Common mistakes (check before finishing)
 
 - ALL CAPS without `letter-spacing` ≥ `0.06em`.
 - Display text (≥32 px) without negative tracking (Latin only — see the CJK overrides).

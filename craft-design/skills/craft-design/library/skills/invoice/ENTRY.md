@@ -3,13 +3,11 @@ name: invoice
 description: |
   A printable invoice page — sender + recipient block, line items table,
   tax breakdown, totals, and payment instructions. Use when the brief
-  mentions "invoice", "bill", "billing statement", or "发票".
+  mentions "invoice", "bill", "billing statement".
 triggers:
   - "invoice"
   - "bill"
   - "billing statement"
-  - "发票"
-  - "账单"
 craft:
   mode: prototype
   platform: desktop
@@ -42,7 +40,4 @@ Produce a single-page printable invoice.
 
 ## Output contract
 
-```
-<artifact identifier="invoice-name" type="text/html" title="Invoice">
-<!doctype html>...</artifact>
-```
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

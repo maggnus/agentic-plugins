@@ -1,10 +1,10 @@
 ---
 name: web-prototype
 description: |
-  General-purpose desktop web prototype. Single self-contained HTML file built
-  by copying the seed `assets/template.html` and pasting section layouts from
-  `references/layouts.md`. Default for any landing / marketing / docs / SaaS
-  page when no more specific skill matches.
+  General-purpose desktop web prototype in a single self-contained HTML file.
+  Optional engineering primitives live in `assets/template.html` and
+  `references/layouts.md`. Default for any landing, marketing, docs, or SaaS
+  web page when no more specific skill matches.
 triggers:
   - "prototype"
   - "mockup"
@@ -24,80 +24,49 @@ craft:
     sections: [color, typography, layout, components]
 ---
 
-> **craft-design adaptation.** Reuse engineering primitives (reset, responsive tokens, accessible controls) when helpful, but DO NOT copy a canned section sequence from `layouts.md` or freeze global classes when designing a bespoke subject. Derive section types, rhythm, and grid proportions from the subject's design spec, apply an economical palette (neutral base + one restrained focal `--accent`, adding extra hues only for distinct data or real alerts, and expressing hierarchy through whitespace, typography, and hairline rules rather than dark or colored blocks alone), vary section structures (tables, interactive tools, asymmetric splits) instead of repeating uniform 3-card grids, and keep every visual value bound to the `:root` theme.
+> **craft-design adaptation.** Reuse engineering primitives (reset, responsive tokens, accessible controls) from `assets/template.html` or `references/layouts.md` only as optional building blocks—never copy a canned section sequence or freeze global classes when designing a bespoke subject. Derive section types, rhythm, typography, and grid proportions from the subject's visual contract, apply an economical palette (neutral base + one restrained focal `--accent`, adding extra hues only for distinct data or real alerts), vary section structures (tables, interactive tools, asymmetric splits) instead of repeating uniform card grids, and bind every visual value to `:root` tokens.
 
 # Web Prototype Skill
 
-Produce a single, self-contained HTML prototype using the bundled seed and layout library — **not** by writing CSS from scratch. The seed already encodes good defaults (typography, spacing, accent budget). Your job is to compose it.
+Produce a single, self-contained HTML web prototype (`index.html`) tailored to the brief and active visual contract.
 
 ## Resource map
 
 ```
 web-prototype/
-├── SKILL.md                ← you're reading this
+├── ENTRY.md                 ← you're reading this
 ├── assets/
-│   └── template.html       ← seed: tokens + class system + chrome (READ FIRST)
+│   └── template.html        ← optional starter primitives (reset, responsive tokens, accessible controls)
 └── references/
-    ├── layouts.md          ← 8 paste-ready section skeletons
-    └── checklist.md        ← P0/P1/P2 self-review
+    ├── layouts.md           ← optional section building blocks for reference
+    └── checklist.md         ← P0/P1/P2 self-review
 ```
 
 ## Workflow
 
-### Step 0 — Pre-flight (do this once before writing anything)
+### Step 1 — Ground in the visual contract
 
-1. **Read `assets/template.html` end-to-end** — at minimum through the `<style>` block. The class inventory at the top of `references/layouts.md` lists every class that must be defined there; if one is missing, add it to `<style>` rather than re-defining it inline on every section.
-2. **Read `references/layouts.md`** so you know which section skeletons exist. Don't write a section type that isn't covered — pick the closest layout and adapt.
-3. **Read the active DESIGN.md** (already injected into your system prompt). Map its colors to the six `:root` variables in the seed; don't introduce new tokens.
+Read the active `DESIGN.md` / `tokens.css` (or project brand / custom visual contract). Define the full `:root` token block inside `/* tokens:start */ ... /* tokens:end */` (palette, typography, scale, spacing, radii). You may borrow low-level reset or responsive utility primitives from `assets/template.html`, but adapt classes, typography, and layout geometry to the subject rather than freezing the starter's house style.
 
-### Step 1 — Prepare `index.html` from the seed
+### Step 2 — Plan a bespoke section rhythm
 
-Use `assets/template.html` as the seed for the canonical project file, normally `index.html`.
+Derive sections directly from the user's brief and content structure. Alternate structures across consecutive bands (hero, asymmetric split, ruled log list, comparison table, interactive configurator/tabs, pull quote, closing CTA)—avoid repeating identical card grids back to back. `references/layouts.md` provides optional markup sketches for common section types.
 
-Replace the six `:root` variables with the active design system's tokens. Replace the page `<title>` and the topnav brand.
+### Step 3 — Author concrete content & real imagery
 
-### Step 2 — Plan the section list
+- Replace every placeholder with concrete, subject-specific copy and real data; omit any section that has nothing specific to say.
+- **Real imagery, never remote hotlinks.** For named real-world referents, fetch/verify the real image into local `img/` and reference it relatively with matching intrinsic `width` and `height` (`object-fit: contain` or natural flow; `cover` only for intentionally croppable decoration). Never leave unlabeled `.ph-img` boxes as final imagery.
+- Wire real interactivity in plain JS (tabs, filters, toggles, forms with inline validation) wherever the prototype represents an interactive surface.
+- Add `data-craft-id="<unique-slug>"` to top-level sections, headings, primary controls, and repeated items.
 
-**Pick layouts before writing copy.** Default rhythms (from `layouts.md`):
+### Step 4 — Self-check & verify
 
-| Page kind | Default rhythm |
-|---|---|
-| Landing | 1 hero → 3 features → 4 stats *or* 5 quote → custom split → 6 cta |
-| Marketing / editorial | 1 hero-center → 7 log list → 6 cta |
-| Pricing | 1 hero-center → 8 comparison table → 6 cta |
-| Docs index | 1 hero-center → 7 log list (sections of docs) → 6 cta |
-
-State the chosen list in one sentence to the user *before* writing — they can redirect cheaply now and not after 200 lines of HTML.
-
-### Step 3 — Paste and fill
-
-For each chosen layout, copy the `<section>` block from `layouts.md` into `<main id="content">` of the project HTML. Replace bracketed `[REPLACE]` strings with real, specific copy from the user's brief. **No filler** — if a slot is empty, the section is the wrong choice; pick a different layout. Treat every `.ph-img` block as layout scaffolding and replace it when the section requires imagery, following the real-first rule below before self-checking.
-
-### Step 4 — Self-check
-
-Run through `references/checklist.md` top to bottom. Every P0 item must pass before you move on. P1 items should pass; P2 are bonus.
-
-### Step 5 — Write the project file
-
-Write the completed HTML to the canonical project file, normally `index.html`. Then send one short ordinary assistant summary naming the file and describing what's there. Do not output the full HTML source in chat.
-
-## Hard rules (the seed protects most of these — don't fight it)
-
-- **Single accent, used at most twice per screen.** Eyebrow + primary CTA is the default budget.
-- **Display font is serif** (Iowan Old Style / Charter / Georgia in the seed). Sans for body. Mono for numerics, captions, eyebrows.
-- **Real imagery, never remote hotlinks.** `.ph-img` is temporary layout scaffolding, not the default final treatment. For a named real-world referent, search/fetch the correct real image, copy it into the project, and reference it relatively; never generate, draw, or invent a substitute. For illustrative or atmospheric subjects, prefer suitable fetched real photography and use image generation only as a fallback. If no compliant asset can be acquired, keep an intentional labeled `.ph-img` and disclose the limitation in the delivery summary.
-- **Preserve real-image geometry.** Inspect each acquired image's intrinsic width and height, replace the entire `.ph-img` scaffold with an `<img class="content-img">`, and set matching `width` and `height` attributes. Never copy `.ph-img`, `.wide`, `.portrait`, or `.square` onto a real image. Content images must show the full frame; `object-fit: cover` is only for intentionally croppable decorative fills. The seed's `.content-img` rule bounds unusually tall or wide images to the viewport while keeping the other axis automatic.
-- **Mobile reflow already works** via the seed's media query at 920px. Don't break it by adding fixed widths.
-- **`data-craft-id` on every `<section>`** so comment mode can target it.
+Run through `references/checklist.md` (P0 items must pass), then run `verify.mjs` at `1440,390`:
+- Every decorative color, font, and spacing value resolves from `:root` tokens.
+- Display typography matches the subject's visual contract (serif, geometric sans, or engineered grotesk as appropriate—never default Inter/Roboto/Arial for display unless contracted).
+- Economical palette: quiet neutral canvas + one focal `--accent` (no purple/indigo AI-slop gradients or emoji feature icons).
+- Clean responsive reflow at `390px` and `1440px` with zero horizontal overflow and no `scrollIntoView()` calls.
 
 ## Output contract
 
-Filesystem runs use project files as the source of truth:
-
-```
-index.html
-```
-
-The studio derives the preview from the written project file. Do not also emit a source-code `<artifact>` block for the same generation turn.
-
-One short summary after writing the file. Nothing after.
+Write the completed self-contained HTML directly to the canonical project file (normally `index.html`) and verify it with `verify.mjs`.

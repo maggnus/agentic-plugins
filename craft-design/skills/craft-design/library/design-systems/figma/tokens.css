@@ -24,7 +24,7 @@
  *   - --tracking-display: -0.02em (-1.72px / 86px normalized).
  *   - --leading-tight: 1.00 (display hero line-height).
  *   - --radius-sm: 50px (pill — all interactive elements); pill = pill.
- *   - Focus: dashed 2px outline — encoded in components.html, not ring.
+ *   - Focus: dashed 2px outline — encoded in component styles, not ring.
  * ─────────────────────────────────────────────────────────────────── */
 
 :root {

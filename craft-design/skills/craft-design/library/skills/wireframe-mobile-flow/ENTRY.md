@@ -8,7 +8,7 @@ description: |
   couple of annotation callouts. Reads like an app flow pinned to a
   whiteboard before any pixels are committed. Use when the brief asks for
   "mobile wireframe", "app flow", "user flow wireframe", "lo-fi mobile",
-  "low fidelity", "线框图", "移动端线框", or "App 流程".
+  "low fidelity".
 triggers:
   - "mobile wireframe"
   - "app flow"
@@ -16,8 +16,6 @@ triggers:
   - "lo-fi mobile"
   - "wireframe"
   - "low fidelity"
-  - "移动端线框"
-  - "App 流程图"
 craft:
   mode: prototype
   platform: auto
@@ -83,13 +81,4 @@ scribbly) but keep the connectors and annotations loose and informal.
 
 ## Output contract
 
-Emit between `<artifact>` tags:
-
-```
-<artifact identifier="wireframe-slug" type="text/html" title="Wireframe — Title">
-<!doctype html>
-<html>...</html>
-</artifact>
-```
-
-One sentence before the artifact, nothing after.
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

@@ -1,25 +1,30 @@
 #!/usr/bin/env node
 // Dependency-free theme diagnostics. Node 22+, an installed Chromium browser.
-// check HTML [--width 1440,390] [--strict] | sync CSS HTML… | extract HTML [--out CSS]
+// check HTML [--width 1440,390] [--mode auto|desktop|mobile] [--theme dark|light] [--project-css] [--strict] [--json]
+// sync CSS HTML… | extract HTML [--out CSS]
+// export HTML|CSS --format css|dtcg|tailwind-v4 [--out FILE] [--project-css]
 // import JSON… [--dark JSON[,JSON]] [--map JSON] [--mapped-only] [--prefix name] [--dark-selector SEL] [--out CSS]
 // Exit: 0 completed (warnings allowed), 1 strict warnings, 2 input/runtime error,
 // 3 static checks completed but no browser available (strict warnings take priority).
-// Static analysis covers embedded styles and style attributes, not external CSS.
+// Static analysis covers embedded styles, style attributes and local project CSS.
 // Mutation reports observable computed-style changes, not proof of author intent.
 // import reads W3C Design Tokens (DTCG), Style Dictionary or plain nested JSON,
 // merges the files, resolves {a.b.c} aliases to var() and arithmetic to calc(),
 // and writes one theme: a :root registry plus a dark scope. Lost or invalid
 // values are errors (exit 2, nothing written), never silent.
 
-import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, mkdtempSync, rmSync, mkdirSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync, writeFileSync, mkdirSync, readdirSync, renameSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  launchBrowser, findBrowser, exitClean,
+  collectLocalAssets, computeSourceDigest,
+} from './cdp.mjs';
 
-const START = /^\/\*\s*tokens:start\s*\*\/$/;
-const END = /^\/\*\s*tokens:end\s*\*\/$/;
+const START = /^\/\*\s*tokens:start(?:\s+system=([a-z0-9_-]+))?\s*\*\/$/i;
+const END = /^\/\*\s*tokens:end\s*\*\/$/i;
+
 function maskCss(text, strings = false, comments) {
   let out = '', quote = '';
   for (let i = 0; i < text.length; i++) {
@@ -45,6 +50,46 @@ const entity = text => text.replace(/&(#x[\da-f]+|#\d+|quot|apos|amp|lt|gt);/gi,
   const n = name[1].toLowerCase() === 'x' ? parseInt(name.slice(2), 16) : Number(name.slice(1));
   return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : all;
 });
+
+// Extract custom-property names referenced inside JS string/template literals,
+// skipping JS comments and prefix decrement operators (e.g. --index).
+function extractScriptTokenRefs(js, definitions) {
+  const found = [];
+  let i = 0;
+  const scanString = (content) => {
+    for (const m of content.matchAll(/--[\w-]+/g)) {
+      if (/\$\{/.test(content.slice(m.index + m[0].length, m.index + m[0].length + 2))) {
+        for (const name of definitions.keys()) if (name.startsWith(m[0])) found.push(name);
+      } else {
+        found.push(m[0]);
+      }
+    }
+  };
+  while (i < js.length) {
+    const c = js[i], next = js[i + 1];
+    if (c === '/' && next === '/') {
+      const nl = js.indexOf('\n', i + 2);
+      i = nl < 0 ? js.length : nl + 1;
+    } else if (c === '/' && next === '*') {
+      const end = js.indexOf('*/', i + 2);
+      i = end < 0 ? js.length : end + 2;
+    } else if (c === '"' || c === "'" || c === '`') {
+      const quote = c;
+      const start = i + 1;
+      i++;
+      while (i < js.length) {
+        if (js[i] === '\\') { i += 2; continue; }
+        if (js[i] === quote) break;
+        i++;
+      }
+      scanString(js.slice(start, i));
+      i++;
+    } else {
+      i++;
+    }
+  }
+  return found;
+}
 
 // Find delimiters outside comments, quoted strings, functions and attribute
 // selectors. This deliberately stops short of implementing the CSS cascade.
@@ -102,17 +147,30 @@ function htmlParts(html) {
   return { styles, inline, svgColors, links, scripts };
 }
 
+function cssMarkerRange(css, baseOffset = 0) {
+  const comments = [];
+  maskCss(css, false, comments);
+  const starts = comments.filter(c => START.test(c.text));
+  const ends = comments.filter(c => END.test(c.text));
+  if (starts.length !== 1 || ends.length !== 1 || starts[0].index >= ends[0].index) return null;
+  const sysMatch = starts[0].text.match(START);
+  return {
+    start: baseOffset + starts[0].index + starts[0].text.length,
+    end: baseOffset + ends[0].index,
+    prefix: css.slice(0, starts[0].index),
+    marker: baseOffset + starts[0].index,
+    systemId: sysMatch?.[1]?.toLowerCase() ?? null,
+  };
+}
+
 export function themeRange(html, parts = htmlParts(html)) {
   const first = parts.styles[0];
   if (!first) throw new Error('no first <style> with tokens:start / tokens:end markers');
-  const comments = [];
-  maskCss(first.css, false, comments);
-  const starts = comments.filter(c => START.test(c.text)), ends = comments.filter(c => END.test(c.text));
-  if (starts.length !== 1 || ends.length !== 1 || starts[0].index >= ends[0].index) {
+  const range = cssMarkerRange(first.css, first.start);
+  if (!range) {
     throw new Error('first <style> must contain exactly one ordered tokens:start / tokens:end pair');
   }
-  return { start: first.start + starts[0].index + starts[0].text.length, end: first.start + ends[0].index,
-    prefix: first.css.slice(0, starts[0].index), marker: first.start + starts[0].index };
+  return range;
 }
 
 function declarations(css, offset, selector = '', inline = false) {
@@ -152,6 +210,8 @@ function declarations(css, offset, selector = '', inline = false) {
 const COLOR_NAMES = new Set(('aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen').split(' '));
 const COLOR_PROPERTY = /^(?:color|background(?:-.+)?|border(?:-.+)?|outline(?:-.+)?|(?:box|text)-shadow|fill|stroke|stop-color|flood-color|lighting-color|caret-color|accent-color|column-rule(?:-.+)?|text-decoration(?:-.+)?|scrollbar-color|filter)$/;
 const STYLE_PROPERTY = /^(?:font-family|font-size|border(?:-(?:top|bottom)-(?:left|right))?-radius|box-shadow)$/;
+const NON_COLOR_COMPOSITE_PROP = /^(?:box-shadow|text-shadow|filter|backdrop-filter|background-image)$/;
+const RADIUS_PROP = /^border(?:-(?:top|bottom)-(?:left|right))?-radius$/;
 
 function colorLiterals(value) {
   const cleaned = uncomment(value).replace(/url\((?:[^()"']|"[^"]*"|'[^']*')*\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gi, ' ');
@@ -169,9 +229,42 @@ function colorLiterals(value) {
   return found;
 }
 
+function isPureColorValue(rawValue) {
+  const clean = uncomment(rawValue).replace(/!important\s*$/i, '').trim();
+  if (!clean) return false;
+  if (/^#[\da-f]{3,8}$/i.test(clean)) return true;
+  const lower = clean.toLowerCase();
+  if (COLOR_NAMES.has(lower) || lower === 'transparent' || lower === 'currentcolor') return true;
+  const fnMatch = clean.match(/^(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark)\s*\(/i);
+  if (!fnMatch) return false;
+  const open = clean.indexOf('(');
+  let depth = 1, end = open + 1;
+  while (end < clean.length && depth) {
+    if (clean[end] === '(') depth++;
+    else if (clean[end] === ')') depth--;
+    end++;
+  }
+  return depth === 0 && end === clean.length;
+}
+
+function isCompositeNonColorValue(rawValue) {
+  const clean = uncomment(rawValue).replace(/!important\s*$/i, '').trim();
+  if (!clean) return false;
+  if (/\b(?:linear-gradient|radial-gradient|conic-gradient|repeating-linear-gradient|repeating-radial-gradient|repeating-conic-gradient|url|blur|drop-shadow|brightness|contrast|saturate|grayscale|sepia|hue-rotate|invert)\s*\(/i.test(clean)) {
+    return true;
+  }
+  // Box/text-shadow composite: starts with length offsets (or inset) alongside another value/color.
+  if (/^(?:inset\s+)?-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em)?\s+-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em)?\b/i.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
 // Token-bearing functions (var/calc/clamp/color-mix/relative colors) may derive
-// values. Standalone literal fragments alongside them still bypass the theme.
-function tokenExpression(value) {
+// values. Standalone literal fragments alongside them still bypass the theme,
+// except structural pill/circle radii (50% / 9999px) and token-bound box-shadow geometry.
+function tokenExpression(value, prop = '') {
+  const rawRefs = refs(value);
   let rest = uncomment(value).replace(/!important\s*$/i, '');
   for (let i = 0; i < rest.length;) {
     const m = rest.slice(i).match(/^[\w-]+\(/);
@@ -182,61 +275,196 @@ function tokenExpression(value) {
     if (refs(rest.slice(from, end)).length) { rest = rest.slice(0, from) + ' '.repeat(end - from) + rest.slice(end); i = end; }
     else i = end;
   }
+  if (RADIUS_PROP.test(prop)) {
+    rest = rest.replace(/(?:^|(?<=[\s,/]))(?:50%|100%|9999?(?:px|rem))(?=$|[\s,/])/gi, ' ');
+  }
+  if (prop === 'box-shadow' && rawRefs.length > 0) {
+    rest = rest.replace(/\binset\b|(?:^|(?<=[\s,/]))-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|%)?(?=$|[\s,/])/gi, ' ');
+  }
   return !rest.replace(/\b(?:inherit|initial|unset|revert|revert-layer|none|normal|transparent|currentColor)\b|\b0(?:\.0+)?(?:px|rem|em|%)?\b|[\s,/]/gi, '').trim();
 }
 
 let libraryScales;
-function preservedScale(decls, theme) {
-  if (!theme) return null;
-  // Only a complete, unchanged bundled :root scale earns this exception.
-  // A marker or a claimed system name is not evidence of provenance.
+let libraryScalesByName;
+function loadLibraryScales() {
+  if (libraryScales) return libraryScales;
   const normalize = value => uncomment(value).trim();
   const root = ds => new Map(ds.filter(d => d.selector === ':root' && d.prop.startsWith('--')).map(d => [d.prop, normalize(d.value)]));
-  if (!libraryScales) {
-    const directory = join(dirname(fileURLToPath(import.meta.url)), '../library/design-systems');
-    libraryScales = readdirSync(directory, { withFileTypes: true }).filter(d => d.isDirectory()).flatMap(d => {
+  const directory = join(dirname(fileURLToPath(import.meta.url)), '../library/design-systems');
+  libraryScales = [];
+  libraryScalesByName = new Map();
+  if (existsSync(directory)) {
+    for (const d of readdirSync(directory, { withFileTypes: true })) {
+      if (!d.isDirectory()) continue;
       const file = join(directory, d.name, 'tokens.css');
-      if (!existsSync(file)) return [];
+      if (!existsSync(file)) continue;
       const css = readFileSync(file, 'utf8'), values = root(declarations(css, 0));
-      return values.size ? [{system:d.name, sourceSha256:createHash('sha256').update(css).digest('hex'), values}] : [];
-    });
+      if (values.size) {
+        const entry = {
+          system: d.name,
+          sourceSha256: createHash('sha256').update(css).digest('hex'),
+          values,
+          tokenMapSha256: createHash('sha256').update(JSON.stringify([...values].sort())).digest('hex'),
+        };
+        libraryScales.push(entry);
+        libraryScalesByName.set(d.name.toLowerCase(), entry);
+      }
+    }
   }
-  const inside = root(decls.filter(d => d.start >= theme.start && d.start < theme.end));
-  const matches = libraryScales.filter(scale => [...scale.values].every(([name,value]) => inside.get(name) === value));
-  if (!matches.length) return null;
-  // Report matching definitions, not a guessed origin: several library systems
-  // intentionally share a scale despite differing comments and reference files.
-  const values = matches.sort((a,b)=>b.values.size-a.values.size)[0].values;
-  return { values, matchingSystems:matches.filter(scale=>JSON.stringify([...scale.values].sort())===JSON.stringify([...values].sort())).map(scale=>scale.system),
-    tokenMapSha256:createHash('sha256').update(JSON.stringify([...values].sort())).digest('hex') };
+  return libraryScales;
+}
+
+function preservedScale(decls, theme) {
+  if (!theme) return null;
+  const normalize = value => uncomment(value).trim();
+  const root = ds => new Map(ds.filter(d => d.selector === ':root' && d.prop.startsWith('--')).map(d => [d.prop, normalize(d.value)]));
+  const scales = loadLibraryScales();
+  if (!scales.length) return null;
+  const inside = root(decls.filter(d => !d.fromLocalCss && d.start >= theme.start && d.start < theme.end));
+  if (!inside.size) return null;
+
+  // 1. Exact unmodified library scale match.
+  const exactMatches = scales.filter(scale => [...scale.values].every(([name, value]) => inside.get(name) === value));
+  if (exactMatches.length) {
+    const best = exactMatches.sort((a, b) => b.values.size - a.values.size)[0];
+    const key = JSON.stringify([...best.values].sort());
+    return {
+      values: best.values,
+      matchingSystems: exactMatches.filter(scale => JSON.stringify([...scale.values].sort()) === key).map(scale => scale.system),
+      tokenMapSha256: best.tokenMapSha256,
+      adapted: false,
+    };
+  }
+
+  // 2. Explicit system marker /* tokens:start system=<id> */ with adapted brand tokens.
+  if (theme.systemId && libraryScalesByName.has(theme.systemId)) {
+    const scale = libraryScalesByName.get(theme.systemId);
+    let matchedNames = 0;
+    for (const name of scale.values.keys()) if (inside.has(name)) matchedNames++;
+    if (scale.values.size > 0 && matchedNames / scale.values.size >= 0.4) {
+      return {
+        values: scale.values,
+        matchingSystems: [scale.system],
+        tokenMapSha256: scale.tokenMapSha256,
+        adapted: true,
+        declaredSystem: scale.system,
+      };
+    }
+  }
+
+  // 3. Partial adaptation of a library scale (>= 60% variable-name overlap plus value confirmation).
+  const partialMatches = [];
+  for (const scale of scales) {
+    if (scale.values.size < 8) continue;
+    let matchedNames = 0, exactValues = 0;
+    for (const [name, value] of scale.values) {
+      if (inside.has(name)) {
+        matchedNames++;
+        if (inside.get(name) === value) exactValues++;
+      }
+    }
+    const nameRatio = matchedNames / scale.values.size;
+    if (nameRatio >= 0.6 && exactValues >= 3 && exactValues / scale.values.size >= 0.2) {
+      partialMatches.push({ scale, matchedNames, exactValues, nameRatio });
+    }
+  }
+  if (!partialMatches.length) return null;
+  partialMatches.sort((a, b) =>
+    b.exactValues - a.exactValues ||
+    b.matchedNames - a.matchedNames ||
+    b.scale.values.size - a.scale.values.size
+  );
+  const best = partialMatches[0];
+  const bestKey = JSON.stringify([...best.scale.values.keys()].sort());
+  const tied = partialMatches
+    .filter(m => m.exactValues === best.exactValues && m.matchedNames === best.matchedNames && JSON.stringify([...m.scale.values.keys()].sort()) === bestKey)
+    .map(m => m.scale.system);
+  return {
+    values: best.scale.values,
+    matchingSystems: tied,
+    tokenMapSha256: best.scale.tokenMapSha256,
+    adapted: true,
+  };
 }
 
 function pureReferences(value) {
   // A var() anywhere does not make the other shorthand slots or arithmetic
   // constants token-bound. Be conservative when examining coincident values.
-  let rest=value, from;
-  while((from=rest.indexOf('var('))>=0){
-    let end=from+4,depth=1;
-    for(;end<rest.length&&depth;end++){if(rest[end]==='(')depth++;else if(rest[end]===')')depth--;}
-    if(depth)return false;
-    rest=rest.slice(0,from)+rest.slice(end);
+  let rest = value, from;
+  while ((from = rest.indexOf('var(')) >= 0) {
+    let end = from + 4, depth = 1;
+    for (; end < rest.length && depth; end++) { if (rest[end] === '(') depth++; else if (rest[end] === ')') depth--; }
+    if (depth) return false;
+    rest = rest.slice(0, from) + rest.slice(end);
   }
-  return !rest.replace(/\b(?:inherit|initial|unset|revert|revert-layer|none|normal|transparent|currentColor)\b|\b0(?:\.0+)?(?:px|rem|em|%)?\b|[\s,/]/gi,'').trim();
+  return !rest.replace(/\b(?:inherit|initial|unset|revert|revert-layer|none|normal|transparent|currentColor)\b|\b0(?:\.0+)?(?:px|rem|em|%)?\b|[\s,/]/gi, '').trim();
 }
 
-export function inspectHtml(html) {
+export function inspectHtml(html, options = {}) {
+  const { sourceFile = null, baseDir = sourceFile ? dirname(resolve(sourceFile)) : null, projectCss = false } = options;
   const parts = htmlParts(html), warnings = [];
   const warn = (code, message, start = 0, selector = '') => warnings.push({ code, message, line: lineAt(html, start), selector });
-  let theme;
+
+  // Discover local relative CSS files when inspecting a file on disk.
+  const localCssFiles = [];
+  const localHrefSet = new Set();
+  if (sourceFile) {
+    const assets = collectLocalAssets(sourceFile, html, { projectCss });
+    for (const cssFile of assets.cssFiles) {
+      localCssFiles.push(cssFile);
+      localHrefSet.add(cssFile.href);
+    }
+  } else if (baseDir) {
+    const syntheticSource = join(baseDir, '__inline__.html');
+    const assets = collectLocalAssets(syntheticSource, html, { projectCss });
+    for (const cssFile of assets.cssFiles) {
+      localCssFiles.push(cssFile);
+      localHrefSet.add(cssFile.href);
+    }
+  }
+
+  const localCssDecls = [];
+  let localThemeFile = null;
+  let localThemeRange = null;
+  for (const cssFile of localCssFiles) {
+    const fileRange = cssMarkerRange(cssFile.content, 0);
+    if (fileRange && !localThemeRange) {
+      localThemeRange = fileRange;
+      localThemeFile = cssFile.relPath;
+    }
+    const parsed = declarations(cssFile.content, 0).map(d => ({
+      ...d,
+      fromLocalCss: true,
+      cssFile: cssFile.relPath,
+      inLocalTheme: Boolean(fileRange && d.start >= fileRange.start && d.start < fileRange.end),
+    }));
+    localCssDecls.push(...parsed);
+  }
+  const localRootVars = localCssDecls.filter(d => !d.ignored && d.prop.startsWith('--') && /(^|[\s>,]):root\b/.test(d.selector));
+
+  let theme = null;
+  let projectCssTheme = false;
   try {
     theme = themeRange(html, parts);
     if (theme.prefix.trim()) warn('theme-position', 'theme must begin the first <style>', theme.marker);
-  } catch (err) { warn('theme-markers', err.message); }
-  const decls = parts.styles.flatMap(s => declarations(s.css, s.start));
-  for (const s of parts.inline) decls.push(...declarations(s.value, s.start, s.selector, true).map(d => ({ ...d, start: s.start, svg: s.svg })));
-  const definitions = new Map(), used = new Set(), decorative = new Set();
+  } catch (err) {
+    if (localThemeRange || localRootVars.length > 0) {
+      projectCssTheme = true;
+    } else {
+      warn('theme-markers', err.message);
+    }
+  }
+
+  const htmlDecls = parts.styles.flatMap(s => declarations(s.css, s.start));
+  for (const s of parts.inline) htmlDecls.push(...declarations(s.value, s.start, s.selector, true).map(d => ({ ...d, start: s.start, svg: s.svg })));
+  const decls = [...htmlDecls, ...localCssDecls];
+
+  const definitions = new Map(), htmlDefinitions = new Map(), used = new Set(), decorative = new Set();
   for (const d of decls) {
-    if (d.prop.startsWith('--') && !definitions.has(d.prop)) definitions.set(d.prop, d);
+    if (d.prop.startsWith('--')) {
+      if (!definitions.has(d.prop)) definitions.set(d.prop, d);
+      if (!d.fromLocalCss && !htmlDefinitions.has(d.prop)) htmlDefinitions.set(d.prop, d);
+    }
     const uses = refs(d.value);
     uses.forEach(name => used.add(name));
     if (STYLE_PROPERTY.test(d.prop) || COLOR_PROPERTY.test(d.prop)) uses.forEach(name => decorative.add(name));
@@ -247,11 +475,7 @@ export function inspectHtml(html) {
   }
   // Scripts may set tokens by name, including built names such as `--flora-${c}`.
   for (const js of parts.scripts) {
-    for (const m of js.matchAll(/--[\w-]+/g)) {
-      if (/\$\{/.test(js.slice(m.index + m[0].length, m.index + m[0].length + 2))) {
-        for (const name of definitions.keys()) if (name.startsWith(m[0])) used.add(name);
-      } else used.add(m[0]);
-    }
+    for (const name of extractScriptTokenRefs(js, definitions)) used.add(name);
   }
   // Follow local aliases, including forward references, without treating every
   // geometric custom property (such as --columns: 3) as a design value.
@@ -260,35 +484,61 @@ export function inspectHtml(html) {
     for (const d of decls) if (decorative.has(d.prop)) refs(d.value).forEach(name => decorative.add(name));
   }
   let svgCount = parts.svgColors.reduce((sum, a) => sum + colorLiterals(a.value).length, 0);
-  for (const d of decls) {
+  for (const d of htmlDecls) {
     if (d.ignored) continue;
     for (const name of new Set(refs(d.value))) if (!definitions.has(name)) warn('undefined-token', `${name} is not declared in this HTML`, d.start, d.selector);
     if (theme && d.start >= theme.start && d.start < theme.end) continue;
     const colors = COLOR_PROPERTY.test(d.prop) || d.prop.startsWith('--') ? colorLiterals(d.value) : [];
     if (d.svg) svgCount += colors.length;
     else if (colors.length) warn('literal', `${d.prop}: literal color ${[...new Set(colors)].join(', ')}`, d.start, d.selector);
-    if ((STYLE_PROPERTY.test(d.prop) || decorative.has(d.prop)) && !tokenExpression(d.value) && !colors.length) {
+    if ((STYLE_PROPERTY.test(d.prop) || decorative.has(d.prop)) && !tokenExpression(d.value, d.prop) && !colors.length) {
       warn('literal', `${d.prop}: decorative value outside the theme (${d.value})`, d.start, d.selector);
     }
-    if (/^font$/.test(d.prop) && !tokenExpression(d.value)) warn('literal', 'font shorthand contains values outside the theme', d.start, d.selector);
+    if (/^font$/.test(d.prop) && !tokenExpression(d.value, d.prop)) warn('literal', 'font shorthand contains values outside the theme', d.start, d.selector);
   }
   // Alias cycles make every token in the chain invalid at computed-value time.
   const state = new Map();
   const visit = (name, trail) => {
     if (state.get(name) === 'done') return;
-    if (state.get(name) === 'open') { const d = definitions.get(name); warn('token-cycle', `alias cycle ${[...trail.slice(trail.indexOf(name)), name].join(' → ')}`, d.start, d.selector); return; }
+    if (state.get(name) === 'open') {
+      const d = definitions.get(name);
+      warn('token-cycle', `alias cycle ${[...trail.slice(trail.indexOf(name)), name].join(' → ')}`, d.fromLocalCss ? 0 : d.start, d.selector);
+      return;
+    }
     state.set(name, 'open');
     for (const ref of refs(definitions.get(name)?.value ?? '')) if (definitions.has(ref)) visit(ref, [...trail, name]);
     state.set(name, 'done');
   };
   for (const name of definitions.keys()) visit(name, []);
+
   const scale = preservedScale(decls, theme), exceptions = [];
-  const preserved = [...definitions].filter(([name,d]) => !used.has(name) && scale?.values.has(name) && d.start >= theme.start && d.start < theme.end);
-  if (preserved.length) exceptions.push({code:'preserved-system-scale', matchingSystems:scale.matchingSystems, tokenMapSha256:scale.tokenMapSha256, tokens:preserved.map(([name])=>name)});
-  const preservedNames = new Set(preserved.map(([name])=>name));
-  const unused = [...definitions].filter(([name]) => !used.has(name) && !preservedNames.has(name));
+  const preserved = theme
+    ? [...htmlDefinitions].filter(([name, d]) => !used.has(name) && scale?.values.has(name) && d.start >= theme.start && d.start < theme.end)
+    : [];
+  if (preserved.length) {
+    exceptions.push({
+      code: 'preserved-system-scale',
+      matchingSystems: scale.matchingSystems,
+      tokenMapSha256: scale.tokenMapSha256,
+      ...(scale.adapted ? { adapted: true } : {}),
+      ...(scale.declaredSystem ? { declaredSystem: scale.declaredSystem } : {}),
+      tokens: preserved.map(([name]) => name),
+    });
+  }
+  const preservedNames = new Set(preserved.map(([name]) => name));
+  const localOnlyUnused = [...definitions].filter(([name, d]) => d.fromLocalCss && !htmlDefinitions.has(name) && !used.has(name));
+  if (localOnlyUnused.length) {
+    exceptions.push({
+      code: 'project-css-registry',
+      files: localCssFiles.map(f => f.relPath),
+      ...(localThemeFile ? { themeFile: localThemeFile } : {}),
+      tokens: localOnlyUnused.map(([name]) => name),
+    });
+  }
+  const unused = [...htmlDefinitions].filter(([name]) => !used.has(name) && !preservedNames.has(name));
   if (unused.length) warn('unused-token', `${unused.length} token(s) declared but never referenced by var(): ${unused.slice(0, 40).map(([name]) => name).join(', ')}${unused.length > 40 ? `, … ${unused.length - 40} more` : ''}`, unused[0][1].start, unused[0][1].selector);
   if (svgCount) warn('svg-colors', `${svgCount} literal color occurrence(s) in SVG illustrations; review as one group`, parts.svgColors[0]?.start ?? 0, 'svg');
+
   const isAllowedFontStylesheet = href => {
     if (!href || typeof href !== 'string') return false;
     let u;
@@ -304,32 +554,39 @@ export function inspectHtml(html) {
     return false;
   };
   for (const link of parts.links) {
-    if (!isAllowedFontStylesheet(link.href ?? '')) warn('external-css', `linked CSS is not statically inspected: ${link.href ?? '(no href)'}`, link.start);
+    const href = link.href ?? '';
+    if (isAllowedFontStylesheet(href)) continue;
+    if (localHrefSet.has(href)) continue;
+    warn('external-css', `linked CSS is not statically inspected: ${href || '(no href)'}`, link.start);
   }
-  const registry = theme ? decls.filter(d => d.start >= theme.start && d.start < theme.end && d.prop.startsWith('--') && /(^|[\s>,]):root\b/.test(d.selector)) : [];
-  if (theme && !registry.length) warn('theme-registry', 'no :root token registry between the theme markers', theme.start);
+
+  const htmlRegistry = theme ? htmlDecls.filter(d => d.start >= theme.start && d.start < theme.end && d.prop.startsWith('--') && /(^|[\s>,]):root\b/.test(d.selector)) : [];
+  const localRegistry = localThemeRange
+    ? localCssDecls.filter(d => d.inLocalTheme && d.prop.startsWith('--') && /(^|[\s>,]):root\b/.test(d.selector))
+    : localRootVars;
+  const registry = [...htmlRegistry, ...localRegistry];
+  if (theme && !htmlRegistry.length && !localRegistry.length) warn('theme-registry', 'no :root token registry between the theme markers', theme.start);
+
   const usedByStyle = new Set();
   for (const d of decls) if (!d.ignored && !d.prop.startsWith('--')) refs(d.value).forEach(n => usedByStyle.add(n));
   for (const a of parts.svgColors) refs(a.value).forEach(n => usedByStyle.add(n));
   for (const js of parts.scripts) {
-    for (const m of js.matchAll(/--[\w-]+/g)) {
-      if (/\$\{/.test(js.slice(m.index + m[0].length, m.index + m[0].length + 2))) {
-        for (const name of definitions.keys()) if (name.startsWith(m[0])) usedByStyle.add(name);
-      } else usedByStyle.add(m[0]);
-    }
+    for (const name of extractScriptTokenRefs(js, definitions)) usedByStyle.add(name);
   }
   for (let prev = -1; prev !== usedByStyle.size;) {
     prev = usedByStyle.size;
     for (const d of decls) if (!d.ignored && d.prop.startsWith('--') && usedByStyle.has(d.prop)) refs(d.value).forEach(n => usedByStyle.add(n));
   }
   const tokens = [...new Set(registry.map(d => d.prop))].filter(name => usedByStyle.has(name));
+
   const classifyProp = prop => {
+    if (NON_COLOR_COMPOSITE_PROP.test(prop)) return null;
     if (prop === 'font-family') return 'font';
     if (prop === 'font-size' || prop === 'line-height') return 'text';
     if (prop === 'font-weight') return 'weight';
     if (prop === 'letter-spacing' || prop === 'word-spacing') return 'tracking';
     if (prop === 'opacity') return 'opacity';
-    if (/^border-(?:.*-)?radius$/.test(prop)) return 'radius';
+    if (RADIUS_PROP.test(prop)) return 'radius';
     if (/^(?:padding|margin|gap|row-gap|column-gap|inset|top|right|bottom|left|width|min-width|max-width|height|min-height|max-height)(?:-|$)/.test(prop)) return 'space';
     if (COLOR_PROPERTY.test(prop)) return 'color';
     return null;
@@ -364,9 +621,11 @@ export function inspectHtml(html) {
     if (kind) for (const ref of refs(d.value)) addUsage(ref, kind);
   }
   for (const a of parts.svgColors) for (const ref of refs(a.value)) addUsage(ref, 'color');
+
   const inferKindFromValue = (rawValue, candidateKinds) => {
     const clean = uncomment(rawValue).trim();
-    if (colorLiterals(clean).length || /\bcolor-mix\s*\(/i.test(clean)) return 'color';
+    if (!clean || isCompositeNonColorValue(clean)) return null;
+    if (isPureColorValue(clean)) return 'color';
     if (/["']/.test(clean) || /(?:^|,)\s*(?:sans-serif|serif|monospace|system-ui|ui-sans-serif|ui-serif|ui-monospace|cursive|fantasy)\b/i.test(clean)) return 'font';
     if (/^(?:[1-9]00|bold|normal|lighter|bolder)$/i.test(clean) && candidateKinds.has('weight')) return 'weight';
     if (/\d(?:\.\d+)?(?:px|rem|em|vw|vh|vmin|vmax|ch|ex|%)\b|\b(?:clamp|min|max|calc)\s*\(/i.test(clean)) {
@@ -379,13 +638,18 @@ export function inspectHtml(html) {
   };
   const tokenKinds = {};
   for (const name of tokens) {
+    const rawDef = definitions.get(name)?.value ?? '';
+    if (isCompositeNonColorValue(rawDef)) {
+      tokenKinds[name] = null;
+      continue;
+    }
     const counts = usageCounts.get(name);
     if (counts && counts.size === 1) {
       tokenKinds[name] = [...counts.keys()][0];
       continue;
     }
     const candidateKinds = new Set(counts ? counts.keys() : []);
-    const fromVal = inferKindFromValue(definitions.get(name)?.value ?? '', candidateKinds);
+    const fromVal = inferKindFromValue(rawDef, candidateKinds);
     if (fromVal && (!candidateKinds.size || candidateKinds.has(fromVal))) {
       tokenKinds[name] = fromVal;
       continue;
@@ -400,23 +664,45 @@ export function inspectHtml(html) {
   // A component variable with a copied literal is not a second semantic token.
   // Only theme definitions and aliases whose every definition derives from them
   // earn the same-value exemption. Literal shadowing outside the theme revokes it.
-  const registryNames = new Set(registry.map(d=>d.prop)), semantic = new Set();
-  for (let previous=-1; previous!==semantic.size;) {
-    previous=semantic.size;
+  const registryNames = new Set(registry.map(d => d.prop)), semantic = new Set();
+  const inThemeDef = d => d.fromLocalCss
+    ? (localThemeRange ? d.inLocalTheme : true)
+    : Boolean(theme && d.start >= theme.start && d.start < theme.end);
+  for (let previous = -1; previous !== semantic.size;) {
+    previous = semantic.size;
     for (const name of definitions.keys()) {
-      const ds=decls.filter(d=>d.prop===name);
-      if (ds.every(d=> {
-        const dependencies=refs(d.value);
-        return dependencies.length ? (registryNames.has(name) && d.start>=theme.start && d.start<theme.end || pureReferences(d.value)) && dependencies.every(ref=>semantic.has(ref))
-          : registryNames.has(name) && d.start>=theme.start && d.start<theme.end;
+      const ds = decls.filter(d => d.prop === name);
+      if (ds.every(d => {
+        const dependencies = refs(d.value);
+        return dependencies.length
+          ? ((registryNames.has(name) && inThemeDef(d)) || pureReferences(d.value)) && dependencies.every(ref => semantic.has(ref))
+          : registryNames.has(name) && inThemeDef(d);
       })) semantic.add(name);
     }
   }
-  return { warnings, tokens, tokenKinds, exceptions, semanticTokens:[...semantic] };
+  const localCssByUrl = {};
+  for (const f of localCssFiles) {
+    const realHref = pathToFileURL(f.path).href;
+    localCssByUrl[realHref] = f.content;
+    if (f.logicalPath && f.logicalPath !== f.path) {
+      const logicalHref = pathToFileURL(f.logicalPath).href;
+      if (logicalHref !== realHref) localCssByUrl[logicalHref] = f.content;
+    }
+  }
+  return {
+    warnings,
+    tokens,
+    tokenKinds,
+    exceptions,
+    semanticTokens: [...semantic],
+    localCssFiles: localCssFiles.map(f => f.relPath),
+    localCssByUrl,
+    projectCssTheme,
+  };
 }
 
 // Serialized into the page, so keep this function self-contained.
-async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = {}) {
+async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = {}, localCssByUrl = {}) {
   const semantic = new Set(semanticTokens);
   const root = document.documentElement, original = root.getAttribute('style');
   const freeze = document.createElement('style');
@@ -430,11 +716,56 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
   // remains a consumer even when overridden: that is precisely a broken binding
   // mutation must detect. Unknown rules/selectors keep the warning, never waive it.
   const uses = value => [...value.matchAll(/var\(\s*(--[\w-]+)/g)].map(m => m[1]);
-  const aliases = new Map(), consumers = [], hiddenStateConsumers = [], authored = new WeakMap();
+  const aliases = new Map(), consumers = [], hiddenStateConsumers = [], interactiveConsumers = [], authored = new WeakMap();
   let applicabilityKnown = true;
   const applicabilityLimits = new Set();
   const visibleConsumer = el => el.getClientRects().length > 0 || [...el.querySelectorAll('*')].some(child => child.getClientRects().length > 0);
   const hiddenByState = el => Boolean(el.closest('[hidden], dialog:not([open]), [aria-hidden="true"]'));
+
+  const INTERACTIVE_PSEUDO = /:(?:hover|focus-visible|focus-within|focus|active|disabled|enabled|checked|indeterminate|user-invalid|user-valid|invalid|valid|visited|target|placeholder-shown|autofill|open|read-only|read-write|required|optional|in-range|out-of-range)(?![\w-])/i;
+  const DEFERRED_PSEUDO_EL = /::(?:placeholder|selection|backdrop|file-selector-button)(?![\w-])/i;
+  const DEFERRED_MEDIA = /\b(?:print|prefers-reduced-motion|prefers-contrast|forced-colors|min-width|max-width|width|min-height|max-height|orientation|aspect-ratio)\b/i;
+
+  const splitSelectors = text => {
+    const out = [];
+    let cur = '', quote = '', parens = 0, brackets = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (c === '\\' && i + 1 < text.length) { cur += c + text[++i]; continue; }
+      if (quote) { cur += c; if (c === quote) quote = ''; continue; }
+      if (c === '"' || c === "'") { quote = c; cur += c; continue; }
+      if (c === '(') parens++;
+      else if (c === ')') parens = Math.max(0, parens - 1);
+      else if (c === '[') brackets++;
+      else if (c === ']') brackets = Math.max(0, brackets - 1);
+      else if (c === ',' && !parens && !brackets) {
+        if (cur.trim()) out.push(cur.trim());
+        cur = '';
+        continue;
+      }
+      cur += c;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  };
+
+  const collectDeferredStyle = style => {
+    let hasProperty = false;
+    for (const prop of style) {
+      const dependencies = uses(style.getPropertyValue(prop));
+      if (prop.startsWith('--')) {
+        if (dependencies.length) aliases.set(prop, [...(aliases.get(prop) ?? []), ...dependencies]);
+      } else {
+        hasProperty = true;
+        if (dependencies.length) interactiveConsumers.push(dependencies);
+      }
+    }
+    if (hasProperty) {
+      const rawDeps = uses(style.cssText);
+      if (rawDeps.length) interactiveConsumers.push(rawDeps);
+    }
+  };
+
   const collect = (style, matches) => {
     for (const el of matches) {
       const entries = authored.get(el) ?? [];
@@ -462,19 +793,62 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
       else if (isHiddenState) hiddenStateConsumers.push(uses(style.cssText));
     }
   };
-  const rules = list => {
+
+  const rules = (list, deferredMedia = false) => {
     for (const rule of list) {
-      if (rule instanceof CSSMediaRule && !matchMedia(rule.conditionText).matches) continue;
+      if (rule instanceof CSSMediaRule) {
+        if (!matchMedia(rule.conditionText).matches) {
+          if (DEFERRED_MEDIA.test(rule.conditionText)) rules(rule.cssRules, true);
+          continue;
+        }
+        rules(rule.cssRules, deferredMedia);
+        continue;
+      }
       if (rule instanceof CSSSupportsRule && !CSS.supports(rule.conditionText)) continue;
       if (rule instanceof CSSStyleRule) {
-        try {
-          const selector = rule.selectorText.replace(/(^|,)\s*(?=::(?:before|after|marker)\b)/g, '$1*').replace(/::(?:before|after|marker)\b/g, '');
-          collect(rule.style, [...document.querySelectorAll(selector)]);
+        if (deferredMedia) {
+          collectDeferredStyle(rule.style);
+          continue;
         }
-        catch (error) { applicabilityKnown = false; applicabilityLimits.add(error.message); }
-      } else if (rule instanceof CSSImportRule) { applicabilityKnown = false; }
-      else if (rule.cssRules && !(rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || rule instanceof CSSLayerBlockRule || rule instanceof CSSKeyframesRule)) applicabilityKnown = false;
-      if (rule.cssRules && !(rule instanceof CSSKeyframesRule)) rules(rule.cssRules);
+        const parts = splitSelectors(rule.selectorText);
+        const activeParts = [], interactiveParts = [];
+        for (const part of parts) {
+          if (INTERACTIVE_PSEUDO.test(part) || DEFERRED_PSEUDO_EL.test(part)) interactiveParts.push(part);
+          else activeParts.push(part);
+        }
+        if (activeParts.length) {
+          try {
+            const selector = activeParts.join(', ').replace(/(^|,)\s*(?=::(?:before|after|marker)\b)/g, '$1*').replace(/::(?:before|after|marker)\b/g, '');
+            collect(rule.style, [...document.querySelectorAll(selector)]);
+          } catch (error) { applicabilityKnown = false; applicabilityLimits.add(error.message); }
+        }
+        if (interactiveParts.length) {
+          let baseMatched = false;
+          for (const part of interactiveParts) {
+            if (/:target\b|::(?:selection|backdrop)\b/i.test(part)) { baseMatched = true; break; }
+            const stripped = part
+              .replace(/::[a-z-]+/gi, '')
+              .replace(new RegExp(INTERACTIVE_PSEUDO.source, 'gi'), '')
+              .trim() || '*';
+            try {
+              if (document.querySelector(stripped)) { baseMatched = true; break; }
+            } catch {
+              baseMatched = true;
+              break;
+            }
+          }
+          if (baseMatched) collectDeferredStyle(rule.style);
+        }
+      } else if (rule instanceof CSSImportRule) {
+        if (rule.styleSheet) {
+          try { rules(rule.styleSheet.cssRules, deferredMedia); } catch (error) { applicabilityKnown = false; applicabilityLimits.add(error.message); }
+        } else {
+          applicabilityKnown = false;
+        }
+      } else if (rule.cssRules && !(rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || rule instanceof CSSLayerBlockRule || rule instanceof CSSKeyframesRule)) {
+        applicabilityKnown = false;
+      }
+      if (rule.cssRules && !(rule instanceof CSSKeyframesRule) && !(rule instanceof CSSMediaRule)) rules(rule.cssRules, deferredMedia);
     }
   };
   const isAllowedFontStylesheet = href => {
@@ -493,8 +867,32 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
   };
   for (const sheet of document.styleSheets) {
     if (sheet.href && isAllowedFontStylesheet(sheet.href)) continue;
-    if (sheet.disabled || sheet.media.mediaText && !matchMedia(sheet.media.mediaText).matches) continue;
-    try { rules(sheet.cssRules); } catch (error) { applicabilityKnown = false; applicabilityLimits.add(error.message); }
+    if (sheet.disabled) continue;
+    const mediaText = sheet.media?.mediaText || '';
+    const isDeferredSheet = Boolean(mediaText && !matchMedia(mediaText).matches);
+    if (isDeferredSheet && !DEFERRED_MEDIA.test(mediaText)) continue;
+    try {
+      rules(sheet.cssRules, isDeferredSheet);
+    } catch (error) {
+      const cleanHref = sheet.href ? sheet.href.split(/[?#]/)[0] : '';
+      let fallbackCss = localCssByUrl[sheet.href] ?? localCssByUrl[cleanHref];
+      if (fallbackCss === undefined && cleanHref) {
+        try { fallbackCss = localCssByUrl[new URL(cleanHref).href]; } catch {}
+      }
+      if (fallbackCss !== undefined) {
+        try {
+          const parsed = new CSSStyleSheet();
+          parsed.replaceSync(fallbackCss);
+          rules(parsed.cssRules, isDeferredSheet);
+        } catch (parseErr) {
+          applicabilityKnown = false;
+          applicabilityLimits.add(parseErr.message);
+        }
+      } else {
+        applicabilityKnown = false;
+        applicabilityLimits.add(error.message);
+      }
+    }
   }
   for (const el of document.querySelectorAll('[style]')) collect(el.style, [el]);
   for (const el of document.querySelectorAll('svg *')) for (const attr of el.attributes) {
@@ -507,24 +905,100 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
   });
   const label = el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : el.getAttribute('data-craft-id') ? `[data-craft-id="${el.getAttribute('data-craft-id')}"]` : el.classList.length ? '.' + [...el.classList].slice(0, 2).join('.') : '');
   const logicalProperties = (el, property) => {
-    const css=getComputedStyle(el), vertical=/^(vertical|sideways)-/.test(css.writingMode), rtl=css.direction==='rtl';
-    const inlineStart=vertical ? ((css.writingMode==='sideways-lr')!==rtl?'bottom':'top') : rtl?'right':'left';
-    const opposite={left:'right',right:'left',top:'bottom',bottom:'top'};
-    const blockStart=vertical?(css.writingMode.endsWith('-lr')?'left':'right'):'top';
-    const sides={'inline-start':inlineStart,'inline-end':opposite[inlineStart],'block-start':blockStart,'block-end':opposite[blockStart]};
-    const side=property.match(/^(margin|padding|border)-(top|right|bottom|left)(-color)?$/);
-    if(side){
-      const logical=Object.keys(sides).find(key=>sides[key]===side[2]), axis=logical.split('-')[0], prefix=side[1];
-      return side[3]?[`${prefix}-${logical}-color`,`${prefix}-${logical}`,`${prefix}-${axis}-color`,`${prefix}-${axis}`]:[`${prefix}-${logical}`,`${prefix}-${axis}`];
+    const css = getComputedStyle(el), vertical = /^(vertical|sideways)-/.test(css.writingMode), rtl = css.direction === 'rtl';
+    const inlineStart = vertical ? ((css.writingMode === 'sideways-lr') !== rtl ? 'bottom' : 'top') : rtl ? 'right' : 'left';
+    const opposite = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
+    const blockStart = vertical ? (css.writingMode.endsWith('-lr') ? 'left' : 'right') : 'top';
+    const sides = { 'inline-start': inlineStart, 'inline-end': opposite[inlineStart], 'block-start': blockStart, 'block-end': opposite[blockStart] };
+    const side = property.match(/^(margin|padding|border)-(top|right|bottom|left)(-color)?$/);
+    if (side) {
+      const logical = Object.keys(sides).find(key => sides[key] === side[2]), axis = logical.split('-')[0], prefix = side[1];
+      return side[3] ? [`${prefix}-${logical}-color`, `${prefix}-${logical}`, `${prefix}-${axis}-color`, `${prefix}-${axis}`] : [`${prefix}-${logical}`, `${prefix}-${axis}`];
     }
-    const corner=property.match(/^border-(top|bottom)-(left|right)-radius$/);
-    if(corner){
-      const edges=new Set(corner.slice(1)), block=edges.has(blockStart)?'start':'end', inline=edges.has(inlineStart)?'start':'end';
+    const corner = property.match(/^border-(top|bottom)-(left|right)-radius$/);
+    if (corner) {
+      const edges = new Set(corner.slice(1)), block = edges.has(blockStart) ? 'start' : 'end', inline = edges.has(inlineStart) ? 'start' : 'end';
       return [`border-${block}-${inline}-radius`];
     }
     return [];
   };
-  const suspectBinding = (el, property, token) => (authored.get(el) ?? []).some(style => {
+  const isInvisibleBorderOrOutlineColor = (el, property) => {
+    const bm = property.match(/^border-(top|right|bottom|left)-color$/);
+    if (bm) {
+      const cs = getComputedStyle(el);
+      const st = cs.getPropertyValue(`border-${bm[1]}-style`);
+      const w = parseFloat(cs.getPropertyValue(`border-${bm[1]}-width`)) || 0;
+      return st === 'none' || st === 'hidden' || w === 0;
+    }
+    if (property === 'outline-color') {
+      const cs = getComputedStyle(el);
+      const st = cs.getPropertyValue('outline-style');
+      const w = parseFloat(cs.getPropertyValue('outline-width')) || 0;
+      return st === 'none' || st === 'hidden' || w === 0;
+    }
+    return false;
+  };
+  const colorNames = new Set(('aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen').split(' '));
+  const stripVarCalls = val => {
+    let rest = val, from;
+    while ((from = rest.indexOf('var(')) >= 0) {
+      let end = from + 4, depth = 1;
+      for (; end < rest.length && depth; end++) {
+        if (rest[end] === '(') depth++;
+        else if (rest[end] === ')') depth--;
+      }
+      if (depth) return val;
+      rest = rest.slice(0, from) + ' ' + rest.slice(end);
+    }
+    return rest;
+  };
+  const hasColorLiteral = text => {
+    const cleaned = text.replace(/url\((?:[^()"']|"[^"]*"|'[^']*')*\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gi, ' ');
+    for (const m of cleaned.matchAll(/#[\da-f]{3,8}\b|[-\w]+/gi)) {
+      const word = m[0].toLowerCase();
+      if (word[0] === '#' || colorNames.has(word)) return true;
+      if (/^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)$/.test(word) && /^\s*\(/.test(cleaned.slice(m.index + word.length))) return true;
+    }
+    return false;
+  };
+  const hasNonZeroLength = text => {
+    for (const m of text.matchAll(/(?<![\w.-])-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|vw|vh|dvh|svh|lvh|vmin|vmax|ch|ex|%|cm|mm|in|pt|pc|cqw|cqh|cqi|cqb)\b/gi)) {
+      if (parseFloat(m[0]) !== 0) return true;
+    }
+    return false;
+  };
+  const splitCssTokens = val => {
+    const out = [];
+    let cur = '', depth = 0, quote = '';
+    for (let i = 0; i < val.length; i++) {
+      const c = val[i];
+      if (quote) { cur += c; if (c === '\\' && i + 1 < val.length) cur += val[++i]; else if (c === quote) quote = ''; continue; }
+      if (c === '"' || c === "'") { quote = c; cur += c; continue; }
+      if (c === '(') { depth++; cur += c; continue; }
+      if (c === ')') { depth = Math.max(0, depth - 1); cur += c; continue; }
+      if (/\s/.test(c) && !depth) { if (cur) { out.push(cur); cur = ''; } continue; }
+      cur += c;
+    }
+    if (cur) out.push(cur);
+    return out;
+  };
+  const isAutoMarginDecl = (declProp, targetProp, val) => {
+    if (!/\bauto\b/i.test(val)) return false;
+    if (/^margin-(?:left|right|inline-start|inline-end)$/.test(declProp) || declProp === 'margin-inline') return true;
+    if (declProp === 'margin') {
+      const parts = splitCssTokens(val);
+      if (parts.length === 1) return parts[0].toLowerCase() === 'auto';
+      const slot = targetProp === 'margin-top' ? parts[0]
+        : targetProp === 'margin-right' ? (parts[1] ?? parts[0])
+        : targetProp === 'margin-bottom' ? (parts[2] ?? parts[0])
+        : targetProp === 'margin-left' ? (parts[3] ?? parts[1] ?? parts[0])
+        : null;
+      return slot ? slot.toLowerCase() === 'auto' : true;
+    }
+    return false;
+  };
+  const COMPOSITE_SHORTHAND = /^(?:border(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?(?:-color)?|outline|background|box-shadow|margin|padding|gap|text-decoration)$/;
+  const suspectBinding = (el, property, token, kind) => (authored.get(el) ?? []).some(style => {
     const shorthands = property.startsWith('font-') || property === 'line-height' ? ['font']
       : /^(row|column)-gap$/.test(property) ? ['gap']
       : /^(margin|padding)-/.test(property) ? [property.split('-')[0]]
@@ -532,13 +1006,22 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
       : property.startsWith('border-') && property.endsWith('-radius') ? ['border-radius']
       : property === 'text-decoration-color' ? ['text-decoration']
       : property === 'background-color' ? ['background'] : property.startsWith('outline-') ? ['outline'] : [];
-    return [property,...shorthands,...logicalProperties(el,property)].some(p => {
+    return [property, ...shorthands, ...logicalProperties(el, property)].some(p => {
       const value = style.getPropertyValue(p).trim();
-      if (!value || /^(inherit|initial|unset|revert|revert-layer)$/i.test(value)) return false;
+      if (!value || /^(?:inherit|initial|unset|revert|revert-layer|auto|none|normal|transparent|currentcolor|fit-content|max-content|min-content)$/i.test(value)) return false;
+      if (isAutoMarginDecl(p, property, value)) return false;
       const names = uses(value);
       // A different semantic token may intentionally have the same value.
       // UA defaults have no author declaration and never enter this branch.
-      return !pureReferences(value) || !names.length || !names.every(name=>semantic.has(name)) || depends(names, token);
+      if (names.length && names.every(name => semantic.has(name)) && !depends(names, token)) {
+        if (pureReferences(value)) return false;
+        if (COMPOSITE_SHORTHAND.test(p)) {
+          const rest = stripVarCalls(value);
+          if (kind === 'color') return hasColorLiteral(rest);
+          if (kind === 'space' || kind === 'radius' || kind === 'text') return hasNonZeroLength(rest);
+        }
+      }
+      return !pureReferences(value) || !names.length || !names.every(name => semantic.has(name)) || depends(names, token);
     });
   });
   const results = [];
@@ -547,7 +1030,7 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
     for (const token of tokens) {
       const kind = Object.prototype.hasOwnProperty.call(tokenKinds, token) ? tokenKinds[token] : null;
       if (!kind) {
-        results.push({ token, skipped: true, kind: null, changed: 0, examples: [], activeConsumers: null, boundToHiddenState: false, duplicates: [], duplicateCount: 0, restored: true });
+        results.push({ token, skipped: true, kind: null, changed: 0, examples: [], activeConsumers: null, boundToHiddenState: false, boundToInteractiveState: false, duplicates: [], duplicateCount: 0, restored: true });
         continue;
       }
       const properties = kind === 'font' ? ['font-family'] : kind === 'text' ? ['font-size', 'line-height']
@@ -583,91 +1066,169 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
         // Natural box dimensions can coincide with a spacing step by accident;
         // they remain observable effects, but are not duplicate-value evidence.
         const same = properties.filter((p, j) => (kind !== 'space' || /^(padding|margin|row-gap|column-gap)/.test(p))
-          && (kind !== 'text' || p === 'font-size') && before[i][j] === sample && after[i][j] === sample && suspectBinding(elements[i], p, token));
+          && (kind !== 'text' || p === 'font-size')
+          && !isInvisibleBorderOrOutlineColor(elements[i], p)
+          && before[i][j] === sample && after[i][j] === sample && suspectBinding(elements[i], p, token, kind));
         // A zero radius/space matches almost every default box; it is not useful
         // evidence of copying a literal. Other matches remain only candidates.
         if (same.length && raw && !/^(?:0|0px)$/.test(sample)) duplicates.push({ element: label(elements[i]), properties: same });
       }
       const activeConsumers = applicabilityKnown ? consumers.filter(names => depends(names, token)).length : null;
       const boundToHiddenState = activeConsumers === 0 && hiddenStateConsumers.some(names => depends(names, token));
-      results.push({ token, changed: changed.length, examples: changed.slice(0, 5), activeConsumers, boundToHiddenState, duplicates: duplicates.slice(0, 8), duplicateCount: duplicates.length, restored, ...(!restored && { restoration }) });
+      const boundToInteractiveState = activeConsumers === 0 && interactiveConsumers.some(names => depends(names, token));
+      results.push({ token, changed: changed.length, examples: changed.slice(0, 5), activeConsumers, boundToHiddenState, boundToInteractiveState, duplicates: duplicates.slice(0, 8), duplicateCount: duplicates.length, restored, ...(!restored && { restoration }) });
     }
-    return { results, elements: elements.length, viewport: innerWidth, applicabilityLimits:[...applicabilityLimits] };
+    return { results, elements: elements.length, viewport: innerWidth, applicabilityLimits: [...applicabilityLimits] };
   } finally { restore(); probe.remove(); freeze.remove(); }
 }
 
-function findBrowser() {
-  // An explicit path is authoritative, also allowing a reproducible no-browser test.
-  if (process.env.CHROME_PATH) return existsSync(process.env.CHROME_PATH) ? process.env.CHROME_PATH : null;
-  for (const app of ['Google Chrome', 'Chromium', 'Microsoft Edge', 'Brave Browser', 'Google Chrome Canary']) {
-    for (const path of [`/Applications/${app}.app/Contents/MacOS/${app}`, `${process.env.HOME}/Applications/${app}.app/Contents/MacOS/${app}`]) if (existsSync(path)) return path;
+async function browserCheck(file, widths, tokens, semanticTokens, report, { mode = 'auto', suffix = '', theme = null, tokenKinds = {}, localCssByUrl = {} } = {}, sharedBrowser = null) {
+  let browser = sharedBrowser;
+  let ownsBrowser = false;
+  if (!browser) {
+    if (!findBrowser() || typeof WebSocket !== 'function') return false;
+    browser = await launchBrowser({ prefix: 'craft-design-tokens-' });
+    ownsBrowser = true;
   }
-  for (const name of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge', 'microsoft-edge-stable', 'brave-browser']) {
-    try { return execFileSync('which', [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch {}
-  }
-  return null;
-}
-
-async function browserCheck(file, widths, tokens, semanticTokens, report, { mode = 'auto', suffix = '', theme = null, tokenKinds = {} } = {}) {
-  const browser = findBrowser();
-  if (!browser || typeof WebSocket !== 'function') return false;
-  const profile = mkdtempSync(join(tmpdir(), 'craft-design-tokens-'));
-  const chrome = spawn(browser, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--mute-audio', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
-  let socket, seq = 0;
-  const pending = new Map(), listeners = new Set();
-  const timed = (promise, ms, message) => {
-    let timer;
-    return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })]).finally(() => clearTimeout(timer));
-  };
+  const absFile = resolve(file);
+  const effectiveLocalCssByUrl = { ...localCssByUrl };
   try {
-    const endpoint = await timed(new Promise((ok, ko) => {
-      let log = '';
-      chrome.stderr.on('data', chunk => { log = (log + chunk).slice(-16000); const m = log.match(/DevTools listening on (ws:\/\/\S+)/); if (m) ok(m[1]); });
-      chrome.once('error', ko);
-      chrome.once('exit', code => ko(new Error(`browser exited (${code}): ${log.trim().split('\n').slice(-2).join(' ')}`)));
-    }), 15000, 'browser startup timed out');
-    socket = new WebSocket(endpoint);
-    await timed(new Promise((ok, ko) => { socket.onopen = ok; socket.onerror = () => ko(new Error('cannot connect to browser')); }), 10000, 'browser connection timed out');
-    socket.onmessage = event => {
-      const msg = JSON.parse(event.data);
-      if (pending.has(msg.id)) { const { ok, ko } = pending.get(msg.id); pending.delete(msg.id); msg.error ? ko(new Error(msg.error.message)) : ok(msg.result); }
-      else for (const listener of listeners) listener(msg);
-    };
-    socket.onclose = () => { for (const { ko } of pending.values()) ko(new Error('browser connection closed')); pending.clear(); };
-    const send = (method, params = {}, sessionId) => {
-      const id = ++seq;
-      return timed(new Promise((ok, ko) => { pending.set(id, { ok, ko }); socket.send(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) })); }), 60000, `${method} timed out`).finally(() => pending.delete(id));
-    };
+    const realFile = realpathSync(absFile);
+    if (realFile !== absFile) {
+      const logicalDirUrl = pathToFileURL(dirname(absFile)).href.replace(/\/?$/, '/');
+      const realDirUrl = pathToFileURL(dirname(realFile)).href.replace(/\/?$/, '/');
+      for (const [key, css] of Object.entries(localCssByUrl)) {
+        if (key.startsWith(realDirUrl)) {
+          const mapped = logicalDirUrl + key.slice(realDirUrl.length);
+          if (!(mapped in effectiveLocalCssByUrl)) effectiveLocalCssByUrl[mapped] = css;
+        } else if (key.startsWith(logicalDirUrl)) {
+          const mapped = realDirUrl + key.slice(logicalDirUrl.length);
+          if (!(mapped in effectiveLocalCssByUrl)) effectiveLocalCssByUrl[mapped] = css;
+        }
+      }
+    }
+  } catch {}
+  try {
     for (const width of widths) {
-      const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
-      const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-      const s = (method, params) => send(method, params, sessionId);
+      const page = await browser.openPage();
+      const s = page.send;
       try {
         await s('Page.enable');
         const mobile = mode === 'mobile' || (mode === 'auto' && width < 600);
         await s('Emulation.setDeviceMetricsOverride', { width, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile });
-        let listener;
-        const loaded = new Promise(ok => { listener = msg => { if (msg.method === 'Page.loadEventFired' && msg.sessionId === sessionId) ok(); }; listeners.add(listener); });
-        try {
-          const nav = await s('Page.navigate', { url: pathToFileURL(resolve(file)).href + suffix });
-          if (nav.errorText) throw new Error(nav.errorText);
-          await timed(loaded, 20000, 'page load timed out');
-        } finally { listeners.delete(listener); }
+        const loaded = page.once('Page.loadEventFired', 20000);
+        const nav = await s('Page.navigate', { url: pathToFileURL(absFile).href + suffix });
+        if (nav.errorText) throw new Error(nav.errorText);
+        await loaded;
         await s('Runtime.evaluate', { expression: 'Promise.race([document.fonts.ready,new Promise(r=>setTimeout(r,5000))]).then(()=>true)', awaitPromise: true });
         if (theme) await s('Runtime.evaluate', { expression: `document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)})` });
-        const result = await s('Runtime.evaluate', { expression: `(${mutateTheme.toString()})(${JSON.stringify(tokens)},${JSON.stringify(semanticTokens)},${pureReferences.toString()},${JSON.stringify(tokenKinds)})`, awaitPromise: true, returnByValue: true });
+        const result = await s('Runtime.evaluate', { expression: `(${mutateTheme.toString()})(${JSON.stringify(tokens)},${JSON.stringify(semanticTokens)},${pureReferences.toString()},${JSON.stringify(tokenKinds)},${JSON.stringify(effectiveLocalCssByUrl)})`, awaitPromise: true, returnByValue: true });
         if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
         report(width, result.result.value);
-      } finally { await send('Target.closeTarget', { targetId }); }
+      } finally {
+        await page.close();
+      }
     }
     return true;
   } finally {
-    socket?.close();
-    const exited = new Promise(ok => { if (chrome.exitCode !== null || chrome.signalCode) ok(); else chrome.once('exit', ok); });
-    chrome.kill('SIGKILL');
-    await timed(exited, 3000, 'browser cleanup timed out').catch(() => {});
-    rmSync(profile, { recursive: true, force: true });
+    if (ownsBrowser) await browser.close();
   }
+}
+
+export async function runTokensCheck(rawOpts, sharedBrowser = null) {
+  const opts = {
+    widths: [1440, 390],
+    mode: 'auto',
+    theme: null,
+    strict: false,
+    json: false,
+    projectCss: false,
+    suffix: '',
+    logger: null,
+    ...rawOpts,
+  };
+  const [, rawFile, parsedSuffix = ''] = String(opts.file).match(/^([^?#]*)(.*)$/);
+  const file = resolve(rawFile);
+  const suffix = opts.suffix || parsedSuffix;
+  const html = readFileSync(file, 'utf8');
+  const sourceDigest = computeSourceDigest(file, { projectCss: opts.projectCss });
+  const { warnings, tokens, tokenKinds, exceptions, semanticTokens, localCssFiles, localCssByUrl, projectCssTheme } = inspectHtml(html, {
+    sourceFile: file,
+    projectCss: opts.projectCss,
+  });
+
+  const findings = [], frames = [], logLines = [];
+  const emitLog = (...values) => {
+    const line = values.join(' ');
+    logLines.push(line);
+    if (opts.logger?.log) opts.logger.log(line);
+    else if (!opts.json) console.log(line);
+  };
+  const warning = (code, message, line, selector, phase = 'static') => {
+    findings.push({ code, message, line: line ?? null, selector: selector ?? null, phase });
+    emitLog(`warning ${code}: ${file}${line ? ':' + line : ''}${selector ? ' [' + selector + ']' : ''}: ${message}`);
+  };
+  warnings.forEach(w => warning(w.code, w.message, w.line, w.selector, 'static'));
+  for (const item of exceptions) {
+    if (item.code === 'project-css-registry') {
+      emitLog(`accepted ${item.code}: ${item.files.join(', ')}, ${item.tokens.length} shared project token(s) retained`);
+    } else {
+      emitLog(`accepted ${item.code}: ${item.matchingSystems.join(', ')}, ${item.tokens.length} ${item.adapted ? 'adapted ' : 'unchanged '}library token(s) retained`);
+    }
+  }
+
+  const available = await browserCheck(
+    file,
+    opts.widths,
+    tokens,
+    semanticTokens,
+    (width, result) => { frames.push({ width, ...result }); },
+    { mode: opts.mode, suffix, theme: opts.theme, tokenKinds, localCssByUrl },
+    sharedBrowser,
+  );
+
+  for (const result of frames) {
+    const { width } = result;
+    emitLog(`${width}px: inspected ${result.elements} rendered element(s)`);
+    if (result.viewport !== width) warning('viewport-mismatch', `${width}px requested, page laid out at ${result.viewport}px; check the viewport meta tag`, null, null, 'runtime');
+    for (const row of result.results) {
+      if (row.skipped) {
+        emitLog(`  ${width}px ${row.token}: skipped (unsupported property kind)`);
+        continue;
+      }
+      emitLog(`  ${width}px ${row.token}: ${row.changed} element(s) changed; ${row.restored ? 'restored' : 'RESTORATION FAILED'}`);
+      if (!row.restored) throw new Error(`could not restore ${row.token}: ${JSON.stringify(row.restoration)}`);
+      const changedElsewhere = frames.some(frame => frame.results.some(other => other.token === row.token && other.changed > 0));
+      const inactive = !row.changed && changedElsewhere && (row.activeConsumers === 0 || (row.activeConsumers !== null && row.duplicateCount === 0));
+      row.inactiveInThisViewport = inactive;
+      row.deferredToHiddenState = !row.changed && row.activeConsumers === 0 && Boolean(row.boundToHiddenState);
+      row.deferredToInteractiveState = !row.changed && row.activeConsumers === 0 && Boolean(row.boundToInteractiveState);
+      if (inactive) emitLog(`  ${width}px ${row.token}: inactive here; binding observed at another requested width`);
+      else if (row.deferredToHiddenState) emitLog(`  ${width}px ${row.token}: bound to hidden state ([hidden]/dialog/aria-hidden)`);
+      else if (row.deferredToInteractiveState) emitLog(`  ${width}px ${row.token}: deferred to interactive/conditional state (:hover/:focus/:active/:disabled/:checked/:invalid/@media)`);
+      else if (!row.changed) warning('mutation-no-effect', `${width}px ${row.token}: no visible effect; review overrides, hidden components or local themes`, null, null, 'runtime');
+      if (row.duplicateCount) warning('possible-duplicate', `${width}px ${row.token}: ${row.duplicateCount} element(s) matched the old value but did not follow it: ${row.duplicates.map(d => d.element + ' (' + d.properties.join(', ') + ')').join('; ')}`, null, null, 'runtime');
+    }
+  }
+  if (!available) emitLog('browser unavailable: static checks only (set CHROME_PATH; Node 22+ required)');
+  emitLog(`tokens: ${findings.length} warning(s); HTML unchanged`);
+
+  const report = {
+    schemaVersion: 1,
+    source: file,
+    sourceSha256: sourceDigest.sourceSha256,
+    ...(sourceDigest.assetsSha256 ? { assetsSha256: sourceDigest.assetsSha256 } : {}),
+    ...(localCssFiles.length ? { localCssFiles, projectCssTheme } : {}),
+    browserAvailable: available,
+    widths: opts.widths,
+    theme: opts.theme,
+    findings,
+    exceptions,
+    summary: { warnings: findings.length },
+    frames,
+  };
+  const exitCode = opts.strict && findings.length ? 1 : available ? 0 : 3;
+  return { exitCode, report, logText: logLines.join('\n') + (logLines.length ? '\n' : '') };
 }
 
 // ---- import: token JSON → theme CSS ----------------------------------------
@@ -687,6 +1248,12 @@ async function browserCheck(file, widths, tokens, semanticTokens, report, { mode
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const dict = () => Object.create(null);
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const RESERVED_DTCG_KEYS = new Set([
+  ...UNSAFE_KEYS,
+  'toString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf',
+  'propertyIsEnumerable', 'toLocaleString', '__defineGetter__',
+  '__defineSetter__', '__lookupGetter__', '__lookupSetter__',
+]);
 const NAME = /^--[\p{L}\p{N}_-]+$/u;
 const kebab = s => String(s).replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1-$2').replace(/[^\p{L}\p{N}-]+/gu, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').toLowerCase();
 const quoteFamily = f => /[^\w-]/.test(f) && !/^["']|^var\(/.test(f) ? `"${f}"` : f;
@@ -763,8 +1330,19 @@ function flatten(node, name, path, type, out, ctx) {
   };
   if (has('$value')) {
     const t = typeof node.$type === 'string' ? node.$type : type;
-    const ext = node.$extensions?.['craft-design']?.name;
+    const craftExt = isObject(node.$extensions?.['craft-design']) ? node.$extensions['craft-design'] : null;
+    const ext = craftExt?.name;
     if (has('$extends') || has('$ref')) ctx.error(`${where}: $extends and $ref are not supported`);
+    const modeDark = isObject(craftExt?.modes) && Object.hasOwn(craftExt.modes, 'dark') ? craftExt.modes.dark : undefined;
+    if (craftExt?.darkOnly === true) {
+      const darkVal = modeDark !== undefined ? modeDark : node.$value;
+      out.push({ path, name: typeof ext === 'string' ? ext : name, type: t, light: undefined, dark: darkVal, darkOnly: true });
+      return;
+    }
+    if (modeDark !== undefined && !(isObject(node.$value) && sameKeys(node.$value, ['light', 'dark']))) {
+      out.push({ path, name: typeof ext === 'string' ? ext : name, type: t, light: node.$value, dark: modeDark });
+      return;
+    }
     leaf(node.$value, typeof ext === 'string' ? ext : name, t); return;
   }
   if (has('value')) {
@@ -964,9 +1542,528 @@ export function importTokens({ sources, dark = [], map = null, prefix = '', dark
 
 export const REGISTRY = ['--bg', '--surface', '--surface-2', '--fg', '--fg-2', '--muted', '--border', '--border-strong', '--accent', '--accent-on', '--font-display', '--font-body', '--font-mono'];
 
+// ---- export: HTML / tokens.css → clean CSS | W3C DTCG JSON | Tailwind v4 ---
+const EXPORT_FORMATS = new Set(['css', 'dtcg', 'tailwind-v4']);
+const REGISTRY_ORDER = new Map(REGISTRY.map((name, idx) => [name, idx]));
+const SCALE_TOKEN_ORDER = {
+  '2xs': 1, xs: 2, sm: 3, base: 4, md: 5, lg: 6, xl: 7,
+  '2xl': 8, '3xl': 9, '4xl': 10, '5xl': 11, pill: 12, full: 13,
+};
+
+function splitCssList(text) {
+  const out = [];
+  let cur = '', quote = '', parens = 0, brackets = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\' && i + 1 < text.length) { cur += c + text[++i]; continue; }
+    if (quote) { cur += c; if (c === quote) quote = ''; continue; }
+    if (c === '"' || c === "'") { quote = c; cur += c; continue; }
+    if (c === '(') parens++;
+    else if (c === ')') parens = Math.max(0, parens - 1);
+    else if (c === '[') brackets++;
+    else if (c === ']') brackets = Math.max(0, brackets - 1);
+    else if (c === ',' && !parens && !brackets) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += c;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+function normalizeCssValue(raw) {
+  const cleaned = uncomment(String(raw ?? '')).trim();
+  let out = '', quote = '', prevSpace = false;
+  for (let i = 0; i < cleaned.length; i++) {
+    const c = cleaned[i];
+    if (quote) {
+      out += c;
+      if (c === '\\' && i + 1 < cleaned.length) { out += cleaned[++i]; }
+      else if (c === quote) quote = '';
+      prevSpace = false;
+      continue;
+    }
+    if (c === '"' || c === "'") { quote = c; out += c; prevSpace = false; continue; }
+    if (/\s/.test(c)) {
+      if (!prevSpace) { out += ' '; prevSpace = true; }
+    } else {
+      if ((c === ',' || c === ')') && prevSpace && out.endsWith(' ')) out = out.slice(0, -1);
+      out += c;
+      prevSpace = false;
+    }
+  }
+  return out.trim();
+}
+
+function tokenOrderGroup(name) {
+  if (/^--(?:bg|surface|canvas|panel)(?:-|$)/i.test(name)) return 0;
+  if (/^--(?:fg|ink|muted|meta|text-color)(?:-|$)/i.test(name)) return 1;
+  if (/^--(?:border|divider|outline|stroke)(?:-|$)/i.test(name)) return 2;
+  if (/^--(?:accent|primary|secondary|success|warn|warning|danger|error|info|color)(?:-|$)/i.test(name)) return 3;
+  if (/^--(?:font|text|leading|line-height|tracking|letter-spacing|weight)(?:-|$)/i.test(name)) return 4;
+  if (/^--(?:space|spacing|gap|section|container|gutter)(?:-|$)/i.test(name)) return 5;
+  if (/^--radius(?:-|$)/i.test(name)) return 6;
+  if (/^--(?:elev|elevation|shadow|focus|ring)(?:-|$)/i.test(name)) return 7;
+  if (/^--(?:motion|duration|time|ease|transition)(?:-|$)/i.test(name)) return 8;
+  return 9;
+}
+
+function compareTokenNames(a, b) {
+  const ga = tokenOrderGroup(a), gb = tokenOrderGroup(b);
+  if (ga !== gb) return ga - gb;
+  const ra = REGISTRY_ORDER.get(a), rb = REGISTRY_ORDER.get(b);
+  if (ra !== undefined && rb !== undefined) return ra - rb;
+  if (ra !== undefined) return -1;
+  if (rb !== undefined) return 1;
+  const ma = a.match(/^(--[a-z-]+-)([^-]+)$/i), mb = b.match(/^(--[a-z-]+-)([^-]+)$/i);
+  if (ma && mb && ma[1] === mb[1]) {
+    const sa = SCALE_TOKEN_ORDER[ma[2].toLowerCase()], sb = SCALE_TOKEN_ORDER[mb[2].toLowerCase()];
+    if (sa !== undefined && sb !== undefined && sa !== sb) return sa - sb;
+  }
+  return a.localeCompare(b, 'en', { numeric: true });
+}
+
+function toTokenMap(input, label) {
+  const map = new Map();
+  if (!input) return map;
+  const entries = input instanceof Map ? [...input.entries()] : isObject(input) ? Object.entries(input) : null;
+  if (!entries) throw new Error(`${label} must be a Map or plain object`);
+  for (const [name, rawVal] of entries) {
+    if (!NAME.test(name)) throw new Error(`${label}: "${name}" is not a valid CSS custom property name`);
+    const value = normalizeCssValue(rawVal);
+    if (!value) continue;
+    if (/[;}]/.test(value)) throw new Error(`${label}: ${name} value contains ; or }`);
+    map.set(name, value);
+  }
+  return map;
+}
+
+function collectThemeTokensFromCss(cssText, rootMap, darkMap, lightMap) {
+  const range = cssMarkerRange(cssText, 0);
+  const slice = range ? cssText.slice(range.start, range.end) : cssText;
+  for (const d of declarations(slice, 0)) {
+    if (d.ignored || !d.prop.startsWith('--')) continue;
+    let selectorText = d.selector;
+    if (selectorText.includes(' > ')) {
+      const chain = selectorText.split(' > ').map(s => s.trim());
+      // Ignore conditional media/supports/container overrides; keep @layer scopes.
+      if (chain.slice(0, -1).some(parent => !/^@layer\b/i.test(parent))) continue;
+      selectorText = chain[chain.length - 1];
+    }
+    const val = normalizeCssValue(d.value);
+    if (!val) continue;
+    for (const part of splitCssList(selectorText)) {
+      const s = part.trim().replace(/\s+/g, ' ');
+      if (/^(?::root|:host)$/i.test(s)) rootMap.set(d.prop, val);
+      else if (/^(?:(?::root|html)\s*)?\[data-theme\s*=\s*["']?dark["']?\]$/i.test(s) || s === '.dark') darkMap.set(d.prop, val);
+      else if (/^(?:(?::root|html)\s*)?\[data-theme\s*=\s*["']?light["']?\]$/i.test(s)) lightMap.set(d.prop, val);
+    }
+  }
+}
+
+function loadTokenScopes(source, { projectCss = false, sourceLabel = null } = {}) {
+  if (isObject(source)) {
+    const isDirectMap = Object.keys(source).length > 0 && Object.keys(source).every(k => k.startsWith('--'));
+    const root = toTokenMap(isDirectMap ? source : (source.root ?? source.tokens ?? null), 'root');
+    const dark = toTokenMap(isDirectMap ? null : source.dark, 'dark');
+    const light = toTokenMap(isDirectMap ? null : source.light, 'light');
+    if (!root.size && light.size) {
+      for (const [k, v] of light) root.set(k, v);
+      light.clear();
+    }
+    if (!root.size && !dark.size) throw new Error('no CSS tokens provided for export');
+    return { root, dark, light, sourceLabel: sourceLabel ?? source.sourceLabel ?? null };
+  }
+  if (typeof source !== 'string' || !source.trim()) {
+    throw new Error('export requires a source HTML/CSS file path or parsed token object');
+  }
+  const absPath = resolve(source);
+  if (!existsSync(absPath) || !statSync(absPath).isFile()) {
+    throw new Error(`source file not found: ${source}`);
+  }
+  const content = readFileSync(absPath, 'utf8');
+  const relPath = relative(process.cwd(), absPath);
+  const label = sourceLabel ?? (relPath && !relPath.startsWith('..') && !isAbsolute(relPath) ? relPath : basename(absPath));
+  const root = new Map(), dark = new Map(), light = new Map();
+  const isCssFile = /\.css$/i.test(absPath) || (!/\.html?$/i.test(absPath) && !/<(?:!doctype|html|head|body|style)\b/i.test(content));
+
+  if (isCssFile) {
+    collectThemeTokensFromCss(content, root, dark, light);
+  } else {
+    const parts = htmlParts(content);
+    let inlineRange = null;
+    try { inlineRange = themeRange(content, parts); } catch {}
+    const assets = collectLocalAssets(absPath, content, { projectCss });
+    if (projectCss || !inlineRange) {
+      for (const cssFile of assets.cssFiles) {
+        collectThemeTokensFromCss(cssFile.content, root, dark, light);
+      }
+    }
+    if (inlineRange) {
+      collectThemeTokensFromCss(content.slice(inlineRange.start, inlineRange.end), root, dark, light);
+    } else {
+      for (const styleBlock of parts.styles) {
+        collectThemeTokensFromCss(styleBlock.css, root, dark, light);
+      }
+    }
+  }
+
+  if (!root.size && light.size) {
+    for (const [k, v] of light) root.set(k, v);
+    light.clear();
+  }
+  if (!root.size && !dark.size) {
+    throw new Error(`no CSS custom properties found in ${label}`);
+  }
+  return { root, dark, light, sourceLabel: label };
+}
+
+function isPureShadowValue(name, clean) {
+  if (!clean || /^none$/i.test(clean)) return false;
+  const shadowNamed = /^--(?:shadow|elev|elevation|focus-ring|ring)(?:-|$)/i.test(name);
+  if (shadowNamed && /\d/.test(clean)) return true;
+  if (/(?:^|,)\s*(?:inset\s+)?-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em)?\s+-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em)?\s+(?:-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em)?|rgba?\(|hsla?\(|oklch\(|oklab\(|color-mix\(|#[0-9a-f]{3,8}|var\()/i.test(clean)) {
+    return true;
+  }
+  if (/(?:^|,)\s*(?:rgba?|hsla?|oklch|oklab|color-mix)\([^)]*\)\s+-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em)?\s+-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em)?\b/i.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
+const CUBIC_BEZIER_RE = /^cubic-bezier\(\s*([-+]?\d*\.?\d+)\s*,\s*([-+]?\d*\.?\d+)\s*,\s*([-+]?\d*\.?\d+)\s*,\s*([-+]?\d*\.?\d+)\s*\)$/i;
+const DURATION_RE = /^[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:ms|s)$/i;
+const DIMENSION_RE = /^[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|vw|vh|dvh|svh|lvh|vmin|vmax|ch|ex|%|cm|mm|in|pt|pc|cqw|cqh|cqi|cqb)$/i;
+const NUMBER_RE = /^[-+]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+function inferDirectDtcgType(name, rawValue) {
+  const clean = normalizeCssValue(rawValue);
+  if (!clean) return 'string';
+  if (/^var\(\s*--[\w-]+\s*\)$/.test(clean)) return null; // resolve from target token
+  if (CUBIC_BEZIER_RE.test(clean)) return 'cubicBezier';
+  if (DURATION_RE.test(clean)) return 'duration';
+  if (isPureColorValue(clean)) return 'color';
+  if (isPureShadowValue(name, clean)) return 'shadow';
+  // Check explicit syntactic value types (dimension, number) BEFORE name heuristics such as `--font-*`,
+  // so `--font-display-size: 48px` is `dimension` and `--font-heading-weight: 600` is `number`.
+  if (
+    DIMENSION_RE.test(clean) ||
+    (/^(?:clamp|min|max|calc)\s*\(/i.test(clean) && !colorLiterals(clean).length && !/\bcolor-mix\s*\(/i.test(clean)) ||
+    (clean === '0' && (
+      /^--(?:space|spacing|gap|radius|text|size|font-size|tracking|letter-spacing|section|container|gutter|width|height|padding|margin|border-width)(?:-|$)/i.test(name) ||
+      /-(?:size|tracking|letter-spacing|space|spacing|gap|radius|width|height)$/i.test(name)
+    ))
+  ) {
+    return 'dimension';
+  }
+  if (NUMBER_RE.test(clean)) return 'number';
+  if (
+    (name === '--font' || (/^--font-/i.test(name) && !/(?:^|-)(?:size|weight|style|leading|line-height|tracking|letter-spacing)$/i.test(name))) ||
+    (/["']/.test(clean) && !/^(?:calc|clamp|min|max|color-mix|url)\(/i.test(clean) && !/\b(?:px|rem|em|ms)\b/i.test(clean)) ||
+    /(?:^|,)\s*(?:sans-serif|serif|monospace|system-ui|ui-sans-serif|ui-serif|ui-monospace|cursive|fantasy)\b/i.test(clean)
+  ) {
+    return 'fontFamily';
+  }
+  return 'string';
+}
+
+function inferAllDtcgTypes(root, dark) {
+  const types = new Map();
+  for (const [name, value] of root) {
+    const direct = inferDirectDtcgType(name, value);
+    if (direct) types.set(name, direct);
+  }
+  for (const [name, value] of dark) {
+    if (!types.has(name)) {
+      const direct = inferDirectDtcgType(name, value);
+      if (direct) types.set(name, direct);
+    }
+  }
+  // Propagate types across pure var(--target) aliases in both root and dark scopes.
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const scope of [root, dark]) {
+      for (const [name, value] of scope) {
+        if (types.has(name)) continue;
+        const m = value.match(/^var\(\s*(--[\w-]+)\s*\)$/);
+        if (m && types.has(m[1])) {
+          types.set(name, types.get(m[1]));
+          changed = true;
+        }
+      }
+    }
+  }
+  // Fallback heuristic by name for unresolved aliases.
+  for (const name of [...root.keys(), ...dark.keys()]) {
+    if (types.has(name)) continue;
+    if (/^--(?:bg|surface|canvas|panel|fg|ink|muted|meta|border|accent|primary|secondary|success|warn|warning|danger|error|info|color)(?:-|$)/i.test(name)) types.set(name, 'color');
+    else if (/^--(?:space|spacing|gap|radius|text|size|font-size|section|container|gutter|tracking)(?:-|$)/i.test(name) || /^--font-.*-(?:size|tracking|letter-spacing)$/i.test(name)) types.set(name, 'dimension');
+    else if (/^--(?:leading|line-height|weight|font-weight|opacity|z)(?:-|$)/i.test(name) || /^--font-.*-(?:weight|leading|line-height)$/i.test(name)) types.set(name, 'number');
+    else if (name === '--font' || (/^--font-/i.test(name) && !/(?:^|-)(?:size|weight|style|leading|line-height|tracking|letter-spacing)$/i.test(name))) types.set(name, 'fontFamily');
+    else if (/^--(?:shadow|elev|elevation|focus-ring)(?:-|$)/i.test(name)) types.set(name, 'shadow');
+    else if (/^--(?:motion|duration|time)(?:-|$)/i.test(name)) types.set(name, 'duration');
+    else if (/^--ease(?:-|$)/i.test(name)) types.set(name, 'cubicBezier');
+    else types.set(name, 'string');
+  }
+  return types;
+}
+
+function dtcgGroupFor(name, type) {
+  if (type === 'color') return { group: 'color', strip: /^color-/i };
+  if (type === 'fontFamily') return { group: 'font', strip: /^font-/i };
+  if (type === 'shadow') return { group: 'shadow', strip: /^shadow-/i };
+  if (type === 'duration' || type === 'cubicBezier') return { group: 'motion', strip: /^motion-/i };
+  if (/^--radius(?:-|$)/i.test(name)) return { group: 'radius', strip: /^radius-/i };
+  if (/^--(?:space|spacing|gap|section|container|gutter)(?:-|$)/i.test(name)) return { group: 'spacing', strip: /^(?:space|spacing)-/i };
+  if (/^--(?:text|font-size|leading|line-height|tracking|letter-spacing|weight)(?:-|$)/i.test(name) || /^--font-.*-(?:size|leading|line-height|tracking|letter-spacing|weight)$/i.test(name)) return { group: 'typography', strip: null };
+  return { group: 'other', strip: null };
+}
+
+function toDtcgValue(rawValue, type, pathByToken) {
+  const clean = normalizeCssValue(rawValue);
+  const replaceAliases = text => text.replace(/var\(\s*(--[\w-]+)\s*\)/g, (all, ref) => {
+    const targetPath = pathByToken.get(ref);
+    return targetPath ? `{${targetPath}}` : all;
+  });
+  if (type === 'cubicBezier') {
+    const m = clean.match(CUBIC_BEZIER_RE);
+    if (m) return [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  }
+  if (type === 'number' && NUMBER_RE.test(clean)) {
+    return Number(clean);
+  }
+  if (type === 'fontFamily' && !/\bvar\s*\(/i.test(clean)) {
+    const list = splitCssList(clean).map(item => item.replace(/^["']|["']$/g, '').trim()).filter(Boolean);
+    if (list.length) return list;
+  }
+  return replaceAliases(clean);
+}
+
+function tailwindNameFor(name, type) {
+  const stem = name.slice(2);
+  if (type === 'color') {
+    return `--color-${stem.replace(/^color-/i, '')}`;
+  }
+  if (type === 'fontFamily') {
+    return `--font-${stem.replace(/^font-/i, '')}`;
+  }
+  if (type === 'shadow') {
+    if (/^(?:shadow|elev|elevation)-/i.test(stem)) return `--shadow-${stem.replace(/^(?:shadow|elev|elevation)-/i, '')}`;
+    return `--shadow-${stem}`;
+  }
+  if (type === 'cubicBezier') {
+    return `--ease-${stem.replace(/^ease-/i, '')}`;
+  }
+  if (type === 'dimension') {
+    if (/^radius-/i.test(stem)) return `--radius-${stem.slice(7)}`;
+    if (/^(?:space|spacing)-/i.test(stem)) return `--spacing-${stem.replace(/^(?:space|spacing)-/i, '')}`;
+    if (/^(?:text|font-size)-/i.test(stem)) return `--text-${stem.replace(/^(?:text|font-size)-/i, '')}`;
+    if (/^(?:tracking|letter-spacing)-/i.test(stem)) return `--tracking-${stem.replace(/^(?:tracking|letter-spacing)-/i, '')}`;
+    if (/^container-/i.test(stem)) return `--container-${stem.slice(10)}`;
+    return null;
+  }
+  if (type === 'number') {
+    if (/^(?:leading|line-height)-/i.test(stem)) return `--leading-${stem.replace(/^(?:leading|line-height)-/i, '')}`;
+    if (/^(?:weight|font-weight)-/i.test(stem)) return `--font-weight-${stem.replace(/^(?:weight|font-weight)-/i, '')}`;
+    return null;
+  }
+  return null;
+}
+
+function writeFileAtomic(target, content) {
+  mkdirSync(dirname(target), { recursive: true });
+  const tmp = `${target}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, content, { flag: 'wx' });
+  renameSync(tmp, target);
+}
+
+export function exportTokens(source, { format = 'css', projectCss = false, sourceLabel = null } = {}) {
+  if (!EXPORT_FORMATS.has(format)) {
+    throw new Error(`unsupported export format "${format}"; expected css, dtcg or tailwind-v4`);
+  }
+  const { root, dark, light, sourceLabel: resolvedLabel } = loadTokenScopes(source, { projectCss, sourceLabel });
+  const rootNames = [...root.keys()].sort(compareTokenNames);
+  const darkNames = [...dark.keys()].sort(compareTokenNames);
+  const lightNames = [...light.keys()].sort(compareTokenNames);
+  const types = inferAllDtcgTypes(root, dark);
+
+  const renderCssBlock = (selector, map, names) => (
+    names.length ? `${selector} {\n${names.map(n => `  ${n}: ${map.get(n)};`).join('\n')}\n}\n` : ''
+  );
+
+  if (format === 'css') {
+    const header = resolvedLabel
+      ? `/* Exported by tokens.mjs export (--format css) from ${resolvedLabel} */\n`
+      : '/* Exported by tokens.mjs export (--format css) */\n';
+    const blocks = [
+      renderCssBlock(':root', root, rootNames),
+      renderCssBlock('[data-theme="light"]', light, lightNames),
+      renderCssBlock('[data-theme="dark"]', dark, darkNames),
+    ].filter(Boolean);
+    const output = `${header}\n${blocks.join('\n')}`;
+    return { format, output, count: rootNames.length, darkCount: darkNames.length, lightCount: lightNames.length };
+  }
+
+  if (format === 'dtcg') {
+    const groupOrder = ['color', 'font', 'typography', 'spacing', 'radius', 'shadow', 'motion', 'other'];
+    const buckets = new Map(groupOrder.map(g => [g, []]));
+    const usedGroupKeys = new Map(groupOrder.map(g => [g, new Set()]));
+    const pathByToken = new Map();
+    const planned = [];
+    const isUnsafeDtcgKey = k => !k || RESERVED_DTCG_KEYS.has(k) || k.startsWith('$');
+    const planToken = (name, darkOnly) => {
+      const type = types.get(name) ?? 'string';
+      const { group, strip } = dtcgGroupFor(name, type);
+      const rawKey = name.slice(2);
+      const candidate = strip ? (rawKey.replace(strip, '') || rawKey) : rawKey;
+      const used = usedGroupKeys.get(group);
+      let key;
+      if (!isUnsafeDtcgKey(candidate) && !used.has(candidate)) {
+        key = candidate;
+      } else if (!isUnsafeDtcgKey(rawKey) && !used.has(rawKey)) {
+        key = rawKey;
+      } else {
+        const safeBase = isUnsafeDtcgKey(rawKey) ? `token-${rawKey}` : rawKey;
+        key = safeBase;
+        for (let n = 2; used.has(key); n++) key = `${safeBase}-${n}`;
+      }
+      used.add(key);
+      const path = `${group}.${key}`;
+      pathByToken.set(name, path);
+      planned.push({ name, type, group, key, path, darkOnly });
+    };
+
+    for (const name of rootNames) planToken(name, false);
+    for (const name of darkNames) {
+      if (!root.has(name)) planToken(name, true);
+    }
+
+    const doc = {};
+    doc.$extensions = {
+      'craft-design': {
+        schemaVersion: 1,
+        ...(resolvedLabel ? { source: resolvedLabel } : {}),
+        ...(darkNames.length ? { darkSelector: '[data-theme="dark"]' } : {}),
+      },
+    };
+
+    for (const item of planned) {
+      if (item.darkOnly) {
+        const darkVal = toDtcgValue(dark.get(item.name), item.type, pathByToken);
+        buckets.get(item.group).push([item.key, {
+          $value: darkVal,
+          $type: item.type,
+          $extensions: {
+            'craft-design': {
+              name: item.name,
+              darkOnly: true,
+              modes: { dark: darkVal },
+            },
+          },
+        }]);
+        continue;
+      }
+      const lightVal = toDtcgValue(root.get(item.name), item.type, pathByToken);
+      const modes = {};
+      if (dark.has(item.name)) modes.dark = toDtcgValue(dark.get(item.name), item.type, pathByToken);
+      if (light.has(item.name)) modes.light = toDtcgValue(light.get(item.name), item.type, pathByToken);
+      const ext = { name: item.name, ...(Object.keys(modes).length ? { modes } : {}) };
+      buckets.get(item.group).push([item.key, {
+        $value: lightVal,
+        $type: item.type,
+        $extensions: { 'craft-design': ext },
+      }]);
+    }
+
+    for (const group of groupOrder) {
+      const entries = buckets.get(group);
+      if (!entries.length) continue;
+      doc[group] = Object.fromEntries(entries);
+    }
+
+    const output = JSON.stringify(doc, null, 2) + '\n';
+    return { format, output, json: doc, count: rootNames.length, darkCount: darkNames.length, lightCount: lightNames.length };
+  }
+
+  // format === 'tailwind-v4'
+  const header = resolvedLabel
+    ? `/* Exported by tokens.mjs export (--format tailwind-v4) from ${resolvedLabel} */\n`
+    : '/* Exported by tokens.mjs export (--format tailwind-v4) */\n';
+  const baseBlocks = [
+    renderCssBlock(':root', root, rootNames),
+    renderCssBlock('[data-theme="light"]', light, lightNames),
+    renderCssBlock('[data-theme="dark"]', dark, darkNames),
+  ].filter(Boolean);
+
+  const seenTw = new Set();
+  const twDynamicLines = [];
+  const twInlineLines = [];
+  for (const name of rootNames) {
+    const type = types.get(name) ?? 'string';
+    const twName = tailwindNameFor(name, type);
+    if (!twName || seenTw.has(twName)) continue;
+    seenTw.add(twName);
+    // Avoid self-referential `--x: var(--x)` when a token already uses the Tailwind namespace.
+    if (twName === name) {
+      // Dynamic theme-overridden prefix tokens must go in plain `@theme` (not `@theme inline`)
+      // so Tailwind v4 utilities reference `var(--color-*)` and react to `[data-theme="dark"]`.
+      if (dark.has(name) || light.has(name)) {
+        twDynamicLines.push(`  ${twName}: ${root.get(name)};`);
+      } else {
+        twInlineLines.push(`  ${twName}: ${root.get(name)};`);
+      }
+    } else {
+      twInlineLines.push(`  ${twName}: var(${name});`);
+    }
+  }
+  const themeDynamicBlock = twDynamicLines.length ? `@theme {\n${twDynamicLines.join('\n')}\n}\n` : '';
+  const themeInlineBlock = twInlineLines.length ? `@theme inline {\n${twInlineLines.join('\n')}\n}\n` : '';
+  const output = `${header}\n${[...baseBlocks, themeDynamicBlock, themeInlineBlock].filter(Boolean).join('\n')}`;
+  return { format, output, count: rootNames.length, darkCount: darkNames.length, lightCount: lightNames.length };
+}
+
+const HELP = [
+  'usage: tokens.mjs <check|sync|extract|import|export> [options]',
+  '  check   <file.html> [--width 1440,390] [--mode auto|desktop|mobile] [--theme dark|light] [--project-css] [--strict] [--json]',
+  '  export  <file.html|tokens.css> --format <css|dtcg|tailwind-v4> [--out <file>] [--project-css]',
+  '  import  <tokens.json...> [--dark <dark.json>] [--map <map.json>] [--mapped-only] [--prefix <name>] [--dark-selector <sel>] [--out <tokens.css>]',
+  '  extract <file.html> [--out <tokens.css>] | sync <tokens.css> <file.html...>',
+  '',
+  'Theme linking:',
+  '  - Inline theme: place :root tokens between /* tokens:start [system=<id>] */ and /* tokens:end */ at the top of the first <style>.',
+  '  - External CSS: link local relative <link rel="stylesheet" href="./tokens.css"> and pass --project-css (bounded to project root).',
+  'Auto-grouping in export (DTCG & Tailwind v4 @theme):',
+  '  - Colors: --bg, --surface, --fg, --muted, --border, --accent, --success, --warn, --danger -> color.* / --color-*',
+  '  - Type: --font-* -> font.* / --font-*; --text-*, --leading-*, --tracking-*, --weight-* -> typography.* / --text-*, --leading-*, --tracking-*, --font-weight-*',
+  '  - Scales & motion: --space-* -> spacing.* / --spacing-*; --radius-* -> radius.* / --radius-*; --shadow-*/--elev-* -> shadow.* / --shadow-*; --motion-*/--ease-* -> motion.* / --ease-*',
+].join('\n');
+
 export async function main(argv) {
   const args = [...argv], command = args.shift();
+  if (command === '--help' || command === '-h' || command === 'help' || args.includes('--help') || args.includes('-h')) {
+    console.log(HELP);
+    return 0;
+  }
   const take = (name, fallback) => { const i = args.indexOf(name); if (i < 0) return fallback; if (!args[i + 1] || args[i + 1].startsWith('--')) throw new Error(`missing value for ${name}`); return args.splice(i, 2)[1]; };
+  if (command === 'export') {
+    const format = take('--format');
+    const out = take('--out');
+    const projectCssIndex = args.indexOf('--project-css'), projectCss = projectCssIndex >= 0;
+    if (projectCss) args.splice(projectCssIndex, 1);
+    if (!format || args.length !== 1 || args.some(a => a.startsWith('--'))) {
+      throw new Error('usage: tokens.mjs export <source.html|tokens.css> --format <css|dtcg|tailwind-v4> [--out <file>] [--project-css]');
+    }
+    const sourceFile = resolve(args[0]);
+    const result = exportTokens(sourceFile, { format, projectCss });
+    if (!out) { process.stdout.write(result.output); return 0; }
+    const target = resolve(out);
+    if (target === sourceFile) throw new Error('export output must differ from the source input');
+    writeFileAtomic(target, result.output);
+    console.log(target);
+    return 0;
+  }
   if (command === 'import') {
     const out = take('--out'), darkFiles = take('--dark', ''), mapFile = take('--map'), prefix = take('--prefix', ''), darkSelector = take('--dark-selector', '[data-theme=dark]');
     const mappedIndex = args.indexOf('--mapped-only'), mappedOnly = mappedIndex >= 0;
@@ -974,9 +2071,9 @@ export async function main(argv) {
     if (!args.length || args.some(a => a.startsWith('--'))) throw new Error('usage: tokens.mjs import tokens.json… [--dark dark.json[,…]] [--map map.json] [--mapped-only] [--prefix name] [--dark-selector "[data-theme=dark]"] [--out tokens.css]');
     const load = file => { try { const json = JSON.parse(readFileSync(file, 'utf8')); if (!isObject(json)) throw new Error('top level must be an object'); return { file: relative(process.cwd(), file) || file, json }; } catch (err) { throw new Error(`${file}: ${err.message}`); } };
     const sources = args.map(load), dark = darkFiles.split(',').filter(Boolean).map(load), mapSource = mapFile ? load(mapFile) : null;
-    const command = ['import', ...sources.map(s => s.file), ...(dark.length ? ['--dark', dark.map(s => s.file).join(',')] : []), ...(mapSource ? ['--map', mapSource.file] : []),
+    const cmd = ['import', ...sources.map(s => s.file), ...(dark.length ? ['--dark', dark.map(s => s.file).join(',')] : []), ...(mapSource ? ['--map', mapSource.file] : []),
       ...(mappedOnly ? ['--mapped-only'] : []), ...(prefix ? ['--prefix', prefix] : []), ...(darkSelector !== '[data-theme=dark]' ? ['--dark-selector', darkSelector] : [])].join(' ');
-    const result = importTokens({ sources, dark, map: mapSource?.json ?? null, prefix, darkSelector, mappedOnly, command });
+    const result = importTokens({ sources, dark, map: mapSource?.json ?? null, prefix, darkSelector, mappedOnly, command: cmd });
     for (const w of result.warnings) console.error(`warning: ${w}`);
     if (mapSource) {
       const unbound = REGISTRY.filter(name => !new RegExp(`^  ${name}: `, 'm').test(result.css));
@@ -1003,7 +2100,7 @@ export async function main(argv) {
   if (command === 'sync') {
     if (args.length < 2 || args.some(a => a.startsWith('--'))) throw new Error('usage: tokens.mjs sync tokens.css file.html…');
     const css = readFileSync(args.shift(), 'utf8');
-    if (/<\/style\b/i.test(css) || /\/\*\s*tokens:(?:start|end)\s*\*\//.test(css)) throw new Error('tokens.css must contain CSS only, without theme markers or </style>');
+    if (/<\/style\b/i.test(css) || /\/\*\s*tokens:(?:start(?:\s+system=[a-z0-9_-]+)?|end)\s*\*\//i.test(css)) throw new Error('tokens.css must contain CSS only, without theme markers or </style>');
     let failed = false;
     for (const file of args) {
       try {
@@ -1015,52 +2112,27 @@ export async function main(argv) {
     }
     return failed ? 2 : 0;
   }
-  if (command !== 'check') throw new Error('usage: tokens.mjs check|sync|extract|import …');
+  if (command !== 'check') throw new Error('usage: tokens.mjs check|sync|extract|import|export …');
   const jsonIndex = args.indexOf('--json'), json = jsonIndex >= 0;
   if (json) args.splice(jsonIndex, 1);
+  const projectCssIndex = args.indexOf('--project-css'), projectCss = projectCssIndex >= 0;
+  if (projectCss) args.splice(projectCssIndex, 1);
   const widths = String(take('--width', '1440,390')).split(',').map(Number);
   const mode = take('--mode', 'auto');
   const theme = take('--theme', null);
   const strictIndex = args.indexOf('--strict'), strict = strictIndex >= 0;
   if (strict) args.splice(strictIndex, 1);
-  if (args.length !== 1 || args[0].startsWith('--') || widths.some(w => !Number.isInteger(w) || w < 1 || w > 10000) || !['auto', 'desktop', 'mobile'].includes(mode) || (theme !== null && !['dark', 'light'].includes(theme))) throw new Error('usage: tokens.mjs check file.html [--width 1440,390] [--mode auto|desktop|mobile] [--theme dark|light] [--strict] [--json]');
-  const [, rawFile, suffix = ''] = args[0].match(/^([^?#]*)(.*)$/);
-  const file = resolve(rawFile), html = readFileSync(file, 'utf8');
-  const { warnings, tokens, tokenKinds, exceptions, semanticTokens } = inspectHtml(html);
-  const findings = [], frames = [], log = (...values) => { if (!json) console.log(...values); };
-  const warning = (code, message, line, selector) => { findings.push({code, message, line:line ?? null, selector:selector ?? null}); log(`warning ${code}: ${file}${line ? ':' + line : ''}${selector ? ' [' + selector + ']' : ''}: ${message}`); };
-  warnings.forEach(w => warning(w.code, w.message, w.line, w.selector));
-  for (const item of exceptions) log(`accepted ${item.code}: ${item.matchingSystems.join(", ")}, ${item.tokens.length} unchanged library token(s) retained`);
-  const available = await browserCheck(file, widths, tokens, semanticTokens, (width, result) => {
-    frames.push({width, ...result});
-  }, { mode, suffix, theme, tokenKinds });
-  for (const result of frames) {
-    const { width } = result;
-    log(`${width}px: inspected ${result.elements} rendered element(s)`);
-    if (result.viewport !== width) warning('viewport-mismatch', `${width}px requested, page laid out at ${result.viewport}px; check the viewport meta tag`);
-    for (const row of result.results) {
-      if (row.skipped) {
-        log(`  ${width}px ${row.token}: skipped (unsupported property kind)`);
-        continue;
-      }
-      log(`  ${width}px ${row.token}: ${row.changed} element(s) changed; ${row.restored ? 'restored' : 'RESTORATION FAILED'}`);
-      if (!row.restored) throw new Error(`could not restore ${row.token}: ${JSON.stringify(row.restoration)}`);
-      const inactive = !row.changed && row.activeConsumers === 0 && frames.some(frame => frame.results.some(other => other.token === row.token && other.changed > 0));
-      row.inactiveInThisViewport = inactive;
-      row.deferredToHiddenState = !row.changed && row.activeConsumers === 0 && Boolean(row.boundToHiddenState);
-      if (inactive) log(`  ${width}px ${row.token}: inactive here; binding observed at another requested width`);
-      else if (row.deferredToHiddenState) log(`  ${width}px ${row.token}: bound to hidden state ([hidden]/dialog/aria-hidden)`);
-      else if (!row.changed) warning('mutation-no-effect', `${width}px ${row.token}: no visible effect; review overrides, hidden components or local themes`);
-      if (row.duplicateCount) warning('possible-duplicate', `${width}px ${row.token}: ${row.duplicateCount} element(s) matched the old value but did not follow it: ${row.duplicates.map(d => d.element + ' (' + d.properties.join(', ') + ')').join('; ')}`);
-    }
+  if (args.length !== 1 || args[0].startsWith('--') || widths.some(w => !Number.isInteger(w) || w < 1 || w > 10000) || !['auto', 'desktop', 'mobile'].includes(mode) || (theme !== null && !['dark', 'light'].includes(theme))) {
+    throw new Error('usage: tokens.mjs check file.html [--width 1440,390] [--mode auto|desktop|mobile] [--theme dark|light] [--project-css] [--strict] [--json]');
   }
-  if (!available) log('browser unavailable: static checks only (set CHROME_PATH; Node 22+ required)');
-  log(`tokens: ${findings.length} warning(s); HTML unchanged`);
-  if (json) console.log(JSON.stringify({schemaVersion:1, source:file, sourceSha256:createHash('sha256').update(html).digest('hex'), browserAvailable:available, widths, theme, findings, exceptions, summary:{warnings:findings.length}, frames}));
-  return strict && findings.length ? 1 : available ? 0 : 3;
+  const { exitCode, report } = await runTokensCheck({ file: args[0], widths, mode, theme, strict, json, projectCss });
+  if (json) console.log(JSON.stringify(report));
+  return exitCode;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try { process.exitCode = await main(process.argv.slice(2)); }
-  catch (err) { console.error(`tokens failed: ${err.message}`); process.exitCode = 2; }
+  void (async () => {
+    try { exitClean(await main(process.argv.slice(2))); }
+    catch (err) { console.error(`tokens failed: ${err.message}`); exitClean(2); }
+  })();
 }

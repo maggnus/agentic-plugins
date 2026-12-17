@@ -12,16 +12,16 @@
     "id": "library",
     "when": "Every new artifact",
     "recommendation": "Search the catalog, inspect at most two entries, choose a suitable structure and reuse working assets. A template's appearance yields to the visual contract.",
-    "details": [],
+    "details": [
+      "references/conventions.md"
+    ],
     "commands": []
   },
   {
     "id": "visual-concept",
     "when": "Before choosing a method for an open composition",
     "recommendation": "Consider a generated visual proposal, an existing reference, and direct implementation. Discover actual generation and image-viewing tools separately. Unknown availability is not unavailability. Never force generation or change providers.",
-    "details": [
-      "references/visual-concepts.md"
-    ],
+    "details": [],
     "commands": []
   },
   {
@@ -88,9 +88,7 @@
     "id": "preview",
     "when": "An artifact can be shown or revised",
     "recommendation": "preview.mjs serves only the intended artifact directory as a read-only viewing board with live reload and side-by-side width comparison on the canvas; a preview does not publish the work.",
-    "details": [
-      "references/conventions.md"
-    ],
+    "details": [],
     "commands": [
       "preview.mjs"
     ]
@@ -98,20 +96,21 @@
   {
     "id": "inspection",
     "when": "Before delivery and after changing the final artifact",
-    "recommendation": "Run inspect.mjs at requested sizes and view the resulting PNGs. --fit enforces no scroll; --contract checks readiness/content/runtime; --mode desktop preserves narrow fixed artboards. shot.mjs only captures. Review findings require judgment.",
+    "recommendation": "Run inspect.mjs at requested sizes and view every resulting PNG (including 1:1 strips for long pages). --fit enforces no scroll; --contract checks readiness/content/runtime; --mode desktop preserves narrow fixed artboards. shot.mjs only captures. Review findings require repair or resolution; advisory hints are non-blocking.",
     "details": [
       "references/inspection.md"
     ],
     "commands": [
       "inspect.mjs",
       "shot.mjs",
-      "contract.mjs"
+      "contract.mjs",
+      "cdp.mjs"
     ]
   },
   {
     "id": "tokens",
-    "when": "Building or changing an HTML theme",
-    "recommendation": "tokens.mjs check tests literals and actual token effects; extract/sync share a theme; import converts supported token JSON and rejects unsupported input. Run the check, resolve findings and preserve the source theme.",
+    "when": "Building or changing an HTML theme or exporting design tokens to production",
+    "recommendation": "tokens.mjs check tests literals, local project CSS (--project-css) and actual token effects; extract/sync share a theme across screens; import converts DTCG, Style Dictionary and plain JSON; export emits clean CSS, W3C DTCG JSON (roundtrip-compatible with import) or Tailwind v4 @theme inline.",
     "details": [],
     "commands": [
       "tokens.mjs"
@@ -120,7 +119,7 @@
   {
     "id": "delivery",
     "when": "Completing a task or refining existing work",
-    "recommendation": "Keep scope, editability and content. Run verify.mjs at all affected widths together. When passed:false, repair current diagnostics and repeat; report counts from the latest source-bound results. View final PNGs. Runtime unavailability is incomplete verification, not a quality pass.",
+    "recommendation": "Keep scope, editability and content (use --mode refine for local revisions). Run verify.mjs at all affected widths together. Errors, token warnings and unresolved reviews block passed (advisory hints do not). Report counts from the latest source-bound results and view final PNGs.",
     "details": [],
     "commands": [
       "craft-guide.mjs",

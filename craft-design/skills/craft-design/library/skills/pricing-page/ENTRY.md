@@ -10,8 +10,6 @@ triggers:
   - "plans"
   - "subscription"
   - "compare plans"
-  - "定价"
-  - "套餐"
 craft:
   mode: prototype
   platform: desktop
@@ -67,13 +65,4 @@ Produce a single-screen pricing page that respects the active DESIGN.md.
 
 ## Output contract
 
-Emit between `<artifact>` tags:
-
-```
-<artifact identifier="pricing-slug" type="text/html" title="Pricing — Product Name">
-<!doctype html>
-<html>...</html>
-</artifact>
-```
-
-One sentence before the artifact, nothing after.
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

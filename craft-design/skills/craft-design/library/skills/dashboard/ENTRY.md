@@ -1,17 +1,17 @@
 ---
 name: dashboard
 description: |
-  Admin / analytics dashboard in a single HTML file. Fixed left sidebar,
-  top bar with user/search, main grid of KPI cards and one or two charts.
-  Use when the brief asks for a "dashboard", "admin", "analytics", or
-  "control panel" screen.
+  Admin, operations, or analytics dashboard in a single self-contained HTML file.
+  Adaptive topology (top bar, sidebar, or master-detail) with KPI summaries,
+  Tufte-grade inline SVG charts, and structured data tables. Use when the brief
+  asks for a "dashboard", "admin", "analytics", "monitoring", or "control panel" screen.
 triggers:
   - "dashboard"
   - "admin panel"
   - "analytics"
   - "control panel"
-  - "后台"
-  - "管理后台"
+  - "monitoring"
+  - "operations console"
 craft:
   mode: prototype
   platform: desktop
@@ -26,53 +26,35 @@ craft:
     requires: [state-coverage, accessibility-baseline, laws-of-ux]
 ---
 
-> **craft-design adaptation.** Read the workflow below with these mandatory overrides (superseding items 3, 5, and Output contract below): DO NOT wrap output in `<artifact>` tags (write a normal self-contained HTML file), and DO NOT copy the fixed `220–260px sidebar + 4 KPI cards + ~10 lines of <polyline>` formula. Choose the topology that fits the task (compact top bar when sections are few instead of an empty wide sidebar; split master-detail / ledger + inspector for operational consoles). Keep chart/summary regions transparent inside `--surface` cards with `1px solid var(--border)` dividers (no nested grey boxes), use compact horizontal action rows with at most ONE solid button (destructive `--danger` actions stay outlined), keep an economical palette (neutral base + one restrained focal `--accent`, adding series/status colors only when encoding distinct data series or real system incidents so critical alerts dominate calm nominal rows, while using whitespace, type scale, and hairline rules for structure), and draw Tufte-grade SVG charts (hairline reference grid, tolerance band, >= 12 data points, extremum callouts, inline sparklines in rows).
+> **craft-design adaptation.** Write a normal self-contained HTML file (no wrapper tags). Choose the topology that fits the task (compact top bar when sections are few; split master-detail or ledger + inspector for operational consoles). Keep chart and summary regions transparent inside `--surface` containers with hairline `1px solid var(--border)` dividers, use compact horizontal action rows with at most one solid button (`--danger` stays outlined beside primary CTAs), apply an economical palette (neutral base + one restrained focal `--accent`, adding series or status colors only for distinct data series or real system incidents), and render Tufte-grade inline SVG charts (hairline reference grid, tolerance band, >= 12 data points, extremum callouts, inline sparklines in rows).
 
 # Dashboard Skill
 
-Produce a single-screen admin / analytics dashboard.
+Produce a self-contained admin, operations, or analytics dashboard as `index.html`.
 
 ## Workflow
 
-1. **Read the active DESIGN.md** (injected above). Colors, typography, spacing,
-   component styling all come from it. Do not invent new tokens.
-2. **Classify** what the dashboard monitors (sales, traffic, usage, incidents,
-   ops, etc.) from the brief. Generate specific, plausible metric names and
-   values — no "Metric A / Metric B" placeholders.
-3. **Lay out** the required regions:
-   - **Left sidebar** (220–260px): brand mark at top, 6–8 nav links with
-     icons, active state uses the DS accent.
-   - **Top bar**: page title on the left, search input + user avatar / status
-     on the right.
-   - **Main**:
-     - Row 1: 3–4 KPI cards (label + big number + delta vs. prior period).
-     - Row 2: one primary chart (full width or 2/3) — render as an inline SVG
-       line / bar / area chart drawn from real-looking numbers.
-     - Row 3: one secondary chart or table (recent events, top items, etc.).
-4. **Write** one self-contained HTML document:
-   - `<!doctype html>` through `</html>`, CSS in one inline `<style>` block.
-   - CSS Grid for the overall layout; Flexbox inside cards.
-   - Semantic HTML: `<aside>`, `<header>`, `<main>`, `<section>`.
-   - Tag each logical region with `data-craft-id="slug"` for comment mode.
-5. **Charts**: inline SVG only, no JS libraries. A line chart is ~10 lines of
-   `<polyline>` with a subtle area fill. A bar chart is N `<rect>`s with
-   DS-accent fill. Label axes lightly (muted text, smaller scale).
+1. **Read the active visual contract** (`DESIGN.md` / `tokens.css` or project brand tokens). Bind every color, font, spacing step, and radius to `:root` CSS variables inside `/* tokens:start */ ... /* tokens:end */`.
+2. **Classify the operational domain** (revenue, telemetry, incidents, energy, inventory, fleet, etc.) from the brief. Author domain-specific metrics, labels, and realistic values—no "Metric A / Metric B" placeholders.
+3. **Choose the right layout topology**:
+   - **Compact top bar + main grid** when navigation has 3–5 views and horizontal canvas space matters more than a persistent left rail.
+   - **Collapsible left rail + main workspace** only when deep multi-section navigation justifies a persistent sidebar; collapse cleanly on narrow screens.
+   - **Master-detail / ledger + inspector** for operational consoles, triage queues, or live dispatch boards.
+   - Vary band structure across the viewport: summary metrics with inline sparklines, a primary analytical chart, and a scannable table or event ledger.
+4. **Render Tufte-grade inline SVG charts** (no external CDN charting libraries):
+   - Draw hairline horizontal gridlines, target or tolerance bands where relevant, and >= 12 real data points with a subtle area fill and extremum callouts.
+   - Pair comparison tables with inline SVG sparklines and tabular numerals (`font-variant-numeric: tabular-nums`).
+   - Keep chart and summary regions transparent inside `--surface` containers with `1px solid var(--border)` dividers rather than stacked grey-on-grey boxes.
+5. **Write one self-contained HTML document**:
+   - `<!doctype html>` through `</html>`, inline `<style>` with `/* tokens:start */ ... /* tokens:end */`, plain JS for interactive filters, timeframe switches, sorting, or inspector selection.
+   - Semantic landmarks (`<header>`, `<nav>`, `<main>`, `<section>`, `<aside>`) and `data-craft-id="slug"` on major regions, controls, and repeated panels.
+   - Responsive behavior across `1440px` and `390px` (reflow tables into readable rows/cards on narrow widths; keep `>= 44×44px` touch targets on `<= 768px`).
 6. **Self-check**:
-   - Every color comes from DESIGN.md tokens.
-   - Accent used at most twice (sidebar active + one chart highlight).
-   - Sidebar + top bar are sticky; main scrolls independently.
-   - Density matches the DS mood — airy DSes get more padding, dense DSes
-     (trading, crypto) tighten rows.
+   - All visual values trace to `:root` tokens; neutral canvas dominates (70–90%) with one focal `--accent` and conditional status/series hues only where data requires them.
+   - At most one solid primary CTA per action group; destructive `--danger` actions stay outlined until confirmation.
+   - Interactive filters, tabs, and state transitions work without dead controls.
+   - Density matches the domain mood—airy for executive overview, tighter for real-time telemetry.
 
 ## Output contract
 
-Emit between `<artifact>` tags:
-
-```
-<artifact identifier="dashboard-slug" type="text/html" title="Dashboard Title">
-<!doctype html>
-<html>...</html>
-</artifact>
-```
-
-One sentence before the artifact, nothing after.
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

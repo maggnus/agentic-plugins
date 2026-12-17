@@ -31,7 +31,7 @@
  *      states — and DESIGN.md explicitly maps that role to Sentry
  *      Purple. Lime green is the brand's "pop" highlight ("once per
  *      section maximum" per DESIGN.md §9), which appears as a
- *      single deliberate hex in components.html where the design
+ *      single deliberate hex in component styles where the design
  *      intent justifies it; it does not earn a shared schema slot.
  *
  *   3. `--focus-ring` is a sharp 2px solid ring at `var(--accent)`,

@@ -3,14 +3,13 @@ name: pm-spec
 description: |
   Product spec / PRD as a single page — problem, success metrics, scope,
   user stories, design notes, rollout plan, open questions. Use when the
-  brief mentions "PRD", "spec", "product spec", "feature brief", or "需求文档".
+  brief mentions "PRD", "spec", "product spec", "feature brief".
 triggers:
   - "prd"
   - "spec"
   - "product spec"
   - "feature brief"
   - "feature doc"
-  - "需求文档"
 craft:
   mode: prototype
   platform: desktop
@@ -46,7 +45,4 @@ Produce a one-page product spec / PRD.
 
 ## Output contract
 
-```
-<artifact identifier="spec-name" type="text/html" title="Spec Title">
-<!doctype html>...</artifact>
-```
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

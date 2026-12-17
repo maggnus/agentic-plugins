@@ -12,8 +12,6 @@ triggers:
   - "essay"
   - "case study"
   - "newsletter"
-  - "博客"
-  - "文章"
 craft:
   mode: prototype
   platform: desktop
@@ -68,13 +66,4 @@ Produce a single long-form article page — editorial layout, no chrome.
 
 ## Output contract
 
-Emit between `<artifact>` tags:
-
-```
-<artifact identifier="post-slug" type="text/html" title="Article Title">
-<!doctype html>
-<html>...</html>
-</artifact>
-```
-
-One sentence before the artifact, nothing after.
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

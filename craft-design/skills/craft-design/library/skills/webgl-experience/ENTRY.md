@@ -6,8 +6,6 @@ description: |
   a typographic overlay. Produced as a single self-contained `index.html`.
   Use when the brief asks for a "WebGL", "shader", "3D", "generative", "GPU",
   "interactive canvas", "hero animation", or "real-time visual" experience.
-  The studio serves this in powered-preview mode so the GPU stack actually
-  runs.
 triggers:
   - "webgl"
   - "webgl2"
@@ -18,8 +16,6 @@ triggers:
   - "raymarch"
   - "particle field"
   - "interactive canvas"
-  - "着色器"
-  - "webgl 效果"
 craft:
   mode: prototype
   platform: web
@@ -39,15 +35,15 @@ craft:
 
 Produce a single self-contained `index.html` that renders a real-time WebGL (or WebGL2) visual full-screen, with a clean typographic overlay on top.
 
-## Why this is a powered artifact
+## Runtime & GPU requirements
 
-The studio detects `getContext('webgl2')` / `new Worker` / `SharedArrayBuffer` and renders this file in **powered preview** — a cross-origin-isolated iframe with `allow-same-origin`. That means real Web Workers, `SharedArrayBuffer`, WASM, and the full GPU pipeline are available. You do **not** need to work around the opaque sandbox. Prefer `webgl2` for modern features; fall back to `webgl` when the effect allows.
+Open `index.html` through `preview.mjs` or a local browser session so WebGL2, Web Workers, and the GPU pipeline run cleanly. Prefer `webgl2` for modern features; fall back to `webgl` when the effect allows.
 
 ## Resource map
 
 ```
 webgl-experience/
-├── SKILL.md      ← you're reading this
+├── ENTRY.md      ← you're reading this
 └── example.html  ← a working WebGL2 aurora-field reference (READ FIRST)
 ```
 

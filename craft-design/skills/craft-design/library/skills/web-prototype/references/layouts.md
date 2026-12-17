@@ -1,15 +1,12 @@
 # Web prototype layouts
 
-**8 paste-ready section skeletons.** Drop into `<main id="content">` of `assets/template.html`. Don't write sections from scratch — pick the closest layout, paste, swap copy.
+**8 optional section building blocks.** Use these only as reference markup sketches when they fit the subject—never stamp out a canned section sequence or freeze the starter's house style when designing a bespoke brief.
 
-## Pre-flight (do this once before pasting anything)
+## Pre-flight
 
-1. **Read `assets/template.html`** through the end of the `<style>` block. Every class used below must exist there. If one is missing, add it to `<style>` rather than inlining it on each section.
-2. **Pick a section list before writing copy.** Default rhythms:
-   - **Landing**: 1 hero → 2 features → 3 stat-row OR quote → 4 split → 6 cta-strip → footer
-   - **Marketing / editorial**: 1 hero-center → 7 log-list → 4 split → 6 cta-strip
-   - **Pricing / docs**: 1 hero-center → table-driven → 6 cta-strip
-3. **One accent per screen, used at most twice.** The hero eyebrow and the primary button already use it; budget any third usage carefully.
+1. **Define all `:root` tokens and section CSS** inside `/* tokens:start */ ... /* tokens:end */` (you may borrow low-level reset/grid primitives from `assets/template.html` when helpful).
+2. **Derive the section rhythm from the brief**, alternating structures (tables, asymmetric splits, interactive tools, ruled logs) rather than repeating uniform card grids.
+3. **Keep an economical palette**: quiet neutral base + one restrained focal `--accent`, adding extra hues only for distinct data or real alerts.
 
 ## Class inventory (must exist in `template.html`)
 

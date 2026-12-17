@@ -7,11 +7,6 @@ craft:
 triggers:
   - login
   - sign in
-  - 注册登录
-  - 登录注册
-  - 手机号登录
-  - 验证码登录
-  - 密码登录
 ---
 
 # Login Flow Skill
@@ -22,9 +17,9 @@ A skill for generating mobile-first login and authentication screens. Use this w
 
 1. **Read reference files first** (see below)
 2. **Clarify auth method**: phone/SMS, password, or social SSO
-3. **Checklist gate** — verify P0 items before emitting `<artifact>`
+3. **Checklist gate** — verify P0 items before writing `index.html`
 4. **Build the HTML prototype** with proper states (default, loading, error)
-5. **Wrap in `<artifact>` tag** referencing the output file
+5. **Write `index.html`** directly to disk and verify it with `verify.mjs`
 
 ## Side Files
 

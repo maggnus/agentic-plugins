@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync,mkdirSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync,mkdirSync,unlinkSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {guard,words,attemptsGuide} from '../hooks/guard.mjs';
@@ -8,13 +9,19 @@ import {skillRoot,curriculum,capabilities,main} from '../skills/craft-design/scr
 // The registry doubles as the CLI's guard directory when a child runs with TMPDIR=dir.
 const dir=mkdtempSync(join(tmpdir(),'craft-guard-test-')),data=join(dir,'craft-guide-guards-'+(process.getuid?.()??'user')),statePath=join(dir,'state.json');
 const script=join(skillRoot,'scripts/craft-guide.mjs');
+const guardScript=resolve(skillRoot,'../../hooks/guard.mjs');
+const registryFor=session=>join(data,'guide-'+createHash('sha256').update(session).digest('hex')+'.json');
 const event=command=>({session_id:'unit',cwd:dir,tool_name:'Bash',tool_input:{command}});
 const options={root:skillRoot,data};
 const blocked=result=>result.hookSpecificOutput?.permissionDecision==='deny';
 try {
  assert.deepEqual(words("node 'a b.mjs' decide --json '{\"reason\":\"a | b\"}'"),['node','a b.mjs','decide','--json','{"reason":"a | b"}']);
  assert.deepEqual(words('node "a b.mjs" decide --json "{\\"reason\\":\\"User\'s café\\\\bar\\"}"'),['node','a b.mjs','decide','--json','{"reason":"User\'s café\\bar"}']);
- for(const c of ['node a | tail -8','node a > file','node a; date','node a && b','node $X','node `x`','node $(x)','node a\ncat b','node "$X"','node "`x`"','node "a\\nb"'])assert.throws(()=>words(c));
+ assert.deepEqual(words("node 'craft.mjs' decide --json '{\"reason\":\"user'\\''s café\"}'"),['node','craft.mjs','decide','--json','{"reason":"user\'s café"}'],'POSIX escaped apostrophe inside single-quoted string');
+ const jsonEscaped=words('node craft.mjs decide --json "{\\"reason\\":\\"line1\\nline2\\t\\r\\/\\u0041\\"}"');
+ assert.deepEqual(JSON.parse(jsonEscaped[4]),{reason:'line1\nline2\t\r/A'},'JSON escapes \\n, \\t, \\r, \\/, \\uXXXX are preserved in double quotes');
+ for(const c of ['node a | tail -8','node a > file','node a; date','node a && b','node $X','node `x`','node $(x)','node a\ncat b','node "$X"','node "`x`"','node "a\\xb"','cat [.]craft-guide.json','cat a[0].txt'])assert.throws(()=>words(c));
+ assert.deepEqual(words("rg '[0-9]' brand.css"),['rg','[0-9]','brand.css'],'quoted character classes remain allowed');
  assert.ok(attemptsGuide(`cd '${skillRoot}'; mkdir -p output; node scripts/craft-guide.mjs begin --state state.json`,dir,skillRoot),'literal cd is resolved before a compound start');
  assert.ok(attemptsGuide(`zsh -lc 'node ${script} begin --state state.json'`,dir,skillRoot),'literal shell wrapper still counts as an attempt');
  assert.ok(attemptsGuide(`node > out ${script} begin --state state.json`,dir,skillRoot),'redirection targets are not arguments or commands');
@@ -66,13 +73,46 @@ try {
  assert.equal(advanced.status,0,advanced.stderr);assert.equal(JSON.parse(readFileSync(statePath,'utf8')).acknowledged,1,'printed Next advances delivery');
  state.phase='choose';state.acknowledged=base.pages.length;writeFileSync(statePath,JSON.stringify(state));
  assert.ok(!blocked(guard({...event(''),tool_name:'ToolSearch'},options)));
+ assert.ok(!blocked(guard({...event(''),tool_name:'ask_question'},options)),'ask_question allowed while choosing');
+ assert.ok(!blocked(guard({...event(''),tool_name:'update_steps'},options)),'update_steps allowed while choosing');
  // Real client forms while choosing: Claude Code reports the execution cwd; Codex
  // reported the session directory and only the command (host-probe/events.jsonl).
  const work=join(dir,'work');mkdirSync(work);
+ const projectBrand=join(work,'brand.css');writeFileSync(projectBrand,':root{--bg:#fff}\n');
  const forms={claude:command=>({...event(command),cwd:work,tool_input:{command,description:'Read library file'}}),codex:command=>({session_id:'unit',hook_event_name:'PreToolUse',cwd:dir,tool_name:'Bash',tool_input:{command}})};
  const resource='skills/dashboard/ENTRY.md',child=()=>spawnSync(process.execPath,[script,'read','--path',resource],{cwd:work,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
  for(const [client,form] of Object.entries(forms)) {
-  assert.ok(blocked(guard(form(`cat ${join(skillRoot,'library',resource)}`),options)),client+': shell reading stays blocked while choosing');
+  const libPath=join(skillRoot,'library');
+  assert.ok(blocked(guard(form(`cat ${join(libPath,resource)}`),options)),client+': shell reading of library/ stays blocked while choosing');
+  assert.ok(blocked(guard(form(`rg dashboard ${libPath}`),options)),client+': rg on library/ stays blocked while choosing');
+  assert.ok(blocked(guard(form(`rg -e. ${libPath}`),options)),client+': B2 rg -e. on library/ blocked');
+  assert.ok(blocked(guard(form(`rg -ne. ${libPath}`),options)),client+': B2 rg -ne. on library/ blocked');
+  assert.ok(blocked(guard(form(`rg -e. --mmap ${libPath}`),options)),client+': C4 rg -e. --mmap on library/ blocked');
+  assert.ok(blocked(guard(form(`grep -r -e. ${libPath}`),options)),client+': B2 grep -r -e. on library/ blocked');
+  assert.ok(blocked(guard(form(`grep -re. ${libPath}`),options)),client+': B2 grep -re. on library/ blocked');
+  assert.ok(blocked(guard(form(`grep -re. --color ${libPath}`),options)),client+': C4 grep -re. --color on library/ blocked');
+  assert.ok(blocked(guard(form(`grep -re. --context ${libPath}`),options)),client+': C4 grep -re. --context on library/ blocked');
+  assert.ok(blocked(guard(form(`cat ${join(dir,'[.]craft-guide.json')}`),options)),client+': B2 glob bracket bypass blocked');
+  assert.ok(blocked(guard(form(`cat ${join(dir,'[s]tate.json')}`),options)),client+': B2 glob bracket state bypass blocked');
+  assert.ok(blocked(guard(form(`rg -n "." ${skillRoot}`),options)),client+': B2 rg on skillRoot ancestor of library/ blocked');
+  assert.ok(blocked(guard(form(`grep -rn "." ${skillRoot}`),options)),client+': B2 grep -rn on skillRoot ancestor blocked');
+  assert.ok(blocked(guard(form(`grep -rnE "." ${skillRoot}`),options)),client+': B2 grep -rnE on skillRoot ancestor blocked');
+  assert.ok(blocked(guard(form(`ls -R ${skillRoot}`),options)),client+': B2 ls -R on skillRoot ancestor blocked');
+  assert.ok(blocked(guard(form(`rg --hidden -e. ${dir}`),options)),client+': B2 rg --hidden -e. on tmp dir containing state blocked');
+  assert.ok(blocked(guard(form(`rg -f ${statePath} ${projectBrand}`),options)),client+': B2 rg -f pattern file blocked');
+  assert.ok(blocked(guard(form(`grep -f ${statePath} ${projectBrand}`),options)),client+': B2 grep -f pattern file blocked');
+  assert.ok(blocked(guard(form(`grep -rf ${statePath} ${projectBrand}`),options)),client+': B2 grep -rf pattern file blocked');
+  assert.ok(blocked(guard(form(`rg -n "." /`),options)),client+': B2 rg on filesystem root blocked');
+  assert.ok(blocked(guard(form(`ls -R /`),options)),client+': B2 ls -R on filesystem root blocked');
+  assert.ok(blocked(guard(form(`cat ${statePath}`),options)),client+': shell reading of active.state stays blocked while choosing');
+  assert.ok(!blocked(guard(form(`cat ${projectBrand}`),options)),client+': read-only cat on project file allowed while choosing');
+  assert.ok(!blocked(guard(form(`rg --max-count 5 bg ${projectBrand}`),options)),client+': read-only rg on project file allowed while choosing');
+  assert.ok(!blocked(guard(form(`rg -n bg ${projectBrand}`),options)),client+': read-only rg -n on project file allowed while choosing');
+  assert.ok(!blocked(guard(form(`rg -ebg ${projectBrand}`),options)),client+': read-only rg -ebg on project file allowed while choosing');
+  assert.ok(!blocked(guard(form(`grep -n bg ${projectBrand}`),options)),client+': read-only grep -n on project file allowed while choosing');
+  assert.ok(!blocked(guard(form(`ls ${work}`),options)),client+': read-only ls on project work dir allowed while choosing');
+  assert.ok(!blocked(guard(form(`sed -n 1,5p ${projectBrand}`),options)),client+': safe sed -n print on project file allowed while choosing');
+  assert.ok(blocked(guard(form(`sed -i s/fff/000/ ${projectBrand}`),options)),client+': mutating sed -i stays blocked while choosing');
   assert.ok(blocked(guard(form(`node ${script} read --path ${resource} | head -5`),options)),client+': shortened guide read is blocked');
   assert.ok(!blocked(guard(form(`node ${script} read --path ${resource}`),options)),client+': guide read is allowed while choosing');
   const out=child();assert.equal(out.status,0,client+': '+out.stderr);assert.ok(out.stdout.startsWith(`LIBRARY ${resource} 1/`),client+': observed read returns the page');
@@ -82,8 +122,37 @@ try {
  assert.ok(blocked(guard(event('echo premature > index.html'),options)),'choosing is not authoring');
  const plan={visualPath:'direct',reason:'test',tools:{generation:{status:'unknown',evidence:'not checked'},viewing:{status:'unknown',evidence:'not checked'}},visualContract:{source:'project-brand',brandSource:'brand/tokens.css fixture'},capabilities:Object.fromEntries(capabilities.map(c=>[c.id,{choice:'skip',evidence:'fixture'}]))};
  state.plan=plan;state.phase='ready';writeFileSync(statePath,JSON.stringify(state));
+ assert.ok(existsSync(registryFor('unit')),'registry exists before ready cleanup');
  assert.ok(!blocked(guard(event('cat x | tail -1; echo y > index.html'),options)),'ready authoring unaffected');
+ assert.equal(existsSync(registryFor('unit')),false,'registry is deleted automatically once phase reaches ready');
  assert.ok(!blocked(guard({...event(''),tool_name:'Write',tool_input:{file_path:'index.html'}},options)));
+ // status on an already-ready state in a fresh session is allowed and does not create pendingStart.
+ const freshStatus=guard({session_id:'fresh-ready-session',cwd:dir,tool_name:'Bash',tool_input:{command:`node ${script} status --state ${statePath}`}},options);
+ assert.ok(!blocked(freshStatus),'status on ready .craft-guide.json in a new session is allowed');
+ assert.equal(existsSync(registryFor('fresh-ready-session')),false,'status on ready state does not pin a registry or pendingStart');
+ assert.ok(!blocked(guard({session_id:'fresh-ready-session',cwd:dir,tool_name:'Bash',tool_input:{command:'echo ok > index.html'}},options)),'fresh session remains unblocked after status on ready state');
+ // Deleting .craft-guide.json after ready cleanup must not break the session.
+ unlinkSync(statePath);
+ assert.ok(!blocked(guard(event('echo after-delete > index.html'),options)),'deleting .craft-guide.json after ready does not break session');
+ // Registry is also deleted automatically when phase === cancelled.
+ const cancelStatePath=join(dir,'cancelled-state.json');
+ assert.ok(!blocked(guard({session_id:'cancel-cleanup',cwd:dir,tool_name:'Bash',tool_input:{command:`node ${script} begin --state ${cancelStatePath}`}},options)));
+ writeFileSync(cancelStatePath,JSON.stringify({...state,phase:'cancelled',plan:null}));
+ assert.ok(existsSync(registryFor('cancel-cleanup')));
+ assert.ok(!blocked(guard({session_id:'cancel-cleanup',cwd:dir,tool_name:'Bash',tool_input:{command:'echo ok > out.html'}},options)),'cancelled phase unblocks session');
+ assert.equal(existsSync(registryFor('cancel-cleanup')),false,'registry is deleted automatically when phase === cancelled');
+ unlinkSync(cancelStatePath);
+ assert.ok(!blocked(guard({session_id:'cancel-cleanup',cwd:dir,tool_name:'Bash',tool_input:{command:'echo still-ok > out.html'}},options)),'deleting cancelled state does not break session');
+ // Corrupt registry blocks authoring/begin until cleared by cancel.
+ const corruptReg=registryFor('corrupt-session');
+ mkdirSync(data,{recursive:true});
+ writeFileSync(corruptReg,'{not-valid-json');
+ assert.ok(blocked(guard({session_id:'corrupt-session',cwd:dir,tool_name:'Bash',tool_input:{command:'echo x > index.html'}},options)),'corrupt registry blocks arbitrary authoring');
+ assert.ok(blocked(guard({session_id:'corrupt-session',cwd:dir,tool_name:'Bash',tool_input:{command:`node ${script} begin --state ${statePath}`}},options)),'corrupt registry blocks begin until cleared');
+ assert.ok(!blocked(guard({session_id:'corrupt-session',cwd:dir,tool_name:'Bash',tool_input:{command:`node ${script} cancel --state ${statePath} --reason 'Clear corrupt registry'`}},options)),'cancel clears corrupt registry');
+ assert.equal(existsSync(corruptReg),false,'corrupt registry file removed by cancel');
+ assert.ok(!blocked(guard({session_id:'corrupt-session',cwd:dir,tool_name:'Bash',tool_input:{command:'echo ok > index.html'}},options)),'session works normally after clearing corrupt registry');
+ writeFileSync(statePath,JSON.stringify(state));
  const b=guard({...event(`node ${script} begin --state ${statePath}`),session_id:'other'},options);assert.ok(!blocked(b),'session isolation');
  // Antigravity PreToolUse event shape (toolCall + conversationId, decision: allow/deny)
  const agyDir=mkdtempSync(join(dir,'agy-')),agyState=join(agyDir,'state.json');
@@ -96,10 +165,19 @@ try {
  assert.ok(agyBlocked(guard({conversationId:'agy-conv-1',cwd:agyDir,hookEventName:'PreToolUse',toolCall:{id:'tc2',name:'write_to_file',args:{TargetFile:'index.html'}}},options)),'antigravity: premature write_to_file blocked');
  writeFileSync(agyState,JSON.stringify({...state,phase:'choose',acknowledged:base.pages.length,pending:null,plan:null}));
  assert.ok(agyAllowed(guard({conversationId:'agy-conv-1',cwd:agyDir,hookEventName:'PreToolUse',toolCall:{id:'tc3',name:'read_file',args:{Path:join(skillRoot,'library',resource)}}},options)),'antigravity: read_file allowed while choosing');
+ assert.ok(agyAllowed(guard({conversationId:'agy-conv-1',cwd:agyDir,hookEventName:'PreToolUse',toolCall:{id:'tc4',name:'ask_question',args:{}}},options)),'antigravity: ask_question allowed while choosing');
+ assert.ok(agyAllowed(guard({conversationId:'agy-conv-1',cwd:agyDir,hookEventName:'PreToolUse',toolCall:{id:'tc5',name:'update_steps',args:{}}},options)),'antigravity: update_steps allowed while choosing');
  assert.ok(agyAllowed(guard(agyCmd(`node ${script} read --path ${resource}`),options)),'antigravity: guide read allowed while choosing');
  const agyRead=spawnSync(process.execPath,[script,'read','--path',resource],{cwd:agyDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
  assert.equal(agyRead.status,0,agyRead.stderr);
  assert.ok(agyRead.stdout.startsWith(`LIBRARY ${resource} 1/`),'antigravity: observed read returns the page');
+ // Antigravity malformed stdin with "conversationId" fails closed with { decision: "deny" }.
+ const badAgyStdin=spawnSync(process.execPath,[guardScript],{input:'{"conversationId":"agy-broken","toolCall":{',encoding:'utf8'});
+ assert.equal(badAgyStdin.status,0,badAgyStdin.stderr);
+ const badAgyResult=JSON.parse(badAgyStdin.stdout);
+ assert.equal(badAgyResult.decision,'deny','antigravity malformed stdin fails closed with decision: deny');
+ assert.match(badAgyResult.reason,/Workflow guard failed/);
+ assert.equal(badAgyResult.hookSpecificOutput,undefined,'antigravity fail-closed response uses Antigravity schema');
  // Generic --no-guard mode works without host guard proof
  const noGuardState=join(agyDir,'no-guard-state.json');
  const noGuardBegin=spawnSync(process.execPath,[script,'begin','--no-guard','--state',noGuardState],{cwd:agyDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});

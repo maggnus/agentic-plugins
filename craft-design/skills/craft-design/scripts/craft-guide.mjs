@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, resolve, join, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
-import { consumeInvocation } from './guide-runtime.mjs';
+import { consumeInvocation, resolveGuidePath } from './guide-runtime.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const skillRoot = resolve(here, '..');
@@ -38,7 +38,7 @@ export function splitText(text, limit = PAGE_BYTES) {
 }
 
 export function findBrowser() {
-  if (process.env.CHROME_PATH && existsSync(process.env.CHROME_PATH)) return process.env.CHROME_PATH;
+  if (process.env.CHROME_PATH) return existsSync(process.env.CHROME_PATH) ? process.env.CHROME_PATH : null;
   const mac = ['Google Chrome', 'Chromium', 'Microsoft Edge', 'Brave Browser', 'Google Chrome Canary']
     .flatMap(app => [`/Applications/${app}.app/Contents/MacOS/${app}`, `${process.env.HOME}/Applications/${app}.app/Contents/MacOS/${app}`]);
   for (const p of mac) if (existsSync(p)) return p;
@@ -60,7 +60,10 @@ let unguarded = false;
 const guideCommand = (...args) => ['node', join(skillRoot, 'scripts/craft-guide.mjs'), ...(unguarded ? ['--no-guard'] : []), ...args].map(quote).join(' ');
 
 const STOP = new Set('a an and the for with of to in on by my our new page pages site design ui make create build simple modern и в во на для с со из по или страница страницу страницы сделай сделать создай создать нужен нужна нужно новый новая дизайн макет'.split(' '));
-const RU = Object.entries({ лендинг: 'landing', посадочн: 'landing', сайт: 'website landing', дашборд: 'dashboard', панел: 'dashboard admin', админ: 'admin', аналитик: 'analytics', отчет: 'report', онбординг: 'onboarding', регистрац: 'signup onboarding', авторизац: 'login', логин: 'login', мобильн: 'mobile', десктоп: 'desktop', настольн: 'desktop', приложени: 'app', интерфейс: 'ui app', накопител: 'energy', энерг: 'energy', диспетчер: 'operations dispatch', мониторинг: 'monitoring dashboard', конфигуратор: 'configurator interactive', архитектур: 'architecture studio', мастерск: 'atelier craft studio', кофе: 'coffee cafe', кафе: 'cafe coffee', ресторан: 'restaurant', меню: 'menu', магазин: 'ecommerce shop store', оплат: 'checkout payment', тариф: 'pricing', прайс: 'pricing', постер: 'poster', плакат: 'poster', открытк: 'card', визитк: 'card', карточк: 'card', брошюр: 'brochure', печат: 'print', документ: 'document', резюме: 'resume', портфолио: 'portfolio', блог: 'blog', стать: 'article', журнал: 'magazine editorial', бренд: 'brand', логотип: 'logo', анкет: 'form survey', настройк: 'settings', профил: 'profile', таблиц: 'table', график: 'chart', диаграм: 'diagram chart', бронирован: 'booking', расписан: 'schedule calendar', календар: 'calendar', письм: 'email', рассылк: 'newsletter email', видео: 'video', анимац: 'animation motion', финанс: 'finance fintech', банк: 'banking fintech', крипт: 'crypto', медицин: 'medical health', клиник: 'clinic health', образован: 'education', курс: 'course education', путешеств: 'travel', мероприят: 'event', конференц: 'conference event', чат: 'chat', темн: 'dark', инфограф: 'infographic' });
+const RU = [
+  ...Object.entries({ лендинг: 'landing', посадочн: 'landing', сайт: 'website landing', дашборд: 'dashboard', панел: 'dashboard admin', админ: 'admin', аналитик: 'analytics', отчет: 'report', онбординг: 'onboarding', регистрац: 'signup onboarding', авторизац: 'login', логин: 'login', мобильн: 'mobile', десктоп: 'desktop', настольн: 'desktop', приложени: 'app', интерфейс: 'ui app', накопител: 'energy', энерг: 'energy', диспетчер: 'operations dispatch', мониторинг: 'monitoring dashboard', конфигуратор: 'configurator interactive', архитектур: 'architecture studio', мастерск: 'atelier craft studio', кофе: 'coffee cafe', кафе: 'cafe coffee', ресторан: 'restaurant', меню: 'menu', магазин: 'ecommerce shop store', каталог: 'catalog directory ecommerce', оплат: 'checkout payment', платеж: 'payment checkout billing', инвойс: 'invoice billing receipt', счет: 'invoice billing receipt', чек: 'receipt checkout invoice', тариф: 'pricing', прайс: 'pricing', постер: 'poster', плакат: 'poster', открытк: 'card', визитк: 'card', карточк: 'card', брошюр: 'brochure', печат: 'print', документ: 'document', резюме: 'resume', портфолио: 'portfolio', блог: 'blog', журнал: 'magazine editorial', бренд: 'brand', логотип: 'logo', анкет: 'form survey', форм: 'form', список: 'list table directory', списк: 'list table directory', лент: 'feed timeline list', настройк: 'settings', профил: 'profile', таблиц: 'table', график: 'chart', диаграм: 'diagram chart', бронирован: 'booking', расписан: 'schedule calendar', календар: 'calendar', письм: 'email', рассылк: 'newsletter email', видео: 'video', анимац: 'animation motion', финанс: 'finance fintech', банк: 'banking fintech', крипт: 'crypto', медицин: 'medical health', клиник: 'clinic health', образован: 'education', курс: 'course education', путешеств: 'travel', мероприят: 'event', конференц: 'conference event', чат: 'chat', темн: 'dark', инфограф: 'infographic' }),
+  [/^(?:стать[ийеюя]|стате[йя])/, 'article'],
+];
 const NON_DESIGN_IDS = new Set(['agent-browser', 'x-research', 'hatch-pet', 'pr-feedback-quality-gate', 'dcf-valuation', 'last30days']);
 const isExcludedSeed = row => NON_DESIGN_IDS.has(row.id) || row.id.startsWith('orbit-') || String(row.summary || '').startsWith('Templated palette');
 
@@ -72,7 +75,7 @@ export function searchCatalog(query, { includeSeeds = false } = {}) {
   const words = terms(query), groups = [], ignored = [], unknown = [];
   for (const word of words) {
     if (STOP.has(word)) ignored.push(word);
-    else if (/\p{Script=Cyrillic}/u.test(word)) { const hit = RU.find(([stem]) => word.startsWith(stem)); if (hit) groups.push(hit[1].split(' ')); else unknown.push(word); }
+    else if (/\p{Script=Cyrillic}/u.test(word)) { const hit = RU.find(([stem]) => stem instanceof RegExp ? stem.test(word) : word.startsWith(stem)); if (hit) groups.push(hit[1].split(' ')); else unknown.push(word); }
     else groups.push([word]);
   }
   const exact = new Set([words.join('-'), words.filter(w => !STOP.has(w)).join('-')]);
@@ -130,12 +133,13 @@ function entry(id) {
   return row;
 }
 
-function parseCraftRequires(md) {
+export function parseCraftRequires(md) {
   if (!md.startsWith('---\n')) return [];
   const end = md.indexOf('\n---', 4);
   if (end < 0) return [];
   const lines = md.slice(4, end).split('\n');
-  let inCraft = false, craftIndent = -1, inRequires = false, reqIndent = -1;
+  const parents = [];
+  let inCraft = false, inRequires = false, reqIndent = -1;
   const out = [];
   for (const line of lines) {
     if (!line.trim() || line.trim().startsWith('#')) continue;
@@ -149,15 +153,30 @@ function parseCraftRequires(md) {
       }
       if (indent <= reqIndent) inRequires = false;
     }
-    if (inCraft && indent <= craftIndent) inCraft = false;
-    if (trimmed === 'craft:') { inCraft = true; craftIndent = indent; continue; }
-    if (trimmed.startsWith('requires:')) {
+    if (!trimmed.startsWith('-')) {
+      while (parents.length && parents[parents.length - 1].indent >= indent) parents.pop();
+      inCraft = parents.length > 0 && parents[parents.length - 1].key === 'craft';
+    }
+    if (trimmed === 'craft:') {
+      parents.push({ indent, key: 'craft' });
+      inCraft = true;
+      continue;
+    }
+    if (inCraft && trimmed.startsWith('requires:')) {
       const rest = trimmed.slice('requires:'.length).trim();
       if (rest.startsWith('[') && rest.endsWith(']')) {
         return rest.slice(1, -1).split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
       }
-      inRequires = true;
-      reqIndent = indent;
+      if (!rest) {
+        inRequires = true;
+        reqIndent = indent;
+      }
+      continue;
+    }
+    const keyMatch = trimmed.match(/^([A-Za-z0-9_-]+):\s*(?:[|>][-+]?)?$/);
+    if (keyMatch) {
+      parents.push({ indent, key: keyMatch[1] });
+      inCraft = keyMatch[1] === 'craft';
     }
   }
   return out;
@@ -169,7 +188,7 @@ function craftFilesForEntry(row) {
     try { names = parseCraftRequires(read(join(skillRoot, row.path))); } catch {}
   }
   const existing = names.filter(n => existsSync(join(skillRoot, 'library/craft', n + '.md')));
-  const isEditorial = /\b(landing|marketing|editorial|brand|portfolio|blog|article|magazine|poster|brochure|print)\b/i
+  const isEditorial = /\b(landing|editorial|brand|portfolio|blog|article|magazine|poster|brochure|print)\b/i
     .test([row.id, row.mode, row.scenario, row.summary].join(' '));
   const coreCraft = isEditorial
     ? ['typography', 'typography-hierarchy', 'typography-hierarchy-editorial', 'color', 'anti-ai-slop']
@@ -190,27 +209,71 @@ function capabilityMapText() {
   ].join('\n');
 }
 
-function packSources(sources, limit = PAGE_BYTES) {
+function takeChunk(text, maxBytes) {
+  if (maxBytes <= 0 || !text) return '';
+  let acc = '';
+  for (const paragraph of text.match(/[^]*?(?:\n\n|$)/g).filter(Boolean)) {
+    if (Buffer.byteLength(acc + paragraph) <= maxBytes) {
+      acc += paragraph;
+    } else {
+      if (!acc) {
+        let prefix = '';
+        for (const char of paragraph) {
+          if (Buffer.byteLength(prefix + char) > maxBytes) break;
+          prefix += char;
+        }
+        const boundary = Math.max(prefix.lastIndexOf('\n'), prefix.lastIndexOf(' '));
+        acc = boundary > 0 ? paragraph.slice(0, boundary + 1) : prefix;
+      }
+      break;
+    }
+  }
+  return acc;
+}
+
+export function packSources(sources, limit = PAGE_BYTES) {
   const rawPages = [];
   let buf = '';
   let sourcesInBuf = [];
   for (const [source, text] of sources) {
     const header = `=== ${source} ===\n`;
+    const headerBytes = Buffer.byteLength(header);
     const block = header + text;
-    if (Buffer.byteLength(block) > limit) {
-      if (buf) { rawPages.push({ source: sourcesInBuf.join('+'), body: buf }); buf = ''; sourcesInBuf = []; }
-      const chunks = splitText(text, Math.max(1000, limit - Buffer.byteLength(header)));
-      for (const chunk of chunks) rawPages.push({ source, body: header + chunk });
-      continue;
-    }
     const sep = buf ? '\n\n' : '';
-    if (Buffer.byteLength(buf + sep + block) > limit) {
-      rawPages.push({ source: sourcesInBuf.join('+'), body: buf });
-      buf = block;
-      sourcesInBuf = [source];
-    } else {
+    if (Buffer.byteLength(buf + sep + block) <= limit) {
       buf += sep + block;
       sourcesInBuf.push(source);
+      continue;
+    }
+    if (Buffer.byteLength(block) <= limit) {
+      if (buf) rawPages.push({ source: sourcesInBuf.join('+'), body: buf });
+      buf = block;
+      sourcesInBuf = [source];
+      continue;
+    }
+    let rest = text;
+    const minFill = Math.min(4000, Math.floor(limit / 4));
+    if (buf) {
+      const remaining = limit - Buffer.byteLength(buf + sep) - headerBytes;
+      const first = remaining >= minFill ? takeChunk(rest, remaining) : '';
+      if (first) {
+        buf += sep + header + first;
+        sourcesInBuf.push(source);
+        rest = rest.slice(first.length);
+      }
+      rawPages.push({ source: sourcesInBuf.join('+'), body: buf });
+      buf = '';
+      sourcesInBuf = [];
+    }
+    if (!rest) continue;
+    const chunks = splitText(rest, Math.max(1000, limit - headerBytes));
+    for (let i = 0; i < chunks.length - 1; i++) {
+      rawPages.push({ source, body: header + chunks[i] });
+    }
+    const tail = chunks[chunks.length - 1];
+    if (tail !== undefined) {
+      buf = header + tail;
+      sourcesInBuf = [source];
     }
   }
   if (buf) rawPages.push({ source: sourcesInBuf.join('+'), body: buf });
@@ -218,15 +281,47 @@ function packSources(sources, limit = PAGE_BYTES) {
   return rawPages.map((p, i) => ({ source: p.source, part: i + 1, total, body: p.body }));
 }
 
-export function curriculum(extra = []) {
+function refineBriefingText() {
+  return [
+    '# craft-design Refinement Briefing (--mode refine)',
+    '',
+    'Use this compact mode for local revisions of an existing artifact without redoing the full design charter. For a new artifact or full redesign, run `begin` without `--mode refine`.',
+    '',
+    '## Refinement rules',
+    '- **Scope discipline:** change only what the user asked for, everywhere it applies, plus direct dependencies (the driving token, interaction states, repeated instances of the same component). Edit in place; never rebuild from memory. Propose extra improvements in the reply, not in the artifact.',
+    '- **Locked visual contract & theme bindings:** preserve existing fonts, palette, density and constraints unless explicitly changed. Keep colors, font families, type sizes, radii and shadows bound to `var(--...)` inside `/* tokens:start */ ... /* tokens:end */` (no raw literals outside the theme; keep `[data-theme=dark]` / `.on-dark` scopes consistent).',
+    '- **States, contrast & accessibility:** maintain paired hover/focus/active contrast (>= 4.5:1 body, >= 3:1 large text/icons), visible `:focus-visible`, `>= 44x44px` touch targets on `<= 768px` (excluding WCAG 2.5.8 inline text links), and no overlap, clipping or mobile horizontal scroll.',
+    '- **Factual integrity:** keep all supplied facts and marked `data-demo` example notes honest; never invent third-party metrics, testimonials or fake image substitutes.',
+    '',
+    '## Verification & delivery',
+    '- After ANY edit, run `verify.mjs <file> --state <state> --width 1440,390` (or the artifact\'s target widths; add `--fit` only for no-scroll frames).',
+    '- `errors`, `tokenWarnings` and `unresolvedReviews` (`status: needs-review`) fail with exit 1; non-blocking `advisory` hints do not block `passed` and need no `--resolutions`.',
+    '- For confirmed review exceptions, pass `--resolutions FILE` with matching `sourceSha256` and explicit `code`, `selector` (for element-level findings) and `width`. Never weaken checks or hide content to obtain a pass.',
+    '- View EVERY final PNG (all widths, all 1:1 viewport `strips` `frame-*-s*.png`, dark-theme and `state-tab-*.png` captures), reconcile facts with the brief, and report changed files plus what was verified or left unverified.',
+  ].join('\n');
+}
+
+export function curriculum(extra = [], { mode = 'full' } = {}) {
+  if (mode === 'refine') {
+    const refineSources = [['refine-briefing', refineBriefingText()]];
+    const pages = packSources(refineSources, PAGE_BYTES);
+    return {
+      edition: hash(JSON.stringify(['refine', read(join(skillRoot, 'SKILL.md')), refineSources])),
+      baseCount: pages.length,
+      pages,
+    };
+  }
   const baseSources = [
     ['capability-map', capabilityMapText()],
     ['references/charter.md', read(join(skillRoot, 'references/charter.md'))],
     ['references/charter-craft.md', read(join(skillRoot, 'references/charter-craft.md'))],
     ['references/visual-concepts.md', read(join(skillRoot, 'references/visual-concepts.md'))],
   ];
+  const baseNames = new Set(baseSources.map(([name]) => name));
   const basePages = packSources(baseSources, PAGE_BYTES);
-  const extraFiles = extra.filter((s, i, a) => a.indexOf(s) === i).map(p => [p, read(join(skillRoot, p))]);
+  const extraFiles = extra
+    .filter((s, i, a) => a.indexOf(s) === i && !baseNames.has(s))
+    .map(p => [p, read(join(skillRoot, p))]);
   const detailPages = extraFiles.length ? packSources(extraFiles, PAGE_BYTES) : [];
   const pages = [...basePages, ...detailPages];
   return {
@@ -238,10 +333,12 @@ export function curriculum(extra = []) {
 
 export function loadState(path) {
   const state = JSON.parse(read(path));
-  if (state.schema !== 1 || !Array.isArray(state.extra) || JSON.stringify(state.extra) !== JSON.stringify(state.plan ? validatePlan(state.plan) : [])) {
+  const mode = state.mode === 'refine' ? 'refine' : 'full';
+  const expectedExtra = mode === 'refine' ? [] : (state.plan ? validatePlan(state.plan) : []);
+  if (state.schema !== 1 || !Array.isArray(state.extra) || JSON.stringify(state.extra) !== JSON.stringify(expectedExtra)) {
     throw new Error('Invalid guide state. Start a new state file.');
   }
-  const guide = curriculum(state.extra);
+  const guide = curriculum(state.extra, { mode });
   if (state.edition !== guide.edition) throw new Error('Instructions changed. Start a new state file and reconsider the route; old receipts are not valid.');
   if (!Number.isInteger(state.acknowledged) || state.acknowledged < 0 || state.acknowledged > guide.pages.length) throw new Error('Invalid guide position.');
   return { state, guide };
@@ -319,13 +416,13 @@ export function validatePlan(plan) {
     if (typeof vc.adaptation !== 'string' || vc.adaptation.trim().length < 10 || isPlaceholder(vc.adaptation)) {
       throw new Error('visualContract.adaptation must explain task-specific adaptation (>= 10 chars, no placeholder).');
     }
-    for (const fname of ['USAGE.md', 'DESIGN.md', 'tokens.css']) {
+    for (const fname of ['DESIGN.md', 'tokens.css', 'USAGE.md']) {
       const rel = `library/design-systems/${vc.systemId}/${fname}`;
       if (existsSync(join(skillRoot, rel))) extra.push(rel);
     }
   } else if (vc.source === 'project-brand') {
-    if (typeof vc.brandSource !== 'string' || vc.brandSource.trim().length < 8 || isPlaceholder(vc.brandSource)) {
-      throw new Error('visualContract.brandSource must name the project brand source/path (>= 8 chars).');
+    if (typeof vc.brandSource !== 'string' || vc.brandSource.trim().length < 3 || isPlaceholder(vc.brandSource)) {
+      throw new Error('visualContract.brandSource must name the project brand source/path (>= 3 chars).');
     }
   } else if (vc.source === 'custom-spec') {
     if (typeof vc.palette !== 'string' || vc.palette.trim().length < 16 || isPlaceholder(vc.palette)) {
@@ -362,11 +459,15 @@ function choosePrompt(path) {
 }
 
 function readyOutput(state) {
+  if (state.mode === 'refine') {
+    return 'READY. Delivered: compact refinement and verification briefing (--mode refine). Keep the locked direction and theme bindings; edit in place, then run verify.mjs with this state and view every final PNG.';
+  }
   const usesLibrary = state.plan?.capabilities?.library ? state.plan.capabilities.library.choice === 'use' : Boolean(state.plan?.use?.includes('library'));
   const row = usesLibrary && state.plan?.entryId ? entry(state.plan.entryId) : null;
   const folder = row && dirname(row.path).replace(/^library\//, '') + '/';
   const sysId = state.plan?.visualContract?.source === 'library-system' ? state.plan.visualContract.systemId : null;
-  return 'READY. Delivered and acknowledged: core briefing, capability map, and targeted detail packets' + (row ? `, plus ${row.path} and its craft files` : '') + (sysId ? `, plus design-system ${sysId} (USAGE/DESIGN/tokens.css)` : '') + '. Route recorded. Not delivered automatically: ' + (row ? `the other files of ${folder} (sections, references, templates, examples)` : 'unselected library sections/examples') + (sysId ? '' : ' and external brand files') + '. Read those the task needs before authoring' + (row ? '; ' + guideCommand('read', '--path', folder) + ' lists the entry files' : '') + '. Build within scope, then use verify.mjs with this state.';
+  const sysFiles = sysId ? ['DESIGN.md', 'tokens.css', 'USAGE.md'].filter(f => existsSync(join(skillRoot, `library/design-systems/${sysId}/${f}`))) : [];
+  return 'READY. Delivered and acknowledged: core briefing, capability map, and targeted detail packets' + (row ? `, plus ${row.path} and its craft files` : '') + (sysId ? `, plus design-system ${sysId} (${sysFiles.join(', ') || 'DESIGN.md, tokens.css'})` : '') + '. Route recorded. Not delivered automatically: ' + (row ? `the other files of ${folder} (sections, references, templates, examples)` : 'unselected library sections/examples') + (sysId ? '' : ' and external brand files') + '. Read those the task needs before authoring' + (row ? '; ' + guideCommand('read', '--path', folder) + ' lists the entry files' : '') + '. Build within scope, then use verify.mjs with this state.';
 }
 
 function formatCatalog(query, includeSeeds = false) {
@@ -387,7 +488,7 @@ export function main(argv) {
   const has = flag => { const i = args.indexOf(flag); if (i < 0) return false; args.splice(i, 1); return true; };
 
   if (command === '--help' || !command) {
-    return console.log('craft-guide.mjs begin --state FILE [--query WORDS]\ncraft-guide.mjs decide --state FILE (--json JSON | --plan PLAN.json)\ncraft-guide.mjs next|status --state FILE [--receipt TOKEN]\ncraft-guide.mjs catalog --query WORDS [--include-seeds] | entry --id ID [--page N] | read --path LIBRARY_PATH [--page N]');
+    return console.log('craft-guide.mjs begin --state FILE [--query WORDS] [--mode full|refine]\ncraft-guide.mjs decide --state FILE (--json JSON | --plan PLAN.json)\ncraft-guide.mjs next|status --state FILE [--receipt TOKEN]\ncraft-guide.mjs catalog --query WORDS [--include-seeds] | entry --id ID [--page N] | read --path LIBRARY_PATH [--page N]');
   }
   if (command === 'catalog') {
     const query = take('--query'), includeSeeds = has('--include-seeds');
@@ -411,13 +512,56 @@ export function main(argv) {
     return;
   }
 
-  const stateArg = take('--state'), receipt = take('--receipt'), planFile = take('--plan'), inlinePlan = take('--json'), cancelReason = take('--reason'), beginQuery = take('--query');
+  const stateArg = take('--state'), receipt = take('--receipt'), planFile = take('--plan'), inlinePlan = take('--json'), cancelReason = take('--reason'), beginQuery = take('--query'), beginMode = command === 'begin' ? (take('--mode') || 'full') : null;
   if (!stateArg || args.length || !['begin', 'next', 'status', 'decide', 'cancel'].includes(command)) throw new Error('Use --help; a state file is required.');
-  const path = resolve(stateArg); let state, guide;
+  const path = resolveGuidePath(process.cwd(), stateArg); let state, guide;
 
   if (command === 'begin') {
-    guide = curriculum();
+    if (!['full', 'refine'].includes(beginMode)) throw new Error('Invalid --mode; expected full or refine.');
     const browser = findBrowser();
+    if (beginMode === 'refine') {
+      guide = curriculum([], { mode: 'refine' });
+      const defaultRefinePlan = {
+        visualPath: 'direct',
+        reason: 'Local refinement of an existing artifact (--mode refine)',
+        tools: {
+          generation: { status: 'unknown', evidence: 'Not needed for local refinement' },
+          viewing: { status: 'available', evidence: 'Host visual inspection and verify.mjs' },
+        },
+        visualContract: { source: 'project-brand', brandSource: 'existing artifact theme' },
+        use: ['tokens', 'delivery'],
+      };
+      let existingReady = null;
+      if (existsSync(path)) {
+        try {
+          const prev = JSON.parse(read(path));
+          if (prev && prev.schema === 1 && prev.phase === 'ready') existingReady = prev;
+        } catch {}
+        if (!existingReady) throw new Error('Cannot start --mode refine on an existing non-ready or unrelated file; use a new --state path.');
+      }
+      let plan = defaultRefinePlan;
+      if (existingReady?.plan) {
+        try { validatePlan(existingReady.plan); plan = existingReady.plan; } catch {}
+      }
+      state = {
+        ...(existingReady ?? {}),
+        schema: 1,
+        mode: 'refine',
+        edition: guide.edition,
+        extra: [],
+        acknowledged: guide.pages.length,
+        phase: 'ready',
+        pending: null,
+        beginQuery: beginQuery?.trim() || existingReady?.beginQuery || null,
+        plan,
+      };
+      save(path, state, !existingReady);
+      console.log(`Browser: ${browser ? 'detected (' + browser + ')' : 'unavailable'}`);
+      const p = guide.pages[0];
+      console.log(`CRAFT GUIDE 1/1 | ${p.source} 1/1\n${p.body}\nEND PACKET.\n\n${readyOutput(state)}`);
+      return;
+    }
+    guide = curriculum();
     state = { schema: 1, edition: guide.edition, extra: [], acknowledged: 0, phase: 'reading', pending: randomUUID(), beginQuery: beginQuery?.trim() || null, plan: null };
     save(path, state, true);
     console.log(`Browser: ${browser ? 'detected (' + browser + ')' : 'unavailable'}`);
@@ -443,7 +587,7 @@ export function main(argv) {
     } else if (command === 'decide') {
       if (state.phase !== 'choose' || state.acknowledged !== guide.baseCount) throw new Error('Finish base instructions before choosing the route.');
       if (!!planFile === !!inlinePlan) throw new Error('Provide either --plan FILE or --json JSON with visualPath, reason, tools, capabilities or use, and entryId when using the library.');
-      const plan = JSON.parse(inlinePlan ?? read(resolve(planFile)));
+      const plan = JSON.parse(inlinePlan ?? read(resolveGuidePath(process.cwd(), planFile)));
       const extra = validatePlan(plan);
       state.plan = plan; state.extra = extra;
       guide = curriculum(extra); state.edition = guide.edition;

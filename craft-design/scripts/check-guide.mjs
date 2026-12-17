@@ -5,14 +5,14 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {curriculum,splitText,capabilities,requireReady,validatePlan,skillRoot,PAGE_BYTES,searchCatalog,libraryResource} from '../skills/craft-design/scripts/craft-guide.mjs';
+import {curriculum,splitText,capabilities,requireReady,validatePlan,skillRoot,PAGE_BYTES,searchCatalog,libraryResource,parseCraftRequires} from '../skills/craft-design/scripts/craft-guide.mjs';
 import {verify} from '../skills/craft-design/scripts/verify.mjs';
 import {issueInvocation,consumeInvocation} from '../skills/craft-design/scripts/guide-runtime.mjs';
 import {words} from '../hooks/guard.mjs';
 
 assert.deepEqual([...new Set(capabilities.flatMap(c=>c.commands))].sort(),readdirSync(join(skillRoot,'scripts')).filter(p=>p.endsWith('.mjs')).sort(),'every script has a capability-map home');
 const baseCurriculum=curriculum();
-assert.ok(baseCurriculum.pages.length>=2&&baseCurriculum.pages.length<=4,'base curriculum packs verbatim references into 2-4 packets');
+assert.equal(baseCurriculum.pages.length,2,'base curriculum packs verbatim references into 2 base packets');
 assert.ok(baseCurriculum.pages.every(p=>Buffer.byteLength(p.body)<=PAGE_BYTES),'every base packet is <= PAGE_BYTES');
 const baseJoined=baseCurriculum.pages.map(p=>p.body.replace(/^=== [^\n]+ ===\n/gm,'')).join('');
 for(const ref of ['references/charter.md','references/charter-craft.md','references/visual-concepts.md']){
@@ -59,6 +59,7 @@ assert.equal(unobserved.status,2,'unobserved CLI cannot claim delivery');
 assert.match(unobserved.stderr,/unsupported command form OR an inactive hook/);
 assert.ok(unobserved.stderr.includes(script));
 assert.match(unobserved.stderr,/Retry once.*SAME working directory/);
+assert.match(unobserved.stderr,/--no-guard/,'guide-runtime error mentions portable --no-guard mode');
 let r=run('begin','--state',state,'--query','saas landing');assert.equal(r.status,0,r.stderr);
 assert.match(r.stdout,/Browser: (?:detected|unavailable)/,'begin reports browser availability');
 assert.equal(run('begin','--state',state).status,2,'never overwrite an existing task');
@@ -82,10 +83,43 @@ const quickDone=finishPackets(quickState,r.stdout);
 assert.match(quickDone,/READY\./,'decide + details reach READY');
 assert.match(quickDone,/library\/skills\/saas-landing\/ENTRY\.md/,'compact use:[library] includes ENTRY.md hint');
 assert.match(quickDone,/read --path skills\/saas-landing\//,'compact use:[library] includes read --path hint');
+assert.ok(!quickDone.includes('USAGE.md'),'library-system ready output omits absent USAGE.md');
 assert.equal(requireReady(quickState).phase,'ready');
 r=run('status','--state',quickState);
 assert.match(r.stdout,/library\/skills\/saas-landing\/ENTRY\.md/,'status for compact use:[library] includes ENTRY.md hint');
 assert.match(r.stdout,/read --path skills\/saas-landing\//,'status for compact use:[library] includes read --path hint');
+assert.ok(!r.stdout.includes('USAGE.md'),'status omits absent USAGE.md for library-system');
+
+// --mode refine: 1 packet -> immediately READY, resumes existing ready state, rejects non-ready/unrelated files.
+const refineState=join(dir,'refine-state.json');
+r=run('begin','--state',refineState,'--mode','refine');
+assert.equal(r.status,0,r.stderr);
+assert.match(r.stdout,/CRAFT GUIDE 1\/1/,'refine mode emits a single packet');
+assert.match(r.stdout,/READY\./,'refine mode lands directly in READY');
+const refineLoaded=requireReady(refineState);
+assert.equal(refineLoaded.mode,'refine');
+assert.equal(refineLoaded.phase,'ready');
+r=run('begin','--state',quickState,'--mode','refine');
+assert.equal(r.status,0,'--mode refine can resume an existing READY state: '+r.stderr);
+const unrelatedFile=join(dir,'unrelated-refine.json');
+writeFileSync(unrelatedFile,'{"unrelated":true}');
+assert.equal(run('begin','--state',unrelatedFile,'--mode','refine').status,2,'--mode refine rejects an unrelated existing file');
+
+// No duplicate delivery of visual-concepts.md when use includes "visual-concept".
+const vcUsePlan={visualPath:'direct',reason:'Check no duplicate base ref',tools:{generation:{status:'unavailable',evidence:'No image generator tool available'},viewing:{status:'available',evidence:'shot.mjs'}},visualContract:{source:'project-brand',brandSource:'app.css'},use:['visual-concept','tokens']};
+const vcUseExtra=validatePlan(vcUsePlan);
+assert.ok(!vcUseExtra.includes('references/visual-concepts.md'),'use:[visual-concept] does not re-queue base visual-concepts.md');
+const vcUseGuide=curriculum(['references/visual-concepts.md',...vcUseExtra]);
+assert.ok(!vcUseGuide.pages.slice(vcUseGuide.baseCount).some(p=>p.source.includes('visual-concepts.md')),'curriculum excludes base visual-concepts.md from detail packets');
+
+// Short brandSource (e.g. app.css) accepted; < 3 chars rejected.
+assert.doesNotThrow(()=>validatePlan({...vcUsePlan,visualContract:{source:'project-brand',brandSource:'app.css'}}),'short brandSource like app.css is accepted');
+assert.throws(()=>validatePlan({...vcUsePlan,visualContract:{source:'project-brand',brandSource:'ab'}}),/brandSource/,'brandSource shorter than 3 chars rejected');
+
+// parseCraftRequires respects inCraft block scope.
+assert.deepEqual(parseCraftRequires('---\ncraft:\n  requires:\n    - typography\n    - form-validation\n---\n'),['typography','form-validation']);
+assert.deepEqual(parseCraftRequires('---\nother:\n  requires:\n    - ignored-rule\ncraft:\n  requires: [color, anti-ai-slop]\n---\n'),['color','anti-ai-slop']);
+assert.deepEqual(parseCraftRequires('---\ncraft:\n  requires:\n    - color\nother:\n  requires:\n    - leaked-rule\n---\n'),['color'],'parseCraftRequires does not pick up requires outside craft block');
 
 const mixedUseState=join(dir,'mixed-use-state.json');
 r=run('begin','--state',mixedUseState);assert.equal(r.status,0,r.stderr);
@@ -133,6 +167,10 @@ const mobileRows=searchCatalog('мобильный интерфейс').rows.map
 const dIdx=mobileRows.indexOf('dashboard');
 assert.ok(mobileRows.indexOf('mobile-app')>=0&&(dIdx===-1||mobileRows.indexOf('mobile-app')<dIdx),'mobile query ranks mobile-app above desktop dashboard');
 assert.ok(searchCatalog('мониторинг накопитель').rows.some(r=>r.id==='dashboard'),'Russian RU stems map мониторинг and накопитель');
+assert.ok(searchCatalog('форма регистрации').groups.some(g=>g.includes('form')),'Russian stem форм maps to form');
+assert.ok(searchCatalog('инвойс').groups.some(g=>g.includes('invoice')),'Russian stem инвойс maps to invoice');
+assert.deepEqual(searchCatalog('стать').unknown,['стать'],'Russian verb стать does not falsely match article');
+assert.ok(searchCatalog('статья').groups.some(g=>g.includes('article')),'Russian noun статья maps to article');
 assert.ok(top('кофейня лендинг',3).includes('saas-landing') && top('кофейня лендинг',5).includes('starbucks'),'partial matches still surface');
 r=run('catalog','--query','кофейня лендинг');assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/coffee\/cafe \+ landing/);assert.ok(r.stdout.includes(script+' entry --id ID'),'printed follow-up commands are absolute');
 for(const args of [[],['--query','   '],['--query','для страницы']])assert.equal(run('catalog',...args).status,2,'no searchable query is an explicit error');
@@ -159,6 +197,7 @@ assert.throws(()=>validatePlan({...plan,visualContract:{source:'library-system',
 const libExtra=validatePlan({...plan,visualContract:{source:'library-system',systemId:'stripe',adaptation:'Keep Stripe crisp light canvas and slate borders'}});
 assert.ok(libExtra.includes('library/design-systems/stripe/DESIGN.md'),'library-system auto-delivers DESIGN.md');
 assert.ok(libExtra.includes('library/design-systems/stripe/tokens.css'),'library-system auto-delivers tokens.css');
+assert.ok(!libExtra.some(p=>p.endsWith('USAGE.md')),'library-system omits absent USAGE.md');
 const customExtra=validatePlan({...plan,visualContract:{source:'custom-spec',palette:'oklch(0.98 0.005 90) canvas, oklch(0.2 0.01 90) ink, oklch(0.55 0.16 250) accent',tonalPlan:'All-light monochrome paper canvas with whitespace and typographic scale, single focal accent, no dark slabs',typography:'Golos Text + JetBrains Mono (Cyrillic + Latin)',inspiredBy:'directions.md#tech-utility'}});
 assert.ok(customExtra.includes('library/directions.md'),'custom-spec with directions.md reference delivers directions.md');
 const catRes=searchCatalog('fintech dashboard');
@@ -216,7 +255,7 @@ const evidence=(options={})=>(_cmd,args)=>{
    const stripBytes=Buffer.from('strip-1-evidence');writeFileSync(stripPath,stripBytes);
    strips.push({index:1,y:0,width,height:900,screenshot:stripPath,screenshotSha256:digest(stripBytes)});
   }
-  writeFileSync(png.replace('.png','.json'),JSON.stringify({schemaVersion:1,sourceSha256:options.stale?'stale':sourceHash,viewport:{width,height:width<600?844:900},capture:{width,height:width<600?844:900,documentHeight:width<600?844:900,fullDocument:true,limited:false},screenshot:png,strips,screenshotSha256:options.badPng?'mismatch':digest(bytes),findings:options.review?[{code:'possible-occlusion',severity:'review',message:'inspect'}]:[]}));
+  writeFileSync(png.replace('.png','.json'),JSON.stringify({schemaVersion:1,sourceSha256:options.stale?'stale':sourceHash,viewport:{width,height:width<600?844:900},capture:{width,height:width<600?844:900,documentHeight:width<600?844:900,fullDocument:true,limited:false},screenshot:png,strips,screenshotSha256:options.badPng?'mismatch':digest(bytes),findings:options.review?[{code:'possible-occlusion',severity:'review',selector:'#cta',message:'inspect'}]:[]}));
  }
  return {status:options.inspectExit??0,stdout:'captured'};
 };
@@ -237,10 +276,18 @@ try{
  assert.equal(verify([html,'--state',state],evidence({review:true})),1,'unresolved review findings block pass with exit 1');
  assert.equal(latest.passed,false);assert.equal(latest.technicalPassed,true);assert.equal(latest.reviewResolved,false);assert.equal(latest.clean,false);assert.equal(latest.counts.renderReviews,2);assert.equal(latest.counts.unresolvedReviews,2);assert.equal(latest.status,'needs-review');
  const resFile=join(dir,'resolutions.json');
- writeFileSync(resFile,JSON.stringify({version:1,sourceSha256:digest(readFileSync(html)),items:[{code:'possible-occlusion',resolution:'verified-after-scroll',rationale:'Verified in full-page and strip PNGs that sticky header clears on scroll.',evidence:'frame-1440-s2.png shows button unobstructed'}]}));
- assert.equal(verify([html,'--state',state,'--resolutions',resFile],evidence({review:true})),0,'valid --resolutions unblocks pass');
+ // Bulk waiver without selector/width must be rejected.
+ writeFileSync(resFile,JSON.stringify({version:1,sourceSha256:digest(readFileSync(html)),items:[{code:'possible-occlusion',resolution:'verified-after-scroll',rationale:'Attempting bulk waiver without width or selector.',evidence:'frame-1440-s2.png shows button unobstructed'}]}));
+ assert.equal(verify([html,'--state',state,'--resolutions',resFile],evidence({review:true})),1,'bulk resolution without width is rejected');
+ writeFileSync(resFile,JSON.stringify({version:1,sourceSha256:digest(readFileSync(html)),items:[
+  {code:'possible-occlusion',selector:'#cta',width:1440,resolution:'verified-after-scroll',rationale:'Verified in desktop full-page and strip PNGs that sticky header clears on scroll.',evidence:'frame-1440-s2.png shows #cta unobstructed'},
+  {code:'possible-occlusion',selector:'#cta',width:390,resolution:'verified-after-scroll',rationale:'Verified in mobile full-page and strip PNGs that sticky header clears on scroll.',evidence:'frame-390-s2.png shows #cta unobstructed'},
+ ]}));
+ assert.equal(verify([html,'--state',state,'--resolutions',resFile],evidence({review:true})),0,'valid --resolutions with explicit selector and width unblocks pass');
  assert.equal(latest.passed,true);assert.equal(latest.technicalPassed,true);assert.equal(latest.reviewResolved,true);assert.equal(latest.clean,false);assert.equal(latest.status,'passed');assert.equal(latest.counts.unresolvedReviews,0);assert.equal(latest.acceptedReviews.length,2);
  assert.match(latest.repeatCommand,/--resolutions/,'repeatCommand retains --resolutions');
+ // --mode refine state is accepted by verify.mjs.
+ assert.equal(verify([html,'--state',refineState,'--width','1440'],evidence()),0,'--mode refine state is accepted by verify.mjs');
  writeFileSync(html,'<!doctype html><p>fixture edited</p>');
  assert.equal(verify([html,'--state',state,'--resolutions',resFile],evidence({review:true})),1,'stale sourceSha256 in --resolutions is rejected');
  assert.equal(latest.passed,false);assert.equal(latest.technicalPassed,false);assert.equal(latest.status,'incomplete');assert.ok(latest.resolutionsError);
@@ -255,8 +302,8 @@ try{
  assert.ok(calls.every(a=>a.filter(x=>x==='--strict').length===1),'strict is normalized');
  assert.equal(latest.status,'passed');assert.ok(calls[1].includes('--full'),'ordinary pages capture the whole document');assert.ok(latest.repeatCommand.includes('--full'));
  calls.length=0;verify([html,'--state',state,'--at','#detail'],evidence());assert.ok(!calls[1].includes('--full'),'an explicit --at target keeps its requested capture');
- assert.throws(()=>verify([html,'--state',state,'--out',html]),/owns/,'cannot overwrite input');
- assert.throws(()=>verify([html,'--state',state,'--width','390,390']),/distinct/);
+ await assert.rejects(()=>verify([html,'--state',state,'--out',html]),/owns/,'cannot overwrite input');
+ await assert.rejects(()=>verify([html,'--state',state,'--width','390,390']),/distinct/);
  const runner=evidence();
  assert.equal(verify([html,'--state',state],(cmd,args)=>{const result=runner(cmd,args);writeFileSync(html,'changed');return result;}),1,'mutation invalidates evidence');
  writeFileSync(html,'<!doctype html><p>fixture</p>');

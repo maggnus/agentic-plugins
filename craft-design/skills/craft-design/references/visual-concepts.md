@@ -1,112 +1,36 @@
 # Visual concept → editable artifact
 
-Use an image as a composition proposal, then implement it in the requested editable
-format. This is an optional design method, not an image service bundled with the
-plugin. It can help a new poster, page or product screen when visual direction is
-open. A focused edit or a screen already determined by product components usually
-goes directly to implementation. Follow the user's chosen method and budget.
-For open styling, use the proposal after establishing content and constraints but
-before locking new fonts, palette and layout. Its useful decisions become the
-normal design spec; existing brand decisions remain fixed throughout.
+Use an image as a composition proposal, then implement it in the requested editable format. This optional design method bundles no image model or service. It helps new posters, pages or screens with an open visual direction; local edits and screens governed by existing product components normally go straight to direct implementation. Run it after locking content and constraints, before fixing open fonts, palette and layout—existing brand rules stay fixed throughout.
 
 ## Choose from actual capabilities
 
-The authoring model, image generator and image viewer are separate capabilities.
-Check the tools exposed in this session, discovering relevant tools when supported.
-Do not infer availability or quality from the model name, subscription or the fact
-that the client is Codex or Claude Code. A screenshot renderer, image search and an
-image generator do different jobs. An image file path or successful tool call alone
-does not mean the author can see its pixels.
+The authoring model, image generator and image viewer are separate capabilities. Check exposed session tools directly (discovering tools when supported); never infer availability from the model name, subscription or host client. A screenshot renderer, image search and an image generator do different jobs, and receiving a file path does not mean the author can see its pixels.
 
 | Available input and capabilities | Path |
 | --- | --- |
-| The requested change is already determined by existing components or the user wants code-only work | Implement directly, preserving the established system. |
-| A suitable supplied or project image; the author can view it | Inspect and implement from that reference. Do not generate a replacement merely to enter this mode. |
-| No suitable image; an authorized generator and visual inspection are available; composition is open | Generate one proposal, inspect it, then translate it into editable content. |
-| No usable generator, a quota/error, or an unsuitable proposal | Continue directly from the brief and visual contract, reusing any legitimate assets. Mention the fallback briefly when relevant. |
-| Image generation exists, but no visual inspection is available | Use direct implementation for an editable task. Do not generate a proposal that cannot be inspected or claim visual fidelity. |
+| Change determined by existing components, or code-only request | Implement directly, preserving the established system. |
+| Suitable supplied/project image and author can view it | Inspect and implement from that reference; do not regenerate merely to enter this mode. |
+| No suitable image; authorized generator + visual inspection available; open composition | Generate one proposal, inspect it, then translate into editable code. |
+| No usable generator, quota/error, or unsuitable proposal | Continue directly from brief and visual contract; note the fallback briefly if relevant. |
+| Generator exists, but no visual inspection available | Implement directly; never generate an uninspected proposal or claim visual fidelity. |
 
-Use the host's supported image tool and its instructions; the generator need not
-be the authoring model. A connected generator can supply an image to a model that
-only authors code and reads images. The same author may do both stages: this mode
-does not require another agent. A separate visual reader or builder is an option
-only when delegation is already authorized and the recipient can actually receive
-the image; never assume capabilities transfer between agents.
+Use only the host's authorized image tools; the generator need not be the authoring model, and delegation to a separate visual reader/builder is allowed only when already authorized and the image can actually be passed (never assume capabilities transfer). Never invent tool names, add providers, install services, obtain credentials or switch to separately billed APIs to keep an optional mode alive. If the user explicitly requires generation, exact visual reference matching or a raster deliverable and the capability is missing, report the limitation and ask—never silently substitute.
 
-Do not invent tool names, add a provider, install a service, obtain credentials or
-switch to a separately billed API to keep an optional mode alive. Follow existing
-host permissions and any explicit user authorization. If the user specifically
-requires generation, exact reference matching or a raster deliverable and the
-needed capability is missing, state that limitation and ask only for the missing
-choice/input; do not silently replace the requested result. A model without visual
-input may implement a supplied written specification, but that is not visual
-reference verification. Keep any unperformed visual checks explicit.
+## Produce, assess and transfer
 
-## Produce and assess the proposal
+Prompt the generator with the brief's content, audience, aspect ratio, main task and locked brand constraints while leaving open choices open. Request a flat view of the artifact itself (no device mockup or perspective). For related screens, start with the primary composition and generate extra states only when they resolve a real design question. Record the prompt and tool/provider identity (no secrets, never assert undisclosed models) and reserve budget for implementation and final verification.
 
-Pass the brief's content, audience, target size/aspect ratio, principal task and
-locked brand constraints to the generator. Preserve open choices instead of
-imposing a default palette or layout. Ask for a flat view of the artifact itself,
-without a device mockup or perspective. For related screens, start with the key
-composition and reuse its system; generate additional states only when they resolve
-a real design question. Keep the exact prompt and tool/provider identity with the
-saved concept, without secrets. Do not assert an underlying model that the tool
-does not disclose. Reserve time for implementation and final verification.
+The brief stays authoritative for facts, labels, ordering and states: treat rendered image text as layout inspiration, never as a data source, and never replace real referents with generated imagery. Mark proposals clearly and never present them as verified deliverables.
 
-The brief remains authoritative for facts, labels, ordering and states. Give the
-generator important copy and data, but do not treat its rendered text as a new data
-source. Preserve genuine supplied assets and factual sourcing: a generated product,
-venue, person or logo cannot become evidence about a real subject. Mark a proposal
-as such when presenting it. Do not publish the proposal as the verified result.
+Inspect the proposal visually before coding:
+- Is the main reading/decision path clear, with mandatory content fitting at readable scale?
+- Do composition, typography, density and emphasis serve the job and honor the visual contract?
+- Which visual decisions carry into code, and which omissions or impossible controls must be fixed?
 
-View the proposal before implementation. Judge it by the artifact's job:
+Reject a proposal whose layout fails the task; allow at most one focused revision if within budget (unless the user asked for multiple candidates), otherwise continue directly.
 
-- Is the main reading or decision path clear? Can mandatory content fit at the
-  intended scale, rather than depending on tiny text or decorative empty panels?
-- Do composition, typography, density and emphasis work together and respect the
-  actual brand/components? Generated decoration does not override the visual contract.
-- Which useful visual decisions should carry into code, and which omissions,
-  impossible controls or factual errors must be corrected?
+Save the chosen concept as `concept.png` beside the artifact with a brief transfer note in the design spec (composition, hierarchy, type character, color roles, density to preserve, plus brief-driven corrections). Implement native text, controls, tables, charts and layout in HTML/CSS/SVG or the requested editor's components, bound to the real theme and available fonts—never put a full-screen bitmap behind transparent controls or ship raster text as editable UI. Separate illustrations/textures may be reused with recorded provenance.
 
-Minor text errors can be corrected in implementation. Reject a proposal whose
-layout or visual direction cannot support the task. A successful image call is not
-a quality pass. If a focused correction is likely to help and fits the budget, make
-one targeted revision; otherwise continue directly. Do not keep retrying, lower
-the acceptance criteria or force a weak image into the result. A user-requested
-exploration may have its own explicit number of candidates.
+## Verify the implementation
 
-## Carry the design into editable content
-
-Save the selected concept in the artifact directory, e.g. `concept.png`, and put a
-short transfer note in the existing design spec or decisions file. Identify the
-composition, hierarchy, type character, color roles and density to preserve, plus
-specific corrections required by the brief. This is a handoff, not a new mandatory
-schema or a second design system. If another authorized author continues, provide
-the image itself, the original brief and these locked constraints together.
-
-Build native text, controls, tables, charts and layout in HTML/CSS/SVG or the
-requested editor's components. Bind the existing design-system tokens; an image
-cannot redefine them. Where style was open, materialize the chosen visual decisions
-as the normal theme. Choose real available fonts and verify their rendering instead
-of inventing an exact font identity from pixels. Implement responsive behavior and
-interaction states only to the scope requested.
-
-Do not put a full-screen bitmap behind transparent controls or ship raster text as
-an editable UI. Separate illustrations or textures may be reused when appropriate,
-with host-supported image editing if needed; keep required text and data native.
-Record reused regions/assets and their provenance. An interface may transfer the
-composition without using any raster assets at all.
-
-## Verify the implementation, not just the image
-
-Use the ordinary token, render and content checks at the required sizes, then view
-the final render. Compare it with both the brief and the selected concept: inspect
-reading order, relative scale, density, color roles and the main focal relationship.
-Preserve valuable visual decisions while correcting content, accessibility and
-layout defects; matching an erroneous pixel is not acceptance. Check data-dependent
-states through the existing scenario tools when the task needs them.
-
-State the path actually used, any fallback, reused image assets and checks not
-performed in the normal delivery note. Technical checks do not score taste, and
-an automated preference is not a substitute for the owner's choice. Do not claim
-the method is universally better across generators or authoring models.
+Run ordinary token, render and content checks (`verify.mjs`) at required widths, then view the final PNGs alongside both the brief and `concept.png`. Preserve strong visual decisions while fixing content, accessibility and layout defects (matching a flawed pixel is not acceptance). In the delivery note, state the path used, any fallback, reused image assets and any unperformed visual checks; technical checks do not replace owner judgment.

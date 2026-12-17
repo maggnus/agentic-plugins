@@ -4,13 +4,12 @@ description: |
   OKR tracker page — quarter banner, three objectives with their key
   results as progress bars, owner avatars, status pills, and a "this
   quarter at a glance" sidebar. Use when the brief mentions "OKRs",
-  "key results", "objectives", or "目标".
+  "key results", "objectives".
 triggers:
   - "okr"
   - "okrs"
   - "key results"
   - "objectives"
-  - "目标"
 craft:
   mode: prototype
   platform: desktop
@@ -41,7 +40,4 @@ Produce a single-screen OKR tracker.
 
 ## Output contract
 
-```
-<artifact identifier="okr-q4" type="text/html" title="OKRs Q4">
-<!doctype html>...</artifact>
-```
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

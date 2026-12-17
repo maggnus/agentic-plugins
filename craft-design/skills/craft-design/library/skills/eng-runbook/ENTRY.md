@@ -4,14 +4,13 @@ description: |
   An engineering runbook — service overview, alerts table, dashboards
   links, common procedures with copy-pasteable commands, on-call rotation,
   and an incident-response checklist. Use when the brief mentions
-  "runbook", "ops doc", "on-call guide", "SRE doc", or "运维手册".
+  "runbook", "ops doc", "on-call guide", "SRE doc".
 triggers:
   - "runbook"
   - "ops doc"
   - "on-call"
   - "sre doc"
   - "service runbook"
-  - "运维手册"
 craft:
   mode: prototype
   platform: desktop
@@ -45,7 +44,4 @@ Produce a single-page engineering runbook.
 
 ## Output contract
 
-```
-<artifact identifier="runbook-name" type="text/html" title="Service Runbook">
-<!doctype html>...</artifact>
-```
+Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.

@@ -1,58 +1,135 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
+<!doctype html>
+<html lang="en">
 <head>
-<meta charset="UTF-8" />
-<title>Twitter 分享卡 · 金句</title>
-<script src="https://cdn.tailwindcss.com"></script>
-<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700;800&family=Noto+Serif+SC:wght@500;700;900&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Social Quote Card</title>
 <style>
-  body { margin:0; background:#0a0a0a; font-family:'Inter Tight','Noto Sans SC',sans-serif; min-height:100vh; display:grid; place-items:center; padding:24px; }
-  .card { width:1600px; max-width:96vw; aspect-ratio:16/9; border-radius:24px; overflow:hidden; position:relative;
-    background:#15140f; color:#fafaf7; padding:80px; display:flex; flex-direction:column; justify-content:space-between;
-    box-shadow:0 40px 100px -20px rgba(0,0,0,0.7);
-  }
-  .grid-pattern { position:absolute; inset:0; opacity:0.06; background-image:linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg,#fff 1px, transparent 1px); background-size:48px 48px; }
-  .glow { position:absolute; width:680px; height:680px; border-radius:50%; filter:blur(140px); opacity:0.55; }
-  .g1 { background:#c96442; top:-180px; left:-180px; }
-  .g2 { background:#e9b94a; bottom:-260px; right:-200px; }
-  .header { display:flex; align-items:center; justify-content:space-between; position:relative; z-index:2; }
-  .tag { display:inline-flex; align-items:center; gap:8px; padding:8px 16px; border-radius:999px; background:rgba(233,185,74,0.14); color:#e9b94a; font-size:13px; font-weight:600; letter-spacing:0.18em; text-transform:uppercase; border:1px solid rgba(233,185,74,0.25); }
-  .quote { font-family:'Noto Serif SC',serif; font-size:96px; line-height:1.18; font-weight:700; letter-spacing:-0.02em; max-width:24ch; position:relative; z-index:2; margin-top:auto; margin-bottom:auto; }
-  .quote .em { font-style:italic; color:#e9b94a; }
-  .quote::before { content:"" "" "; font-family:Georgia,serif; font-size:140px; color:#e9b94a; position:absolute; top:-60px; left:-60px; opacity:0.3; line-height:1; }
-  .footer { display:flex; align-items:center; justify-content:space-between; position:relative; z-index:2; }
-  .author { display:flex; align-items:center; gap:16px; }
-  .avatar { width:56px; height:56px; border-radius:999px; background:linear-gradient(135deg,#c96442,#e9b94a); display:grid; place-items:center; font-family:Georgia,serif; font-style:italic; font-size:28px; font-weight:700; color:#fff; }
-  .brand { display:flex; align-items:center; gap:10px; font-family:'JetBrains Mono',monospace; font-size:13px; opacity:0.55; }
-  .brand .glyph { width:24px; height:24px; border-radius:6px; border:1px solid rgba(255,255,255,0.4); display:grid; place-items:center; font-family:Georgia,serif; font-style:italic; font-size:13px; font-weight:600; }
+/* tokens:start */
+:root {
+  --bg: #0f1115;
+  --surface: #161920;
+  --fg: #f4f3ee;
+  --muted: #9da3ae;
+  --border: #2a2f3a;
+  --accent: #e5a93c;
+  --accent-on: #161920;
+  --font-display: Georgia, "Times New Roman", serif;
+  --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-base: 16px;
+  --text-lg: 22px;
+  --text-quote: clamp(32px, 4.8vw, 64px);
+  --space-sm: 14px;
+  --space-md: 24px;
+  --space-pad: clamp(32px, 5vw, 68px);
+  --radius-card: 18px;
+  --radius-pill: 999px;
+}
+/* tokens:end */
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: var(--space-md);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+}
+.card {
+  width: min(100%, 1120px);
+  aspect-ratio: 16 / 9;
+  padding: var(--space-pad);
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--border) 45%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--border) 45%, transparent) 1px, transparent 1px);
+  background-size: 48px 48px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.top, .bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+.tag {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  padding: 6px var(--space-sm);
+  border-radius: var(--radius-pill);
+}
+.brand, .date {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+.quote {
+  margin: 0;
+  max-width: 22ch;
+  font-family: var(--font-display);
+  font-size: var(--text-quote);
+  line-height: 1.14;
+  letter-spacing: -0.02em;
+  font-weight: 400;
+}
+.quote em {
+  color: var(--accent);
+  font-style: italic;
+}
+.author {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+.monogram {
+  width: 48px;
+  height: 48px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-on);
+  display: grid;
+  place-items: center;
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: 700;
+}
+.name { font-size: var(--text-base); font-weight: 600; }
+.role { font-size: var(--text-sm); color: var(--muted); margin-top: 2px; }
 </style>
 </head>
 <body>
-<div class="card">
-  <div class="grid-pattern"></div>
-  <div class="glow g1"></div>
-  <div class="glow g2"></div>
-
-  <div class="header">
-    <div class="tag">✦ Quote</div>
-    <div class="brand"><div class="glyph">H</div>pageforge</div>
-  </div>
-
-  <div class="quote">
-    Markdown 是给<span class="em">作者</span>爽的,<br/>
-    HTML 是给<span class="em">读者</span>爽的。
-  </div>
-
-  <div class="footer">
-    <div class="author">
-      <div class="avatar">T</div>
-      <div>
-        <div style="font-size:18px; font-weight:600">Tom Pan</div>
-        <div style="font-size:14px; opacity:0.55">@tompan · 一个把所有内部文档换成 HTML 的工程师</div>
+  <article class="card" data-craft-id="share-card">
+    <header class="top" data-craft-id="card-header">
+      <span class="tag">Essay Note</span>
+      <span class="brand">FIELDWORK PRESS</span>
+    </header>
+    <blockquote class="quote" data-craft-id="card-quote">
+      Markdown optimizes for the <em>writer</em>.<br>
+      HTML optimizes for the <em>reader</em>.
+    </blockquote>
+    <footer class="bottom" data-craft-id="card-footer">
+      <div class="author">
+        <div class="monogram" aria-hidden="true">M</div>
+        <div>
+          <div class="name">Mira Lindholm</div>
+          <div class="role">@mlindholm · Principal Systems Designer</div>
+        </div>
       </div>
-    </div>
-    <div style="font-size:13px; opacity:0.45; font-family:'JetBrains Mono',monospace">2026.05</div>
-  </div>
-</div>
+      <time class="date">2026-05</time>
+    </footer>
+  </article>
 </body>
 </html>

@@ -61,7 +61,7 @@
 
   /* Type scale — DESIGN.md §Typography Hierarchy.
    * Linear's display range 72px→10px; the 8 schema slots map the
-   * key stops. 64px secondary-hero lives inline in components.html. */
+   * key stops. 64px secondary-hero lives inline in component styles. */
   --text-xs:   12px;                    /* label / micro */
   --text-sm:   14px;                    /* caption large / link small */
   --text-base: 16px;                    /* body — standard reading */

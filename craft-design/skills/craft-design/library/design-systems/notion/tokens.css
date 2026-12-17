@@ -61,7 +61,7 @@
   /* Type scale — DESIGN.md §Typography Hierarchy.
    * Notion's display range 64px→12px; the 8 schema slots map to the
    * spine. 54px secondary-hero sits between --text-4xl and --text-3xl
-   * and appears inline in components.html where needed. */
+   * and appears inline in component styles where needed. */
   --text-xs:   12px;                    /* badge / micro label */
   --text-sm:   14px;                    /* caption / footer */
   --text-base: 16px;                    /* body */

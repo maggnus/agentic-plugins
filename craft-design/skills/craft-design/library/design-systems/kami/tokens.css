@@ -123,7 +123,7 @@
    * in-between size for ledes that the schema's --text-base (body)
    * and --text-lg (H3) ramp doesn't supply. Generic cross-brand
    * components must NOT reference --text-md; only kami's own
-   * components.html consumes it. Promote to schema if a second
+   * component styles consume it. Promote to schema if a second
    * brand reports the same need. */
   --text-xs: 11px;
   --text-sm: 12px;

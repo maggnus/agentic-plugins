@@ -1,12 +1,12 @@
 # Checklist — Waitlist Page
 
-## P0 — Must pass before emitting `<artifact>`
+## P0 — Must pass before writing `index.html`
 
 - [ ] Page has exactly one primary CTA (the email field + submit button)
 - [ ] No hero gradient that spans more than 20% of the viewport height
 - [ ] Email input has a visible label or meaningful placeholder — not just "Email"
 - [ ] No invented social proof numbers (e.g., "10,000 people waiting")
-- [ ] **No countdown timer present** — countdown timers are an explicit anti-pattern for this skill (see SKILL.md §Quality gates)
+- [ ] **No countdown timer present** — countdown timers are an explicit anti-pattern for this skill (see ENTRY.md §Quality gates)
 - [ ] No horizontal scroll at 375px viewport
 - [ ] No generic emoji icons used as decorative elements
 - [ ] Typography uses at most two font families (display + body)

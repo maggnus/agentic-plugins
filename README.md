@@ -128,10 +128,13 @@ codex plugin add open-design@maggnus
 
 ## `craft-design`
 
-A design studio for coding agents that designs any visual artifact, from brief to a verified
-result: a design charter, 112 skills and templates, 152 design systems, five visual directions
-and craft rules, loaded on demand from one router skill, plus a local live preview with element
-comments and headless screenshots. Supports Codex and Claude Code. See [craft-design/README.md](craft-design/README.md).
+A design studio and closed-loop design-system plugin for coding agents that designs any visual
+artifact from brief to verified production tokens: a design charter, 40 curated skills and
+templates, 35 curated design systems, 11 craft rules, 5 visual directions and 5 device frames
+loaded on demand from one router skill, plus a read-only local live preview board, headless
+screenshots, token import (`--project-css` / DTCG / Style Dictionary), multi-screen sync and
+direct export to CSS, W3C DTCG JSON and Tailwind v4 `@theme inline`. Supports Codex and
+Claude Code. See [craft-design/README.md](craft-design/README.md).
 
 ```sh
 claude plugin marketplace add "maggnus/agentic-plugins@v16.0.0"

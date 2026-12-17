@@ -83,7 +83,7 @@
    * h2 (70px) → 1.00; h3 (48px) → 1.14 per DESIGN.md.
    * --tracking-display: 0em (NeueHaasGrotesk tracks neutral at display).
    * NB: positive tracking (0.32px–2.4px) exists at smaller NeueHaas sizes
-   * and is set inline in components.html. */
+   * and is set inline in component styles. */
   --leading-body:     1.56;
   --leading-tight:    1.00;
   --tracking-display: 0em;
