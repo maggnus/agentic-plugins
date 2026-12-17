@@ -1,3 +1,13 @@
+## [16.0.0](https://github.com/maggnus/agentic-plugins/compare/v15.0.0...v16.0.0) (2026-12-17)
+
+### ⚠ BREAKING CHANGES
+
+* **rad-ai:** report.py now requires an explicit origin (prior_incomplete with earlier parent_id, delta_regression, or r1_missed_critical) on newly opened R2+ blocking findings and enforces immutable reproduction, reproductions, and root_cause across rounds.
+
+### Features
+
+* **rad-ai:** coordinator discipline, R2+ anti-escalation gate, and roadmap view renderer ([0149efc](https://github.com/maggnus/agentic-plugins/commit/0149efc1b6bd4a3e2a8e11b8f53748e8dab81be0))
+
 ## [15.0.0](https://github.com/maggnus/agentic-plugins/compare/v14.4.0...v15.0.0) (2026-12-15)
 
 ### ⚠ BREAKING CHANGES
