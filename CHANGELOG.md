@@ -1,3 +1,9 @@
+## [17.3.0](https://github.com/maggnus/agentic-plugins/compare/v17.2.0...v17.3.0) (2026-12-18)
+
+### Features
+
+* **craft-design:** live canvas workflow, regime split, anti-void and unshackled verification ([d18b129](https://github.com/maggnus/agentic-plugins/commit/d18b1293c52e2c5085a56958ff6dfdba6e873cc0))
+
 ## [17.2.0](https://github.com/maggnus/agentic-plugins/compare/v17.1.0...v17.2.0) (2026-12-18)
 
 ### Features
