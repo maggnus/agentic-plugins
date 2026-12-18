@@ -1,6 +1,6 @@
 ---
 name: craft-design
-description: "Design any visual artifact: app and product screens, prototypes, landing and marketing pages, dashboards, documents and print, posters and cards, brand kits, motion frames. Works from brief and spec to a built and verified design with a live preview; loads templates, design systems and craft rules from a bundled library only when needed."
+description: "Design any visual artifact: app and product screens, prototypes, landing and marketing pages, dashboards, design systems, documents and print, posters and cards, brand kits, motion frames. Works from brief and spec to a built and verified design with a live preview; loads templates, design systems and craft rules from a bundled library only when needed."
 ---
 
 # craft-design
@@ -75,14 +75,14 @@ Every new artifact selects a catalog entry, craft rules and one visual contract:
    ranges; copy large templates before targeted edits. In entries, `SKILL.md`
    means `ENTRY.md`.
 3. Core `craft` files from `<skill>/library/craft/` arrive automatically
-   (`typography`, `typography-hierarchy`, `color`, `anti-ai-slop`, plus
-   `typography-hierarchy-editorial` for landing/editorial entries). Read
-   `form-validation` for forms; ignore frontmatter entries without a file.
+   (`composition`, `typography`, `typography-hierarchy`, `color`,
+   `anti-ai-slop`, plus `typography-hierarchy-editorial` for landing/editorial
+   entries). Read `form-validation` for forms; ignore missing frontmatter slugs.
 4. Bind one `visualContract` in `decide`—it overrides template aesthetics. For
    `library-system`, the guide automatically delivers `DESIGN.md` and
    `tokens.css` (and `USAGE.md` only if present; do not expect `USAGE.md`).
-   For original specs, optionally read one block from
-   `<skill>/library/directions.md` (`inspiredBy`).
+   For original specs, sketch two contrasting concepts across the 9 worlds in
+   `<skill>/library/directions.md` (`inspiredBy`) and lock the stronger one.
 
 ## Build, preview and verify
 
@@ -124,8 +124,9 @@ captures, diagnostics and a `repeatCommand`.
 - **Evidence:** read `summary.json` if `remainingDiagnostics > 0`. Never weaken
   checks or hide required content to pass. Keep `.craft-verification` alongside
   the deliverable, then view **EVERY** final PNG (all widths, all 1:1 `strips`
-  `frame-*-s*.png`, `frame-dark-*.png`, `state-tab-*.png`) and reconcile facts
-  with the brief. Any edit after the final PNG requires fresh verification.
+  `frame-*-s*.png`, `frame-dark-*.png`, `state-tab-*.png`) for both QA defects
+  and art-director critique (1-second & logo-off tests, centerpiece). Any edit
+  after the final PNG requires fresh verification.
 - **Limits:** no browser means `incomplete`, never a pass; a technical pass does
   not prove taste, facts or complete accessibility.
 

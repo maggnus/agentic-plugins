@@ -22,9 +22,13 @@ codex plugin add craft-design@maggnus
 ## How it works
 
 Before authoring, the agent receives a compact capability overview and follows a design
-charter: brief, spec, direction, plan, build, verification, refinement. Each result is a
-self-contained HTML file (or linked local project artifact) that opens in a browser, so it
-can be previewed, screenshotted and checked like any web page.
+charter: brief, spec, **divergent concept sketch** (comparing two contrasting artistic
+concepts for open briefs before locking `visualContract`), direction, plan, build,
+technical verification, **art-director critique pass** on rendered 1:1 PNGs (1-second
+focal test, logo-off test, signature centerpiece, and a targeted creative-elevation pass
+when needed), and refinement. Each result is a self-contained HTML file (or linked local
+project artifact) that opens in a browser, so it can be previewed, screenshotted and
+checked like any web page.
 
 An optional **visual concept → editable artifact** path can use an image proposal before
 implementation. The author checks actual image-generation and image-viewing capabilities
@@ -145,11 +149,16 @@ for image search.
 
 ## Library
 
-The bundled library is a curated, lightweight collection: 40 focused design skills and
-templates, 11 craft rule files (`library/craft/`), 35 curated design systems (keeping only
-runtime `DESIGN.md` and `tokens.css`), 5 visual directions and 5 device frames, all
-indexed in `library/catalog.tsv` under one naming scheme. It is generated and never edited
-by hand.
+The bundled library is a curated, lightweight collection: 41 focused design skills and
+templates (including the dedicated `design-system` skill for multi-theme token systems,
+interactive monograph specimens, live product proof, and DTCG/Tailwind v4 export), 12 craft
+rule files (`library/craft/`, led by `composition.md` in the automatic core stack), 35
+curated design systems (keeping only runtime `DESIGN.md` and `tokens.css`), 9 contrasting
+visual directions (`library/directions.md`, including `dark-precision`,
+`tactile-architectural`, `chromatic-swiss`, and `atmospheric-spatial`), and 5 device
+frames, all indexed in `library/catalog.tsv` under one naming scheme. Hand-curated local
+sources (`library/craft/`, `library/directions.md`, `library/skills/design-system/`) are
+protected in `sync.config.json` (`preservedPaths`) across upstream syncs.
 
 Maintainers rebuild it from a source checkout: edit `sync.config.json` (selection and
 rebrand rules) if needed and run:

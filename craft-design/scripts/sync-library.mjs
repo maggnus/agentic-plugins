@@ -8,10 +8,11 @@
 // The curated selection, preserved paths, rebrand rules, and post-sync hygiene
 // checks live in craft-design/sync.config.json.
 //
-// IMPORTANT: library/craft/ and library/directions.md are hand-curated
-// craft-design sources (listed in config.preservedPaths). Syncing from
-// upstream NEVER deletes or overwrites them — it only refreshes generated
-// directories (skills/, design-systems/, frames/) and catalog.tsv.
+// IMPORTANT: Paths listed in config.preservedPaths (library/craft/,
+// library/directions.md, library/skills/design-system/) are hand-curated
+// craft-design sources. Syncing from upstream NEVER deletes or overwrites
+// them — it only refreshes upstream-synced skills, design-systems, frames,
+// and catalog.tsv.
 
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -151,17 +152,17 @@ function rebrandText(text, relPath) {
 const pathRules = (rebrand.pathRules ?? []).map(rule => ({ re: new RegExp(rule.match, rule.flags ?? 'g'), to: rule.to }));
 const rebrandPath = relPath => pathRules.reduce((path, rule) => path.replace(rule.re, rule.to), relPath);
 
-function rebrandTree(root) {
-  for (const path of walk(root)) {
-    const rel = relative(root, path);
+export function rebrandTree(dir, root = dir) {
+  for (const path of walk(dir)) {
+    const rel = relative(root, path).replaceAll('\\', '/');
     if (dropFile.some(pattern => pattern.test(rel))) { rmSync(path); continue; }
     if (!textFile.test(rel)) continue;
     const text = readFileSync(path, 'utf8');
     const out = rebrandText(text, rel);
     if (out !== text) writeFileSync(path, out);
   }
-  for (const path of walk(root)) {
-    const rel = relative(root, path);
+  for (const path of walk(dir)) {
+    const rel = relative(root, path).replaceAll('\\', '/');
     const renamed = rebrandPath(rel);
     if (renamed === rel) continue;
     mkdirSync(dirname(join(root, renamed)), { recursive: true });
@@ -488,7 +489,8 @@ export function syncFromUpstream(upstreamRoot) {
       throw new Error('local library/directions.md is missing (directions.md is maintained locally and preserved across syncs)');
     }
 
-    // 2. Sync curated skill entries.
+    // 2. Sync curated skill entries and preserve local hand-curated skills.
+    const skillRows = [];
     for (const entry of config.entries) {
       const source = join(upstreamRoot, entry);
       const id = basename(entry);
@@ -509,8 +511,24 @@ export function syncFromUpstream(upstreamRoot) {
       if (Buffer.byteLength(text) > config.splitThresholdBytes) text = splitEntry(target, text);
       writeFileSync(entryPath, text);
       downscaleImages(target, warnings);
-      catalog.push(buildSkillCatalogRow(id, entryPath, stageCraft, entry));
+      skillRows.push(buildSkillCatalogRow(id, entryPath, stageCraft, entry));
     }
+
+    const preservedSkillIds = new Set();
+    for (const preserved of (config.preservedPaths ?? []).filter(p => p.startsWith('skills/'))) {
+      const id = basename(preserved);
+      const localSkill = join(libraryRoot, preserved);
+      const localEntry = join(localSkill, 'ENTRY.md');
+      if (!existsSync(localEntry)) throw new Error(`missing preserved skill entry: ${preserved}/ENTRY.md`);
+      if (seen.has(id)) throw new Error(`preserved skill collides with upstream entry: ${id}`);
+      seen.add(id);
+      preservedSkillIds.add(id);
+      const target = join(stage, preserved);
+      cpSync(localSkill, target, { recursive: true, filter: path => !/(^|\/)(node_modules|\.DS_Store|__pycache__)(\/|$)/.test(path) });
+      skillRows.push(buildSkillCatalogRow(id, join(target, 'ENTRY.md'), stageCraft, ''));
+    }
+    skillRows.sort((a, b) => a[1].localeCompare(b[1]));
+    catalog.push(...skillRows);
 
     // 3. Index preserved craft rulebooks.
     catalog.push(...buildCraftCatalogRows(stageCraft));
@@ -553,9 +571,15 @@ export function syncFromUpstream(upstreamRoot) {
 
     writeFileSync(join(stage, 'catalog.tsv'), [CATALOG_HEADER, ...catalog].map(row => row.join('\t')).join('\n') + '\n');
 
-    // Rebrand generated trees only (do NOT rewrite preserved local craft/ or directions.md).
-    for (const generatedSub of ['skills', 'design-systems', 'frames']) {
-      if (existsSync(join(stage, generatedSub))) rebrandTree(join(stage, generatedSub));
+    // Rebrand upstream-generated trees only (do NOT rewrite preserved local craft/, directions.md, or preserved skills).
+    if (existsSync(join(stage, 'skills'))) {
+      for (const id of readdirSync(join(stage, 'skills'))) {
+        if (preservedSkillIds.has(id)) continue;
+        rebrandTree(join(stage, 'skills', id), stage);
+      }
+    }
+    for (const generatedSub of ['design-systems', 'frames']) {
+      if (existsSync(join(stage, generatedSub))) rebrandTree(join(stage, generatedSub), stage);
     }
 
     // Mandatory post-sync verification gates.

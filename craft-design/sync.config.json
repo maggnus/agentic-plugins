@@ -1,5 +1,5 @@
 {
-  "$comment": "Curated selection and hygiene rules for the craft-design library. Run scripts/sync-library.mjs <upstream checkout> to sync upstream skills/systems/frames (while preserving local library/craft/ and library/directions.md), or scripts/sync-library.mjs --check to verify library hygiene.",
+  "$comment": "Curated selection and hygiene rules for the craft-design library. Run scripts/sync-library.mjs <upstream checkout> to sync upstream skills/systems/frames (while preserving local library/craft/, library/directions.md, and library/skills/design-system/), or scripts/sync-library.mjs --check to verify library hygiene.",
   "entries": [
     "skills/animate",
     "skills/brand-extract",
@@ -85,7 +85,8 @@
   ],
   "preservedPaths": [
     "craft",
-    "directions.md"
+    "directions.md",
+    "skills/design-system"
   ],
   "craftExclude": [
     "FUTURE_SECTIONS.md"
@@ -166,7 +167,7 @@
     ]
   },
   "rebrand": {
-    "$comment": "Compact structural rules applied when syncing upstream text files into library/. Local library/craft/ and library/directions.md are preserved and not overwritten.",
+    "$comment": "Compact structural rules applied when syncing upstream text files into library/. Local preservedPaths (library/craft/, library/directions.md, library/skills/design-system/) are preserved and not overwritten.",
     "textFiles": "\\.(md|txt|tsv|json|html?|css|m?js|cjs|ts|tsx|jsx|svg|ya?ml|csv|xml)$|(^|/)(LICENSE|NOTICE)[^/]*$",
     "dropFiles": [
       "^skills/mobile-app/assets/template\\.html$",

@@ -1,10 +1,10 @@
 # Craft references
 
 Brand-agnostic craft knowledge. Each file is a small, dense rulebook on one
-dimension of professional UI craft (typography, color, motion, accessibility,
-forms, states, RTL, UX laws). Skills opt into the references they need, and
-`scripts/craft-guide.mjs` delivers the core craft stack plus any entry-specific
-requirements into the preparation packets.
+dimension of professional UI craft (composition, typography, color, motion,
+accessibility, forms, states, RTL, UX laws). Skills opt into the references they
+need, and `scripts/craft-guide.mjs` delivers the core craft stack plus any
+entry-specific requirements into the preparation packets.
 
 ## How library axes fit together
 
@@ -13,7 +13,7 @@ requirements into the preparation packets.
 | `skills/` | Artifact templates, functional workflows, and craft methodologies | `saas-landing`, `dashboard`, `mobile-app`, `brand-extract` |
 | `design-systems/` | Curated brand packages (`DESIGN.md` + `tokens.css`) | `linear-app`, `apple`, `stripe`, `atelier-zero` |
 | `frames/` | Optional outer device-chrome wrappers (`?screen=...`) | `iphone-15-pro.html`, `macbook.html` |
-| `craft/` | **Universal** craft knowledge — true regardless of brand | letter-spacing rules, contrast floors, WCAG baseline, anti-AI-slop |
+| `craft/` | **Universal** craft knowledge — true regardless of brand | art direction, composition, letter-spacing rules, contrast floors, WCAG baseline, anti-AI-slop |
 
 `DESIGN.md` tells the agent which colors and fonts a brand uses. `craft/`
 tells the agent the universal rules a competent designer applies on top —
@@ -53,12 +53,13 @@ Note for authors arriving from older drafts: `motion` was renamed to
 Craft files mix auto-checked rules and author/reviewer guidance:
 
 - **Auto-checked.** Rules enforced by `scripts/tokens.mjs`, `scripts/inspect.mjs`, and `scripts/verify.mjs` (token bindings, contrast floors, hover contrast loss, clipped text/controls, overflow, SVG label checks). `verify.mjs` blocks `passed: true` when technical checks fail or unresolved review findings remain.
-- **Guidance (manual audit).** Aesthetic, structural, and behavioral rules (anti-AI-slop, state-coverage, animation-discipline, laws-of-ux). The agent applies them during authoring and verifies them visually on 1:1 PNGs.
+- **Guidance (manual audit).** Aesthetic, structural, and behavioral rules (composition, anti-AI-slop, state-coverage, animation-discipline, laws-of-ux). The agent applies them during authoring and verifies them visually on 1:1 PNGs.
 
 ## Files
 
 | File | Section name | When to require |
 |---|---|---|
+| `composition.md` | `composition` | Universal core — art-direction thesis, 1-second focal test, signature centerpiece, asymmetric grid choreography, section rhythm, materiality, and escaping safe-SaaS defaults (delivered first in the core stack for every entry) |
 | `typography.md` | `typography` | Any skill that emits typed content (~all skills) |
 | `typography-hierarchy.md` | `typography-hierarchy` | Any skill that emits typed content where hierarchy must feel authored, not assembled. Compose with `typography`. |
 | `typography-hierarchy-editorial.md` | `typography-hierarchy-editorial` | Skills whose primary artifact is a sustained reading or editorial surface: `blog-post`, `docs-page`, `magazine-poster`. Requires `typography` + `typography-hierarchy`. |

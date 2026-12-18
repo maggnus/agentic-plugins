@@ -34,9 +34,9 @@ shipped product" from "default LLM output."
 
 ## Soft tells (P1 — should fix)
 
-- **Monotonous "Hero → 3-card Features → Pricing → FAQ → CTA" skeleton** *(manual review)*. Vary section grammar: full-bleed pull quote, structured comparison table, ruled ledger, or an inline interactive tool.
+- **Monotonous "Hero → 3-card Features → Pricing → FAQ → CTA" skeleton** *(manual review)*. Vary section grammar: full-bleed pull quote, structured comparison table, ruled ledger, an inline interactive tool, or an intentional contrast chapter (`.on-dark`, `.band-chromatic`, or `.chapter-light` with fully re-declared tokens).
 - **External placeholder image CDNs** (`unsplash.com`, `placehold.co`, `placekitten.com`, `picsum.photos`) *(manual review)*. Localize verified real images via `scripts/images.mjs` into `img/`, or compose deliberate art-directed placeholders.
-- **Hardcoded literals outside `:root`** *(auto-checked by `scripts/tokens.mjs`)*.
+- **Hardcoded literals outside `:root` / theme scopes** *(auto-checked by `scripts/tokens.mjs`)*. Keep all raw values inside `/* tokens:start */ ... /* tokens:end */`, including `[data-theme="dark"]`, `.on-dark`, `.band-chromatic`, and `.chapter-light` token overrides.
 - **Competing solid buttons or unmotivated multi-color scatter** *(manual review; hover/contrast auto-checked)*. Keep at most one solid CTA per action group; let neutral surfaces carry 70–90% of the canvas and reserve `--accent-2` / status hues for real data series or live incidents.
 - **Defensive simplification** *(manual review)*. Never replace informative annotated diagrams, architectural plans, or rich data charts with empty cards or bare numbers just to pass geometry checks easily.
 

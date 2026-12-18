@@ -29,7 +29,7 @@ Choose the surface organization that fits the genre and medium:
    - **Light mode (`L_bg <= L_surface2 <= L_surface`):** `--bg` (`oklch(0.968 0.004 H)`) → elevated `--surface` (`oklch(0.998 0.002 H)`) with `1px solid oklch(0.20 0.01 H / 0.10)` and a two-layer physical shadow (contact occlusion + soft penumbra). Never make `--surface-2` darker than `--bg` (keep it `oklch(0.980 0.003 H)`).
    - **Dark mode (monotonic step-up):** `--bg` (`oklch(0.14 0.015 H)`) → `--surface` (`oklch(0.19 0.016 H)`) → `--surface-2` (`oklch(0.23 0.018 H)`) with `oklch(1 0 0 / 0.08)` border and `inset 0 1px 0 oklch(1 0 0 / 0.06)` top highlight.
    - **Transparent inner regions:** charts, KPI summaries, logs, specs, and button footers inside `--surface` use `background: transparent` with hairline `1px solid var(--border)` dividers. Reserve `--surface-2` strictly for functional wells (`thead`, switch tracks, code blocks); never paint nested blocks back to `--bg`.
-   - **Dark contrast masses (`.on-dark`):** reserve full-width inverted bands for rare dramatic emphasis, not as a mandatory default.
+   - **Alternate contrast chapters (`.on-dark`, `.band-chromatic`, `.chapter-light`):** reserve full-width inverted, saturated-brand, or gallery-light chapter bands for decisive narrative emphasis (1–2 per page, not as a mandatory default), and re-declare every dependent surface, ink, muted, border, and accent token inside the scope so contrast stays `>= 4.5:1` / `>= 3:1`.
 
 ## Contrast minimums
 

@@ -4,10 +4,10 @@
   "commit": "8d820a698908dc279ef3d5aeb4ce6d156211a499",
   "license": "Apache-2.0",
   "counts": {
-    "skill": 40,
-    "craft": 11,
+    "skill": 41,
+    "craft": 12,
     "system": 35,
-    "direction": 5,
+    "direction": 9,
     "frame": 5
   }
 }

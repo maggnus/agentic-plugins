@@ -2034,9 +2034,10 @@ const HELP = [
   'Theme linking:',
   '  - Inline theme: place :root tokens between /* tokens:start [system=<id>] */ and /* tokens:end */ at the top of the first <style>.',
   '  - External CSS: link local relative <link rel="stylesheet" href="./tokens.css"> and pass --project-css (bounded to project root).',
+  '  - Dual themes: declare light base tokens in :root and dark overrides in [data-theme="dark"] (DTCG roundtrip preserves modes.dark; dark-first dual-theme pages start on <html data-theme="dark">).',
   'Auto-grouping in export (DTCG & Tailwind v4 @theme):',
   '  - Colors: --bg, --surface, --fg, --muted, --border, --accent, --success, --warn, --danger -> color.* / --color-*',
-  '  - Type: --font-* -> font.* / --font-*; --text-*, --leading-*, --tracking-*, --weight-* -> typography.* / --text-*, --leading-*, --tracking-*, --font-weight-*',
+  '  - Type: --font-* -> font.* / --font-*; --text-*/--font-size-*, --leading-*/--line-height-*, --tracking-*/--letter-spacing-*, --weight-*/--font-weight-* -> typography.* / --text-*, --leading-*, --tracking-*, --font-weight-*',
   '  - Scales & motion: --space-* -> spacing.* / --spacing-*; --radius-* -> radius.* / --radius-*; --shadow-*/--elev-* -> shadow.* / --shadow-*; --motion-*/--ease-* -> motion.* / --ease-*',
 ].join('\n');
 

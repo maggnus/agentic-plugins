@@ -13,6 +13,7 @@ import { inflateSync } from 'node:zlib';
 import { exportTokens, importTokens, inspectHtml, runTokensCheck, themeRange } from '../skills/craft-design/scripts/tokens.mjs';
 import { findBrowser, launchBrowser } from '../skills/craft-design/scripts/cdp.mjs';
 import { parseShotArgs, runShot } from '../skills/craft-design/scripts/shot.mjs';
+import { rebrandTree } from './sync-library.mjs';
 
 const plugin = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repo = join(plugin, '..');
@@ -156,15 +157,31 @@ assert.deepEqual(rows[0], ['kind', 'id', 'mode', 'platform', 'scenario', 'design
 const counts = {};
 const crafts = new Set(readdirSync(join(library, 'craft')).map(n => n.replace(/\.md$/, '')));
 const catalogSystemIds = [];
+const catalogDirectionIds = [];
+const catalogSkillIds = [];
 for (const row of rows.slice(1)) {
   assert.equal(row.length, 9, `catalog row has 9 columns: ${row[1]}`);
   counts[row[0]] = (counts[row[0]] ?? 0) + 1;
   assert.ok(existsSync(join(skill, row[7])), `catalog path exists: ${row[7]}`);
-  if (row[0] === 'skill') for (const c of row[6].split(',').filter(Boolean)) assert.ok(crafts.has(c), `craft rule exists: ${c} (${row[1]})`);
+  if (row[0] === 'skill') {
+    catalogSkillIds.push(row[1]);
+    for (const c of row[6].split(',').filter(Boolean)) assert.ok(crafts.has(c), `craft rule exists: ${c} (${row[1]})`);
+  }
   if (row[0] === 'system') catalogSystemIds.push(row[1]);
+  if (row[0] === 'direction') catalogDirectionIds.push(row[1]);
 }
 assert.deepEqual(counts, source.counts);
 assert.ok(counts.skill >= 30 && counts.system >= 30, 'curated library meets minimum counts (>=30 skills, >=30 systems)');
+assert.ok(crafts.has('composition'), 'composition.md is present in library/craft/');
+assert.ok(catalogSkillIds.includes('design-system'), 'design-system skill is indexed in catalog.tsv');
+for (const dsRef of ['ENTRY.md', 'references/checklist.md', 'references/token-architecture.md']) {
+  assert.ok(existsSync(join(library, 'skills/design-system', dsRef)), `design-system includes ${dsRef}`);
+}
+assert.deepEqual(
+  [...catalogDirectionIds].sort(),
+  ['atmospheric-spatial', 'brutalist-experimental', 'chromatic-swiss', 'dark-precision', 'editorial-monocle', 'human-approachable', 'modern-minimal', 'tactile-architectural', 'tech-utility'],
+  'catalog.tsv indexes all 9 visual directions'
+);
 
 // Split entries link to existing sections; overlays are applied.
 for (const entry of readdirSync(join(library, 'skills'))) {
@@ -174,6 +191,9 @@ for (const entry of readdirSync(join(library, 'skills'))) {
   }
 }
 const config = json(join(plugin, 'sync.config.json'));
+for (const preserved of ['craft', 'directions.md', 'skills/design-system']) {
+  assert.ok(config.preservedPaths.includes(preserved), `sync.config.json preserves ${preserved}`);
+}
 for (const name of readdirSync(join(plugin, 'overlays'))) {
   const id = name.replace(/\.md$/, '');
   assert.ok(config.entries.some(e => e.endsWith(`/${id}`)), `overlay targets a synced entry: ${id}`);
@@ -202,6 +222,35 @@ for (const overlayId of ['dashboard', 'mobile-app']) {
 
 // Run sync-library.mjs --check (rebrand & hygiene verification).
 execFileSync(process.execPath, [join(plugin, 'scripts/sync-library.mjs'), '--check'], { stdio: 'inherit' });
+
+// Regression (C1): rebrandTree(dir, root) matches stage-relative dropFiles patterns under skills/<id>/.
+{
+  const stage = mkdtempSync(join(tmpdir(), 'craft-rebrand-test-'));
+  try {
+    mkdirSync(join(stage, 'skills/mobile-app/assets'), { recursive: true });
+    mkdirSync(join(stage, 'skills/clinical-case-report/examples'), { recursive: true });
+    mkdirSync(join(stage, 'skills/demo'), { recursive: true });
+    mkdirSync(join(stage, 'skills/design-system'), { recursive: true });
+    writeFileSync(join(stage, 'skills/mobile-app/assets/template.html'), '<p>drop</p>');
+    writeFileSync(join(stage, 'skills/clinical-case-report/examples/example-stemi.html'), '<p>drop</p>');
+    writeFileSync(join(stage, 'skills/demo/open-design.json'), '{}');
+    writeFileSync(join(stage, 'skills/demo/od-sample.md'), 'Built with OpenDesign.\n');
+    writeFileSync(join(stage, 'skills/design-system/keep.md'), 'preserved\n');
+
+    for (const id of ['mobile-app', 'clinical-case-report', 'demo']) {
+      rebrandTree(join(stage, 'skills', id), stage);
+    }
+
+    assert.equal(existsSync(join(stage, 'skills/mobile-app/assets/template.html')), false, 'rebrandTree drops skills/mobile-app/assets/template.html');
+    assert.equal(existsSync(join(stage, 'skills/clinical-case-report/examples/example-stemi.html')), false, 'rebrandTree drops skills/clinical-case-report/examples/example-stemi.html');
+    assert.equal(existsSync(join(stage, 'skills/demo/open-design.json')), false, 'rebrandTree drops skills/<id>/open-design.json');
+    assert.equal(existsSync(join(stage, 'skills/demo/od-sample.md')), false, 'rebrandTree renames od-* files using stage-relative paths');
+    assert.equal(read(join(stage, 'skills/demo/craft-sample.md')), 'Built with craft-design.\n', 'rebrandTree rebrands markdown text and renames path');
+    assert.equal(read(join(stage, 'skills/design-system/keep.md')), 'preserved\n', 'preserved skill stays untouched when skipped');
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
 
 // Ratchet: the skill directory speaks only in craft-design's own terms.
 const upstreamNames = [
