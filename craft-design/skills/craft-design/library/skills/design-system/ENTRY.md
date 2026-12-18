@@ -75,9 +75,14 @@ Before defining tokens, establish the system's identity (see
   - **Dark-only (no light mode):** Declare dark tokens directly in `:root` and
     omit `[data-theme-toggle]`.
   - **High-contrast tier (recommended for accessible systems):** Support
-    `@media (prefers-contrast: more)` (and optionally `[data-theme="high-contrast"]`):
-    `>= 7:1` body ink, `>= 3:1` control borders, `box-shadow: none` (borders carry
-    elevation), and colorblind-safe Okabe-Ito status accents paired with text/icons.
+    `@media (prefers-contrast: more)` and `[data-theme="high-contrast"]` as an
+    **added flat theme (not a re-tint)**: `>= 7:1` body ink, `>= 4.5:1` control
+    borders (keep decorative `--line` strictly distinct from interactive
+    `--border`), `box-shadow: none` (borders carry elevation), forced-colors-safe
+    double focus ring (`outline: 2px solid transparent; outline-offset: 2px;
+    box-shadow: var(--focus-ring, 0 0 0 3px currentColor)`), and colorblind-safe
+    Okabe-Ito status fills ringed by `*-ink` with unique stroke shapes (`check`,
+    `triangle`, `cross`, `i`) alongside text.
   - Plus any intentional local contrast bands (`.on-dark`, `.band-chromatic`,
     `.chapter-light`) with all dependent tokens re-declared inside the scope.
 
@@ -144,30 +149,37 @@ interactivity in plain JS:
    exact same `:root` tokens. Toggling Light/Dark or density in the header
    must immediately transform this live product screen, proving the system works
    under realistic density and hierarchy pressure.
-6. **Usage discipline & token handoff:** Concise Do / Don't pairings (showing
-   structural contrast, CTA discipline, and anti-slop rules) plus a live preview
-   of the exported CSS / DTCG / Tailwind v4 contract.
+6. **Usage discipline, optional Cover & token handoff:** Concise Do / Don't
+   pairings (showing structural contrast, CTA discipline, and anti-slop rules)
+   plus a live preview of the exported CSS / DTCG / `ds-json` / Tailwind v4
+   contract. When shipping a standalone Design System Package, author a clean
+   `components/Cover/preview.html` (`<!-- @dsCard height=288 -->` — 3–5 solid
+   identity color blocks + 1 geometric pattern derived from the scales + brand
+   name at `64–120px`, with a 4-line token derivation comment atop the SVG,
+   working identically in Light, Dark, and High Contrast); `export.mjs --format
+   package` mounts it automatically above `preview.html`.
 
-### Step 4 — Synchronize across screens & export to production
+### Step 4 — Synchronize across screens, audit & export package
 
-Use `scripts/tokens.mjs` to close the loop between the specimen, additional
-product screens, and production codebases:
+Use `scripts/tokens.mjs` and `scripts/export.mjs` to close the loop between the
+specimen, additional product screens, and production codebases:
 
 ```sh
-# 1. Validate token bindings, literals, dark scope & live mutations
+# 1. Validate token bindings, literals, themes & live mutations + WCAG/CVD audit
 node <skill>/scripts/tokens.mjs check design/<slug>/index.html --width 1440,390 --strict
+node <skill>/scripts/tokens.mjs audit design/<slug>/index.html
 
 # 2. Extract the canonical tokens.css and sync sibling screens
 node <skill>/scripts/tokens.mjs extract design/<slug>/index.html --out design/<slug>/tokens.css
 node <skill>/scripts/tokens.mjs sync design/<slug>/tokens.css design/<slug>/screens/*.html
 
-# 3. Export clean production bundles (CSS, W3C DTCG JSON, Tailwind v4)
-node <skill>/scripts/tokens.mjs export design/<slug>/tokens.css --format css --out design/<slug>/dist/tokens.css
-node <skill>/scripts/tokens.mjs export design/<slug>/tokens.css --format dtcg --out design/<slug>/dist/tokens.dtcg.json
-node <skill>/scripts/tokens.mjs export design/<slug>/tokens.css --format tailwind-v4 --out design/<slug>/dist/theme.tailwind.css
+# 3. Export a standalone Design System Package (tokens.css, tokens.json, tokens.dtcg.json,
+#    theme.tailwind.css, README.md with WCAG contrast tables, manifest.json, interactive preview.html)
+node <skill>/scripts/export.mjs design/<slug>/tokens.css --format package --out design/<slug>/dist --name "<Brand>"
 
-# 4. Prove DTCG roundtrip integrity (must succeed with 0 warnings)
-node <skill>/scripts/tokens.mjs import design/<slug>/dist/tokens.dtcg.json --out design/<slug>/dist/roundtrip.css
+# 4. Prove DTCG and ds-json roundtrip integrity (0 warnings)
+node <skill>/scripts/tokens.mjs import design/<slug>/dist/tokens.dtcg.json --out design/<slug>/dist/roundtrip-dtcg.css
+node <skill>/scripts/tokens.mjs import design/<slug>/dist/tokens.json --out design/<slug>/dist/roundtrip-ds.css
 ```
 
 For multi-screen workspaces that link `<link rel="stylesheet" href="./tokens.css">`,

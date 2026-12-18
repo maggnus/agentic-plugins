@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Combined evidence for one source revision. Child success alone is insufficient.
-import { readFileSync, writeFileSync, mkdtempSync, readdirSync, rmSync, mkdirSync, statSync, existsSync, unlinkSync } from 'node:fs';
-import { basename, extname, dirname, resolve, join } from 'node:path';
+import { readFileSync, writeFileSync, mkdtempSync, readdirSync, rmSync, mkdirSync, statSync, existsSync, unlinkSync, realpathSync } from 'node:fs';
+import { basename, extname, dirname, resolve, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireReady } from './craft-guide.mjs';
 import { launchBrowser, sha256, exitClean, computeSourceDigest, collectLocalAssets } from './cdp.mjs';
@@ -887,7 +887,7 @@ function checkPlannedChapterDrift(guideState, compositionProfile, desktopWidth, 
   }
 }
 
-function finalizeReport(ctx, state) {
+function finalizeReport(ctx, state, { captureOutput = false } = {}) {
   const {
     args, statePath, state: guideState, source, targetSpec, stage, keepHistory, widthList,
     safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before,
@@ -1164,6 +1164,9 @@ function finalizeReport(ctx, state) {
     repeatCommand: repeat,
   };
 
+  if (captureOutput) {
+    return { exitCode: passed ? 0 : 1, payload: stdoutPayload, report };
+  }
   console.log(fitStdoutPayload(stdoutPayload, VERIFY_STDOUT_BUDGET_BYTES));
   return passed ? 0 : 1;
 }
@@ -1373,7 +1376,7 @@ export function detectTabLayoutShifts(baseReport, tabReport, { tabSelector = nul
 }
 
 // In-process orchestration over a SINGLE reusable Chromium instance.
-export async function verifyInProcess(argv) {
+export async function verifyInProcess(argv, externalBrowser = null, { captureOutput = false } = {}) {
   const ctx = parseVerifyContext(argv);
   const results = [], diagnostics = [], advisories = [], frames = [], stateFrames = [], deferredInCalibrate = [];
   const stateCoverage = emptyStateCoverage();
@@ -1384,15 +1387,18 @@ export async function verifyInProcess(argv) {
     return finalizeReport(ctx, {
       results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
       tokenReport: null, activeTokenWarnings: 0, stateCoverage,
-    });
+    }, { captureOutput });
   }
 
-  let browser = null;
+  let browser = externalBrowser;
+  const ownsBrowser = !externalBrowser;
   let browserLaunchErr = null;
-  try {
-    browser = await launchBrowser({ prefix: 'craft-design-verify-' });
-  } catch (err) {
-    browserLaunchErr = err;
+  if (ownsBrowser) {
+    try {
+      browser = await launchBrowser({ prefix: 'craft-design-verify-' });
+    } catch (err) {
+      browserLaunchErr = err;
+    }
   }
 
   let tokenReport = null;
@@ -1921,7 +1927,7 @@ export async function verifyInProcess(argv) {
     }
     }
   } finally {
-    if (browser) await browser.close();
+    if (ownsBrowser && browser) await browser.close();
   }
 
   return finalizeReport(ctx, {
@@ -1932,7 +1938,7 @@ export async function verifyInProcess(argv) {
     overviewLightDesktop: overviewLightDesktopPath, overviewLightMobile: overviewLightMobilePath,
     overviewHighContrastDesktop: overviewHighContrastDesktopPath, overviewHighContrastMobile: overviewHighContrastMobilePath,
     overviewTabs: overviewTabsPath,
-  });
+  }, { captureOutput });
 }
 
 // Synchronous custom-runner path for mocked/injected unit-test runners.
@@ -2319,10 +2325,160 @@ function verifyWithRunner(argv, run) {
   });
 }
 
+function isDesignManifestTarget(fileArg) {
+  if (!fileArg || fileArg.startsWith('-')) return false;
+  const raw = String(fileArg).replace(/[?#].*$/, '');
+  if (!/\.json$/i.test(raw)) return false;
+  try {
+    const abs = resolve(raw);
+    if (!existsSync(abs) || !statSync(abs).isFile()) return false;
+    const data = JSON.parse(readFileSync(abs, 'utf8'));
+    return Boolean(data && typeof data === 'object' && Array.isArray(data.artboards));
+  } catch {
+    return false;
+  }
+}
+
+async function verifyManifestBatch(argv) {
+  const args = [...argv];
+  const manifestArg = args.shift();
+  const stateIdx = args.indexOf('--state');
+  if (!manifestArg || stateIdx < 0 || !args[stateIdx + 1]) {
+    throw new Error('verify.mjs design.json --state STATE [inspection options]');
+  }
+  const statePath = resolve(args[stateIdx + 1]);
+  const guideState = requireReady(statePath);
+  const manifestPath = resolve(manifestArg);
+  const root = realpathSync(dirname(manifestPath));
+  const data = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  if (!Array.isArray(data.artboards) || !data.artboards.length) {
+    throw new Error('design.json contains no artboards to verify.');
+  }
+
+  // Group artboards by unique HTML file (collecting declared widths per file unless --width is explicitly overridden).
+  const hasExplicitWidth = args.includes('--width');
+  const byFile = new Map();
+  for (const item of data.artboards) {
+    if (!item || typeof item.file !== 'string' || !item.file.trim()) continue;
+    const clean = item.file.replace(/^\/+/, '');
+    const candidate = resolve(root, clean);
+    if (candidate !== root && !candidate.startsWith(root + sep)) {
+      throw new Error(`design.json artboard escapes manifest directory: ${item.file}`);
+    }
+    const real = realpathSync(candidate);
+    if ((real !== root && !real.startsWith(root + sep)) || !statSync(real).isFile()) {
+      throw new Error(`design.json artboard file not found inside root: ${item.file}`);
+    }
+    const rel = relative(root, real).split(sep).join('/');
+    let entry = byFile.get(real);
+    if (!entry) {
+      entry = { absFile: real, relFile: rel, widths: new Set(), ids: [] };
+      byFile.set(real, entry);
+    }
+    entry.ids.push(item.id || rel);
+    const w = Number(item.width);
+    if (Number.isInteger(w) && w >= 1 && w <= 10000) entry.widths.add(w);
+  }
+  if (!byFile.size) throw new Error('design.json contains no valid HTML artboards.');
+
+  const verifyRoot = join(dirname(statePath), '.craft-verification');
+  mkdirSync(verifyRoot, { recursive: true });
+  const batchDir = mkdtempSync(join(verifyRoot, 'design-batch--'));
+
+  let browser = null;
+  try {
+    browser = await launchBrowser({ prefix: 'craft-design-verify-' });
+  } catch {}
+
+  const boardSummaries = [];
+  try {
+    for (const entry of byFile.values()) {
+      const boardArgs = [entry.absFile, ...args];
+      if (!hasExplicitWidth) {
+        const wList = [...entry.widths].sort((a, b) => b - a);
+        boardArgs.push('--width', (wList.length ? wList : [1440, 390]).join(','));
+      }
+      const res = await verifyInProcess(boardArgs, browser, { captureOutput: true });
+      boardSummaries.push({
+        file: entry.relFile,
+        ids: entry.ids,
+        widths: res.payload.frames?.map(f => f.width) ?? [...entry.widths],
+        status: res.payload.status,
+        passed: res.payload.passed,
+        clean: res.payload.clean,
+        counts: res.payload.counts,
+        report: res.payload.report,
+        ...(res.payload.overviews ? { overviews: res.payload.overviews } : {}),
+        flaggedStrips: res.payload.flaggedStrips ?? [],
+      });
+    }
+  } finally {
+    if (browser) await browser.close();
+  }
+
+  const counts = {
+    artboards: boardSummaries.length,
+    passedArtboards: boardSummaries.filter(b => b.passed).length,
+    tokenWarnings: boardSummaries.reduce((n, b) => n + (b.counts?.tokenWarnings ?? 0), 0),
+    renderErrors: boardSummaries.reduce((n, b) => n + (b.counts?.renderErrors ?? 0), 0),
+    renderReviews: boardSummaries.reduce((n, b) => n + (b.counts?.renderReviews ?? 0), 0),
+    unresolvedReviews: boardSummaries.reduce((n, b) => n + (b.counts?.unresolvedReviews ?? 0), 0),
+    checkFailures: boardSummaries.reduce((n, b) => n + (b.counts?.checkFailures ?? 0), 0),
+  };
+  const passed = boardSummaries.every(b => b.passed);
+  const clean = boardSummaries.every(b => b.clean);
+  const status = counts.checkFailures > 0 ? 'incomplete'
+    : boardSummaries.some(b => b.status === 'failed') ? 'failed'
+    : boardSummaries.some(b => b.status === 'needs-review') ? 'needs-review'
+    : 'passed';
+
+  const summaryPath = join(batchDir, 'summary.json');
+  const fullBatch = {
+    schemaVersion: 2,
+    mode: 'batch',
+    manifest: manifestPath,
+    title: data.title || basename(root),
+    guideEdition: guideState.edition,
+    status,
+    passed,
+    clean,
+    counts,
+    artboards: boardSummaries,
+  };
+  writeFileSync(summaryPath, JSON.stringify(fullBatch, null, 2) + '\n');
+
+  const compact = {
+    schemaVersion: 2,
+    mode: 'batch',
+    status,
+    passed,
+    clean,
+    manifest: manifestPath,
+    report: summaryPath,
+    counts,
+    artboards: boardSummaries.map(b => ({
+      file: b.file,
+      widths: b.widths,
+      status: b.status,
+      passed: b.passed,
+      counts: b.counts,
+      report: b.report,
+      ...(b.overviews ? { overviews: b.overviews } : {}),
+      ...(b.flaggedStrips.length ? { flaggedStrips: b.flaggedStrips.slice(0, 4) } : {}),
+    })),
+    next: passed
+      ? 'Batch verification passed across all design.json artboards. Open each artboard\'s overviews and opening frames for tiered visual inspection.'
+      : 'One or more design.json artboards failed or need review; inspect each failing artboard report and re-run verify.mjs design.json.',
+  };
+  console.log(fitStdoutPayload(compact, VERIFY_STDOUT_BUDGET_BYTES));
+  return passed ? 0 : 1;
+}
+
 // Default (no `run` injected): in-process orchestration over 1 shared Chromium instance (returns Promise<number>).
 // With custom `run` mock (e.g. unit tests): synchronous execution (returns number).
 export function verify(argv, run) {
   if (typeof run === 'function') return verifyWithRunner(argv, run);
+  if (isDesignManifestTarget(argv?.[0])) return verifyManifestBatch(argv);
   return verifyInProcess(argv);
 }
 

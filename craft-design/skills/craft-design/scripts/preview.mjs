@@ -169,6 +169,25 @@ function readVerificationSummary() {
   return latestComplete || latestAny;
 }
 
+function sanitizeGuides(rawGuides) {
+  if (!Array.isArray(rawGuides)) return [];
+  const out = [];
+  for (const g of rawGuides.slice(0, 8)) {
+    if (!g || typeof g !== 'object') continue;
+    const kind = g.kind === 'columns' || g.kind === 'rows' || g.kind === 'grid' ? g.kind : null;
+    if (!kind) continue;
+    out.push({
+      kind,
+      count: Number.isFinite(Number(g.count)) && Number(g.count) > 0 ? Math.min(48, Math.round(Number(g.count))) : (kind === 'columns' ? 12 : 6),
+      gutter: Number.isFinite(Number(g.gutter)) && Number(g.gutter) >= 0 ? Math.round(Number(g.gutter)) : 16,
+      margin: Number.isFinite(Number(g.margin)) && Number(g.margin) >= 0 ? Math.round(Number(g.margin)) : 24,
+      size: Number.isFinite(Number(g.size)) && Number(g.size) >= 4 ? Math.round(Number(g.size)) : 8,
+      color: typeof g.color === 'string' && /^[#a-zA-Z0-9(),.%\s/-]{3,48}$/.test(g.color) ? g.color : null,
+    });
+  }
+  return out;
+}
+
 function boardState() {
   const files = htmlFiles();
   const fallbackTitle = basename(root) || 'Design Board';
@@ -178,6 +197,11 @@ function boardState() {
     try {
       const data = JSON.parse(readFileSync(manifestPath, 'utf8'));
       if (data && Array.isArray(data.artboards)) {
+        const pages = Array.isArray(data.pages)
+          ? data.pages
+              .filter(p => p && typeof p.id === 'string' && p.id.trim())
+              .map(p => ({ id: p.id.trim(), name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : p.id.trim() }))
+          : [];
         const artboards = [];
         data.artboards.forEach((item, index) => {
           if (!item || typeof item.file !== 'string' || !item.file.trim()) return;
@@ -187,6 +211,8 @@ function boardState() {
           const relFile = relative(root, abs).split(sep).join('/');
           const w = Number(item.width);
           const h = Number(item.height);
+          const x = item.x !== undefined && item.x !== null ? Number(item.x) : null;
+          const y = item.y !== undefined && item.y !== null ? Number(item.y) : null;
           artboards.push({
             id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `${relFile}-${index}`,
             title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : relFile,
@@ -194,12 +220,51 @@ function boardState() {
             width: Number.isFinite(w) && w > 0 ? Math.round(w) : 1440,
             height: Number.isFinite(h) && h > 0 ? Math.round(h) : null,
             group: typeof item.group === 'string' && item.group.trim() ? item.group.trim() : relFile,
+            ...(typeof item.page === 'string' && item.page.trim() ? { page: item.page.trim() } : {}),
+            ...(Number.isFinite(x) ? { x: Math.round(x) } : {}),
+            ...(Number.isFinite(y) ? { y: Math.round(y) } : {}),
+            ...(Array.isArray(item.guides) ? { guides: sanitizeGuides(item.guides) } : {}),
           });
         });
+        const sections = Array.isArray(data.sections)
+          ? data.sections
+              .filter(s => s && typeof s.name === 'string' && Number.isFinite(Number(s.w)) && Number.isFinite(Number(s.h)))
+              .map((s, idx) => ({
+                id: typeof s.id === 'string' && s.id.trim() ? s.id.trim() : `section-${idx + 1}`,
+                name: s.name.trim(),
+                x: Number.isFinite(Number(s.x)) ? Math.round(Number(s.x)) : 0,
+                y: Number.isFinite(Number(s.y)) ? Math.round(Number(s.y)) : 0,
+                w: Math.max(40, Math.round(Number(s.w))),
+                h: Math.max(40, Math.round(Number(s.h))),
+                ...(typeof s.page === 'string' && s.page.trim() ? { page: s.page.trim() } : {}),
+                ...(typeof s.color === 'string' && /^[#a-zA-Z0-9(),.%\s/-]{3,48}$/.test(s.color) ? { color: s.color } : {}),
+              }))
+          : [];
+        const notes = Array.isArray(data.notes)
+          ? data.notes
+              .filter(n => n && typeof n.text === 'string' && n.text.trim())
+              .map((n, idx) => ({
+                id: typeof n.id === 'string' && n.id.trim() ? n.id.trim() : `note-${idx + 1}`,
+                kind: n.kind === 'title1' ? 'title1' : 'sticky',
+                text: n.text.trim(),
+                x: Number.isFinite(Number(n.x)) ? Math.round(Number(n.x)) : 0,
+                y: Number.isFinite(Number(n.y)) ? Math.round(Number(n.y)) : 0,
+                ...(Number.isFinite(Number(n.w)) ? { w: Math.max(80, Math.round(Number(n.w))) } : {}),
+                ...(Number.isFinite(Number(n.maxW)) ? { maxW: Math.max(120, Math.round(Number(n.maxW))) } : {}),
+                ...(typeof n.page === 'string' && n.page.trim() ? { page: n.page.trim() } : {}),
+                ...(typeof n.color === 'string' && /^[#a-zA-Z0-9(),.%\s/-]{3,48}$/.test(n.color) ? { color: n.color } : {}),
+              }))
+          : [];
+        const tokensAbs = typeof data.tokens === 'string' ? inside(data.tokens.replace(/^\/+/, ''), false) : null;
         return {
           rootName,
           mode: 'manifest',
+          version: Number.isInteger(data.version) ? data.version : 1,
           title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : fallbackTitle,
+          ...(tokensAbs ? { tokens: relative(root, tokensAbs).split(sep).join('/') } : {}),
+          pages,
+          sections,
+          notes,
           files,
           artboards,
           verification,
@@ -210,7 +275,11 @@ function boardState() {
   return {
     rootName,
     mode: 'auto',
+    version: 1,
     title: fallbackTitle,
+    pages: [],
+    sections: [],
+    notes: [],
     files,
     artboards: [],
     verification,
@@ -238,7 +307,7 @@ button[aria-pressed=true]{background:var(--fg);color:var(--bg);border-color:var(
 .badge[data-status="needs-review"]{color:var(--warn);border-color:color-mix(in oklch,var(--warn) 45%,transparent)}
 .badge[data-status="failed"],.badge[data-status="incomplete"]{color:var(--bad);border-color:color-mix(in oklch,var(--bad) 45%,transparent)}`;
 
-const OVERLAY_CSS = ':host{position:absolute;inset:0;pointer-events:none;overflow:hidden}.grid{position:absolute;inset:0;display:none;background-image:linear-gradient(to right,rgba(59,130,246,.20) 1px,transparent 1px),linear-gradient(to bottom,rgba(59,130,246,.20) 1px,transparent 1px),linear-gradient(to right,rgba(59,130,246,.08) 1px,transparent 1px),linear-gradient(to bottom,rgba(59,130,246,.08) 1px,transparent 1px);background-size:64px 64px,64px 64px,8px 8px,8px 8px}.ids{position:absolute;inset:0;display:none}.id-tag{position:absolute;font:600 10px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:#fff;background:rgba(15,23,42,.78);border:1px solid rgba(59,130,246,.65);border-radius:4px;padding:2px 5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}';
+const OVERLAY_CSS = ':host{position:absolute;inset:0;pointer-events:none;overflow:hidden}.grid{position:absolute;inset:0;display:none;background-image:linear-gradient(to right,rgba(59,130,246,.20) 1px,transparent 1px),linear-gradient(to bottom,rgba(59,130,246,.20) 1px,transparent 1px),linear-gradient(to right,rgba(59,130,246,.08) 1px,transparent 1px),linear-gradient(to bottom,rgba(59,130,246,.08) 1px,transparent 1px);background-size:64px 64px,64px 64px,8px 8px,8px 8px}.guides{position:absolute;inset:0;display:none}.guide-col{position:absolute;top:0;bottom:0;background:rgba(239,68,68,.09);border-left:1px solid rgba(239,68,68,.28);border-right:1px solid rgba(239,68,68,.28)}.guide-row{position:absolute;left:0;right:0;background:rgba(59,130,246,.08);border-top:1px solid rgba(59,130,246,.25);border-bottom:1px solid rgba(59,130,246,.25)}.ids{position:absolute;inset:0;display:none}.id-tag{position:absolute;font:600 10px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:#fff;background:rgba(15,23,42,.78);border:1px solid rgba(59,130,246,.65);border-radius:4px;padding:2px 5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.inspect-box{position:absolute;display:none;border:2px solid #2563eb;background:rgba(37,99,235,.12);border-radius:2px;box-sizing:border-box}';
 
 function indexPage() {
   const initial = boardState();
@@ -266,6 +335,23 @@ header.topbar{display:flex;align-items:center;gap:10px;padding:8px 14px;border-b
 .board-body{position:relative;width:100%;height:100%;overflow:hidden}
 .board-body iframe{display:block;border:0;width:100%;height:100%;background:#fff}
 .overlay-host{position:absolute;inset:0;pointer-events:none;z-index:5}
+.pages-bar{display:flex;align-items:center;gap:6px;padding:6px 14px;border-bottom:1px solid var(--line);background:var(--panel);overflow-x:auto}
+.canvas-section{position:absolute;border:1.5px dashed color-mix(in oklch,var(--fg) 26%,transparent);background:color-mix(in oklch,var(--fg) 3%,transparent);border-radius:14px;pointer-events:none}
+.canvas-section-label{position:absolute;left:0;bottom:calc(100% + 10px);font-size:15px;font-weight:700;color:var(--fg);white-space:nowrap;transform-origin:bottom left;transform:scale(calc(1 / var(--zoom)))}
+.canvas-note-title1{position:absolute;font-size:32px;font-weight:700;line-height:1.15;color:var(--fg);pointer-events:none;letter-spacing:-0.02em}
+.canvas-note-sticky{position:absolute;padding:16px 18px;border-radius:10px;background:#fef3c7;color:#1c1917;border:1px solid rgba(180,83,9,.28);box-shadow:0 6px 18px rgba(0,0,0,.1);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;pointer-events:none;white-space:pre-wrap}
+.drawer{position:fixed;top:52px;right:14px;width:340px;max-height:calc(100vh - 70px);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 32px oklch(0% 0 0/.18);padding:14px;z-index:40;display:grid;gap:10px}
+.drawer-head{display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line);padding-bottom:8px}
+.drawer-head strong{font-size:13px}
+.kv{display:grid;grid-template-columns:84px 1fr;gap:4px 8px;font-size:12px}
+.kv dt{color:var(--muted)}.kv dd{margin:0;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.swatch-row{display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12px;border-bottom:1px solid color-mix(in oklch,var(--line) 60%,transparent)}
+.swatch-dot{width:18px;height:18px;border-radius:4px;border:1px solid var(--line);flex:none}
+.tweak-row{display:grid;gap:4px;padding:6px 0;border-bottom:1px solid color-mix(in oklch,var(--line) 60%,transparent);font-size:12px}
+.tweak-row label{display:flex;justify-content:space-between;font-weight:500}
+.tweak-row input,.tweak-row select{font:inherit;padding:4px 6px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--fg)}
+.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:6px 12px;border-radius:8px;font-size:12px;z-index:60;opacity:0;pointer-events:none;transition:opacity .15s}
+.toast.show{opacity:1}
 .empty{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center}
 .empty-card{max-width:440px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:24px;box-shadow:0 8px 28px oklch(0% 0 0/.08)}
 .empty-card h2{margin:0 0 8px;font-size:16px}
@@ -294,10 +380,14 @@ header.topbar{display:flex;align-items:center;gap:10px;padding:8px 14px;border-b
     <button id="btn-zoom-reset" title="100% (Cmd/Ctrl+1)">100%</button>
     <button id="btn-zoom-in" title="Zoom in (Cmd/Ctrl+=)">+</button>
   </div>
-  <button id="btn-grid" aria-pressed="false" title="Toggle 8px grid (Shift+G)">Grid 8px</button>
+  <button id="btn-grid" aria-pressed="false" title="Toggle 8px grid & layout guides (Shift+G)">Grid</button>
   <button id="btn-ids" aria-pressed="false" title="Toggle data-craft-id labels">IDs</button>
   <button id="btn-reduced-motion" aria-pressed="false" title="Preview with reduced motion">Reduce Motion</button>
+  <button id="btn-inspect" aria-pressed="false" title="Click any element to inspect & copy for agent">Inspect</button>
+  <button id="btn-tokens" aria-pressed="false" title="Live tokens and contrast ratios">Tokens</button>
+  <button id="btn-tweaks" aria-pressed="false" title="Declarative tweaks panel">Tweaks</button>
 </header>
+<nav class="pages-bar" id="pages-bar" aria-label="Canvas pages" hidden></nav>
 <main class="viewport" id="viewport">
   <div class="stage" id="stage"></div>
   <div class="empty" id="empty" ${initial.files.length ? 'hidden' : ''}>
@@ -307,6 +397,10 @@ header.topbar{display:flex;align-items:center;gap:10px;padding:8px 14px;border-b
     </div>
   </div>
 </main>
+<aside class="drawer" id="inspector-drawer" hidden aria-label="Element inspector"></aside>
+<aside class="drawer" id="tokens-drawer" hidden aria-label="Tokens and contrast"></aside>
+<aside class="drawer" id="tweaks-drawer" hidden aria-label="Declarative tweaks"></aside>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script>
 const INITIAL = ${safeJson(initial)};
 const GAP_X = 96, GAP_Y = 420, MIN_ZOOM = 0.15, MAX_ZOOM = 4;
@@ -323,12 +417,26 @@ const zoomResetBtn = document.getElementById('btn-zoom-reset');
 const gridBtn = document.getElementById('btn-grid');
 const idsBtn = document.getElementById('btn-ids');
 const reducedMotionBtn = document.getElementById('btn-reduced-motion');
+const inspectBtn = document.getElementById('btn-inspect');
+const tokensBtn = document.getElementById('btn-tokens');
+const tweaksBtn = document.getElementById('btn-tweaks');
+const pagesBar = document.getElementById('pages-bar');
+const inspectorDrawer = document.getElementById('inspector-drawer');
+const tokensDrawer = document.getElementById('tokens-drawer');
+const tweaksDrawer = document.getElementById('tweaks-drawer');
+const toastEl = document.getElementById('toast');
 
 let state = INITIAL;
 let layoutMode = localStorage.getItem('craft-board-layout') || 'pair';
 let showGrid = localStorage.getItem('craft-board-grid') === '1';
 let showIds = localStorage.getItem('craft-board-ids') === '1';
 let reduceMotion = localStorage.getItem('craft-board-rm') === '1';
+let inspectMode = false;
+let showTokensDrawer = false;
+let showTweaksDrawer = false;
+let activePage = INITIAL.pages && INITIAL.pages.length ? INITIAL.pages[0].id : null;
+let activeTweakOverrides = {};
+let toastTimer = null;
 let themeMode = 'auto';
 let cam = { x: 48, y: 64, zoom: 1 };
 let boards = [];
@@ -357,9 +465,30 @@ function renderVerifyBadge(v) {
   verifyBadge.textContent = 'Verify: ' + v.status + st + w;
 }
 
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1600);
+}
+
+function copyText(text, label) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => showToast(label || 'Copied')).catch(() => showToast('Copy unavailable'));
+  } else {
+    showToast(label || 'Ready');
+  }
+}
+
+function pageMatches(itemPage) {
+  if (!state.pages || !state.pages.length || !activePage) return true;
+  if (!itemPage) return activePage === state.pages[0].id;
+  return itemPage === activePage;
+}
+
 function buildSpecs(data) {
   if (data.mode === 'manifest') {
-    return data.artboards.map(a => ({
+    return data.artboards.filter(a => pageMatches(a.page)).map(a => ({
       id: a.id,
       title: a.title,
       file: a.file,
@@ -367,6 +496,9 @@ function buildSpecs(data) {
       fixedHeight: a.height,
       height: a.height || defaultHeight(a.width),
       group: a.group || a.file,
+      explicitX: typeof a.x === 'number' ? a.x : null,
+      explicitY: typeof a.y === 'number' ? a.y : null,
+      guides: Array.isArray(a.guides) ? a.guides : [],
     }));
   }
   const widths = layoutMode === 'pair' ? [1440, 390] : [Number(layoutMode) || 1440];
@@ -381,6 +513,9 @@ function buildSpecs(data) {
         fixedHeight: null,
         height: defaultHeight(w),
         group: file,
+        explicitX: null,
+        explicitY: null,
+        guides: [],
       });
     }
   }
@@ -388,33 +523,54 @@ function buildSpecs(data) {
 }
 
 function layoutBoards(list) {
-  const groups = [];
-  const byGroup = new Map();
-  for (const b of list) {
-    let arr = byGroup.get(b.group);
-    if (!arr) { arr = []; byGroup.set(b.group, arr); groups.push([b.group, arr]); }
-    arr.push(b);
-  }
-  let y = 0;
-  let maxX = 0;
+  const hasExplicit = list.length > 0 && list.every(b => b.explicitX !== null && b.explicitY !== null);
   const groupLabels = [];
-  for (const [groupName, items] of groups) {
-    let x = 0;
-    let rowH = 0;
-    groupLabels.push({ name: groupName, x: 0, y });
-    for (const b of items) {
-      b.x = x;
-      b.y = y;
-      x += b.width + GAP_X;
-      if (b.height > rowH) rowH = b.height;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const includeRect = (x, y, w, h) => {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x + w > maxX) maxX = x + w;
+    if (y + h > maxY) maxY = y + h;
+  };
+  if (hasExplicit) {
+    for (const b of list) {
+      b.x = b.explicitX;
+      b.y = b.explicitY;
+      includeRect(b.x, b.y - 48, b.width, b.height + 48);
     }
-    maxX = Math.max(maxX, x - GAP_X);
-    y += rowH + GAP_Y;
+  } else {
+    const groups = [];
+    const byGroup = new Map();
+    for (const b of list) {
+      let arr = byGroup.get(b.group);
+      if (!arr) { arr = []; byGroup.set(b.group, arr); groups.push([b.group, arr]); }
+      arr.push(b);
+    }
+    let y = 0;
+    for (const [groupName, items] of groups) {
+      let x = 0;
+      let rowH = 0;
+      groupLabels.push({ name: groupName, x: 0, y });
+      for (const b of items) {
+        b.x = x;
+        b.y = y;
+        includeRect(b.x, b.y - 96, b.width, b.height + 96);
+        x += b.width + GAP_X;
+        if (b.height > rowH) rowH = b.height;
+      }
+      y += rowH + GAP_Y;
+    }
   }
-  const maxY = Math.max(0, y - GAP_Y);
+  for (const sec of (state.sections || []).filter(s => pageMatches(s.page))) {
+    includeRect(sec.x, sec.y - 48, sec.w, sec.h + 48);
+  }
+  for (const note of (state.notes || []).filter(n => pageMatches(n.page))) {
+    includeRect(note.x, note.y, note.w || note.maxW || 280, 120);
+  }
+  if (!Number.isFinite(minX)) return { groups: [], bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 } };
   return {
     groups: groupLabels,
-    bounds: { minX: 0, minY: list.length ? -96 : 0, maxX, maxY, width: maxX, height: maxY + (list.length ? 96 : 0) },
+    bounds: { minX, minY, maxX, maxY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) },
   };
 }
 
@@ -468,13 +624,50 @@ function ensureOverlay(board) {
     style.textContent = ${JSON.stringify(OVERLAY_CSS)};
     const grid = document.createElement('div');
     grid.className = 'grid';
+    const guides = document.createElement('div');
+    guides.className = 'guides';
     const ids = document.createElement('div');
     ids.className = 'ids';
-    host._shadow.append(style, grid, ids);
+    const inspectBox = document.createElement('div');
+    inspectBox.className = 'inspect-box';
+    host._shadow.append(style, grid, guides, ids, inspectBox);
     host._grid = grid;
+    host._guides = guides;
     host._ids = ids;
+    host._inspectBox = inspectBox;
   }
   host._grid.style.display = showGrid ? 'block' : 'none';
+  host._guides.style.display = showGrid && board.guides && board.guides.length ? 'block' : 'none';
+  host._guides.textContent = '';
+  if (showGrid && board.guides && board.guides.length) {
+    for (const g of board.guides) {
+      if (g.kind === 'columns') {
+        const inner = Math.max(1, board.width - g.margin * 2 - g.gutter * (g.count - 1));
+        const colW = inner / g.count;
+        for (let i = 0; i < g.count; i++) {
+          const d = document.createElement('div');
+          d.className = 'guide-col';
+          d.style.left = (g.margin + i * (colW + g.gutter)) + 'px';
+          d.style.width = colW + 'px';
+          if (g.color) d.style.background = g.color;
+          host._guides.appendChild(d);
+        }
+      } else if (g.kind === 'rows') {
+        const inner = Math.max(1, board.height - g.margin * 2 - g.gutter * (g.count - 1));
+        const rowH = inner / g.count;
+        for (let i = 0; i < g.count; i++) {
+          const d = document.createElement('div');
+          d.className = 'guide-row';
+          d.style.top = (g.margin + i * (rowH + g.gutter)) + 'px';
+          d.style.height = rowH + 'px';
+          if (g.color) d.style.background = g.color;
+          host._guides.appendChild(d);
+        }
+      } else if (g.kind === 'grid') {
+        host._grid.style.backgroundSize = (g.size * 8) + 'px ' + (g.size * 8) + 'px,' + (g.size * 8) + 'px ' + (g.size * 8) + 'px,' + g.size + 'px ' + g.size + 'px,' + g.size + 'px ' + g.size + 'px';
+      }
+    }
+  }
   host._ids.style.display = showIds ? 'block' : 'none';
   host._ids.textContent = '';
   if (showIds) {
@@ -496,6 +689,278 @@ function ensureOverlay(board) {
       }
     }
   }
+}
+
+function parseRgbCss(str) {
+  const m = String(str || '').match(/rgba?\\(\\s*([\\d.]+)\\s*,\\s*([\\d.]+)\\s*,\\s*([\\d.]+)(?:\\s*,\\s*([\\d.]+))?/i);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] !== undefined ? Number(m[4]) : 1];
+}
+function lumRgb(c) {
+  const f = v => { const x = v / 255; return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); };
+  return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
+}
+function contrastPairRgb(fg, bg) {
+  if (!fg || !bg) return null;
+  const a = lumRgb(fg), b = lumRgb(bg);
+  return Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 100) / 100;
+}
+function resolveParentBg(el, doc) {
+  let bg = [255, 255, 255, 1];
+  const chain = [];
+  for (let p = el; p; p = p.parentElement) chain.unshift(p);
+  for (const p of chain) {
+    const c = parseRgbCss(doc.defaultView.getComputedStyle(p).backgroundColor);
+    if (c && c[3] > 0) {
+      const a = c[3];
+      bg = [Math.round(c[0] * a + bg[0] * (1 - a)), Math.round(c[1] * a + bg[1] * (1 - a)), Math.round(c[2] * a + bg[2] * (1 - a)), 1];
+    }
+  }
+  return bg;
+}
+function uniqueSelector(el) {
+  if (el.id) return '#' + CSS.escape(el.id);
+  const cid = el.getAttribute('data-craft-id');
+  if (cid) return '[data-craft-id="' + cid + '"]';
+  const parts = [];
+  let cur = el;
+  for (let i = 0; i < 4 && cur && cur.nodeType === 1 && cur.tagName !== 'HTML'; i++) {
+    let seg = cur.tagName.toLowerCase();
+    if (cur.classList && cur.classList.length) seg += '.' + [...cur.classList].slice(0, 2).join('.');
+    parts.unshift(seg);
+    cur = cur.parentElement;
+  }
+  return parts.join(' > ');
+}
+
+function showInspector(board, el) {
+  const doc = board.iframe.contentDocument;
+  if (!doc) return;
+  for (const b of boards) {
+    if (b.overlayHost?._inspectBox) b.overlayHost._inspectBox.style.display = 'none';
+  }
+  ensureOverlay(board);
+  const r = el.getBoundingClientRect();
+  const box = board.overlayHost._inspectBox;
+  box.style.display = 'block';
+  box.style.left = Math.round(r.left) + 'px';
+  box.style.top = Math.round(r.top) + 'px';
+  box.style.width = Math.max(4, Math.round(r.width)) + 'px';
+  box.style.height = Math.max(4, Math.round(r.height)) + 'px';
+
+  const st = doc.defaultView.getComputedStyle(el);
+  const cid = el.getAttribute('data-craft-id') || '';
+  const sel = uniqueSelector(el);
+  const text = (el.innerText || el.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').slice(0, 120);
+  const fg = parseRgbCss(st.color);
+  const bg = resolveParentBg(el, doc);
+  const cr = contrastPairRgb(fg, bg);
+  const agentRef = 'File: ' + board.file + ' (' + board.width + 'px)' + (cid ? ' | data-craft-id="' + cid + '"' : '') + ' | Selector: ' + sel + (text ? ' | Text: "' + text + '"' : '') + ' | Box: ' + Math.round(r.width) + 'x' + Math.round(r.height) + 'px | Font: ' + st.fontSize + ' ' + st.fontFamily.split(',')[0] + (cr ? ' | Contrast: ' + cr + ':1' : '');
+
+  inspectorDrawer.hidden = false;
+  inspectorDrawer.innerHTML = '<div class="drawer-head"><strong>Element Inspector</strong><button type="button" id="insp-close">✕</button></div>'
+    + '<dl class="kv">'
+    + '<dt>File</dt><dd>' + escHtml(board.file) + ' (' + board.width + 'px)</dd>'
+    + (cid ? '<dt>craft-id</dt><dd>' + escHtml(cid) + '</dd>' : '')
+    + '<dt>Selector</dt><dd>' + escHtml(sel) + '</dd>'
+    + '<dt>Box</dt><dd>' + Math.round(r.width) + ' × ' + Math.round(r.height) + ' px</dd>'
+    + '<dt>Font</dt><dd>' + escHtml(st.fontSize + ' / ' + st.lineHeight + ' · ' + st.fontFamily.split(',')[0]) + '</dd>'
+    + '<dt>Color</dt><dd>' + escHtml(st.color) + (cr ? ' (' + cr + ':1 ' + (cr >= 4.5 ? 'Good contrast' : cr >= 3 ? 'Large only' : 'Poor contrast') + ')' : '') + '</dd>'
+    + (text ? '<dt>Text</dt><dd>' + escHtml(text) + '</dd>' : '')
+    + '</dl>'
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" id="insp-copy-agent">Copy for agent</button><button type="button" id="insp-copy-html">Copy HTML</button></div>';
+  inspectorDrawer.querySelector('#insp-close').onclick = () => {
+    inspectorDrawer.hidden = true;
+    box.style.display = 'none';
+  };
+  inspectorDrawer.querySelector('#insp-copy-agent').onclick = () => copyText(agentRef, 'Copied element reference for agent');
+  inspectorDrawer.querySelector('#insp-copy-html').onclick = () => copyText((el.outerHTML || '').slice(0, 6000), 'Copied element HTML');
+}
+
+function renderTokensDrawer() {
+  if (!showTokensDrawer) { tokensDrawer.hidden = true; return; }
+  tokensDrawer.hidden = false;
+  const board = boards[0];
+  let doc = null;
+  try { doc = board && board.iframe.contentDocument; } catch {}
+  if (!doc || !doc.documentElement) {
+    tokensDrawer.innerHTML = '<div class="drawer-head"><strong>Tokens &amp; Contrast</strong><button type="button" id="tok-close">✕</button></div><p class="muted">Waiting for an artboard to load…</p>';
+    tokensDrawer.querySelector('#tok-close').onclick = () => { showTokensDrawer = false; tokensBtn.setAttribute('aria-pressed', 'false'); tokensDrawer.hidden = true; };
+    return;
+  }
+  const names = new Set();
+  for (const sheet of doc.styleSheets) {
+    try {
+      for (const rule of sheet.cssRules || []) {
+        if (rule.style) {
+          for (const prop of rule.style) if (prop.startsWith('--')) names.add(prop);
+        }
+      }
+    } catch {}
+  }
+  const cs = doc.defaultView.getComputedStyle(doc.documentElement);
+  const probe = doc.createElement('span');
+  probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none';
+  doc.body.appendChild(probe);
+  const resolved = new Map();
+  const entries = [];
+  for (const name of [...names].sort()) {
+    const val = cs.getPropertyValue(name).trim();
+    if (!val) continue;
+    probe.style.color = '';
+    probe.style.color = 'var(' + name + ')';
+    const rgb = probe.style.color ? parseRgbCss(doc.defaultView.getComputedStyle(probe).color) : null;
+    const isColor = Boolean(rgb && /(?:^#|rgb|hsl|oklch|oklab|color-mix)/i.test(val) || /^--(?:bg|surface|fg|ink|muted|border|accent|success|warn|danger|info)/i.test(name));
+    if (isColor && rgb) resolved.set(name, rgb);
+    entries.push({ name, val, isColor, rgb });
+  }
+  probe.remove();
+
+  const pairChecks = [];
+  const bgKey = ['--bg', '--surface'].find(k => resolved.has(k));
+  const surfKey = ['--surface', '--surface-raised', '--surface-2'].find(k => k !== bgKey && resolved.has(k));
+  const check = (fgK, bgK) => {
+    if (!fgK || !bgK || !resolved.has(fgK) || !resolved.has(bgK)) return;
+    const cr = contrastPairRgb(resolved.get(fgK), resolved.get(bgK));
+    if (cr != null) pairChecks.push({ fg: fgK, bg: bgK, ratio: cr });
+  };
+  for (const g of [bgKey, surfKey].filter(Boolean)) {
+    for (const ink of ['--fg', '--ink', '--muted', '--ink-muted', '--border']) check(ink, g);
+  }
+  if (resolved.has('--accent') && resolved.has('--accent-on')) check('--accent-on', '--accent');
+  if (resolved.has('--accent') && resolved.has('--on-accent')) check('--on-accent', '--accent');
+
+  let body = '<div class="drawer-head"><strong>Tokens &amp; Contrast (' + entries.length + ')</strong><button type="button" id="tok-close">✕</button></div>';
+  if (pairChecks.length) {
+    body += '<div style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase">Contrast areas</div>';
+    for (const p of pairChecks) {
+      const status = p.ratio >= 4.5 ? 'passed' : p.ratio >= 3 ? 'needs-review' : 'failed';
+      const label = p.ratio >= 4.5 ? 'Good contrast' : p.ratio >= 3 ? 'Large / UI' : 'Poor contrast';
+      body += '<div class="swatch-row"><span style="flex:1;font-family:ui-monospace,monospace">' + escHtml(p.fg) + ' / ' + escHtml(p.bg) + '</span><span class="badge" data-status="' + status + '">' + p.ratio + ':1 · ' + label + '</span></div>';
+    }
+  }
+  body += '<div style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;margin-top:4px">Tokens</div>';
+  for (const e of entries.slice(0, 48)) {
+    body += '<div class="swatch-row" style="cursor:pointer" data-copy-tok="' + escHtml(e.name) + '">'
+      + (e.isColor ? '<span class="swatch-dot" style="background:' + escHtml(e.val) + '"></span>' : '')
+      + '<span style="font-family:ui-monospace,monospace;font-weight:600">' + escHtml(e.name) + '</span>'
+      + '<span class="muted" style="margin-left:auto;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escHtml(e.val) + '</span></div>';
+  }
+  tokensDrawer.innerHTML = body;
+  tokensDrawer.querySelector('#tok-close').onclick = () => { showTokensDrawer = false; tokensBtn.setAttribute('aria-pressed', 'false'); tokensDrawer.hidden = true; };
+  for (const row of tokensDrawer.querySelectorAll('[data-copy-tok]')) {
+    row.onclick = () => copyText('var(' + row.dataset.copyTok + ')', 'Copied var(' + row.dataset.copyTok + ')');
+  }
+}
+
+function discoverTweaks() {
+  const list = [];
+  const seen = new Set();
+  const board = boards[0];
+  let doc = null;
+  try { doc = board && board.iframe.contentDocument; } catch {}
+  if (!doc) return list;
+  const meta = doc.querySelector('meta[name="craft-tweaks"]');
+  if (meta && meta.content) {
+    try {
+      const parsed = JSON.parse(meta.content);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed.slice(0, 16)) {
+          if (!item || typeof item.target !== 'string') continue;
+          const id = item.id || item.target;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          list.push(item);
+        }
+      }
+    } catch {}
+  }
+  for (const el of doc.querySelectorAll('[data-craft-tweak]')) {
+    if (list.length >= 16) break;
+    try {
+      const item = JSON.parse(el.getAttribute('data-craft-tweak'));
+      if (item && typeof item.target === 'string' && !seen.has(item.id || item.target)) {
+        seen.add(item.id || item.target);
+        list.push(item);
+      }
+    } catch {}
+  }
+  return list;
+}
+
+function applyTweakOverridesToBoard(board) {
+  let doc;
+  try { doc = board.iframe.contentDocument; } catch { return; }
+  if (!doc || !doc.documentElement) return;
+  for (const [target, val] of Object.entries(activeTweakOverrides)) {
+    if (target.startsWith('--')) doc.documentElement.style.setProperty(target, String(val));
+    else if (target.startsWith('data-')) {
+      if (val === false || val === '') doc.documentElement.removeAttribute(target);
+      else doc.documentElement.setAttribute(target, String(val));
+    }
+  }
+}
+
+function renderTweaksDrawer() {
+  if (!showTweaksDrawer) { tweaksDrawer.hidden = true; return; }
+  tweaksDrawer.hidden = false;
+  const tweaks = discoverTweaks();
+  let body = '<div class="drawer-head"><strong>Tweaks (' + tweaks.length + ')</strong><button type="button" id="tw-close">✕</button></div>';
+  if (!tweaks.length) {
+    body += '<p class="muted" style="margin:0;font-size:12px">No declarative tweaks found on this artboard. Declare <code>&lt;meta name="craft-tweaks" content=&apos;[{"label":"Accent","type":"color","target":"--accent"}]&apos;&gt;</code> to expose live levers here.</p>';
+  } else {
+    const cs = boards[0]?.iframe?.contentDocument ? boards[0].iframe.contentDocument.defaultView.getComputedStyle(boards[0].iframe.contentDocument.documentElement) : null;
+    for (const tw of tweaks) {
+      const curRaw = activeTweakOverrides[tw.target] ?? (tw.target.startsWith('--') && cs ? cs.getPropertyValue(tw.target).trim() : (tw.default ?? ''));
+      const label = tw.label || tw.target;
+      body += '<div class="tweak-row"><label><span>' + escHtml(label) + '</span><span class="muted">' + escHtml(String(curRaw)) + '</span></label>';
+      if (tw.type === 'range') {
+        const num = parseFloat(curRaw) || Number(tw.min || 0);
+        body += '<input type="range" data-tw-target="' + escHtml(tw.target) + '" data-tw-unit="' + escHtml(tw.unit || '') + '" min="' + escHtml(tw.min ?? 0) + '" max="' + escHtml(tw.max ?? 100) + '" step="' + escHtml(tw.step ?? 1) + '" value="' + escHtml(num) + '">';
+      } else if (tw.type === 'color') {
+        const hex = /^#[0-9a-f]{6}$/i.test(curRaw) ? curRaw : '#2563eb';
+        body += '<input type="color" data-tw-target="' + escHtml(tw.target) + '" value="' + escHtml(hex) + '">';
+      } else if (tw.type === 'enum' && Array.isArray(tw.options)) {
+        body += '<select data-tw-target="' + escHtml(tw.target) + '">' + tw.options.map(o => '<option value="' + escHtml(o) + '"' + (String(o) === String(curRaw) ? ' selected' : '') + '>' + escHtml(o) + '</option>').join('') + '</select>';
+      } else if (tw.type === 'boolean') {
+        const checked = curRaw === true || curRaw === 'true' || curRaw === '1';
+        body += '<input type="checkbox" data-tw-target="' + escHtml(tw.target) + '"' + (checked ? ' checked' : '') + '>';
+      } else {
+        body += '<input type="text" data-tw-target="' + escHtml(tw.target) + '" value="' + escHtml(curRaw) + '">';
+      }
+      body += '</div>';
+    }
+    body += '<div style="display:flex;gap:6px"><button type="button" id="tw-copy">Copy overrides</button><button type="button" id="tw-reset">Reset</button></div>';
+  }
+  tweaksDrawer.innerHTML = body;
+  tweaksDrawer.querySelector('#tw-close').onclick = () => { showTweaksDrawer = false; tweaksBtn.setAttribute('aria-pressed', 'false'); tweaksDrawer.hidden = true; };
+  for (const inp of tweaksDrawer.querySelectorAll('[data-tw-target]')) {
+    const handler = () => {
+      const target = inp.dataset.twTarget;
+      const unit = inp.dataset.twUnit || '';
+      const val = inp.type === 'checkbox' ? inp.checked : (inp.value + unit);
+      activeTweakOverrides[target] = val;
+      for (const b of boards) applyTweakOverridesToBoard(b);
+      const valSpan = inp.closest('.tweak-row')?.querySelector('.muted');
+      if (valSpan) valSpan.textContent = String(val);
+      if (showTokensDrawer) renderTokensDrawer();
+    };
+    inp.addEventListener('input', handler);
+    inp.addEventListener('change', handler);
+  }
+  const copyBtn = tweaksDrawer.querySelector('#tw-copy');
+  if (copyBtn) copyBtn.onclick = () => {
+    const lines = Object.entries(activeTweakOverrides).map(([k, v]) => k.startsWith('--') ? k + ': ' + v + ';' : k + '="' + v + '"');
+    copyText(lines.join('\\n') || '(no overrides yet)', 'Copied tweak overrides');
+  };
+  const resetBtn = tweaksDrawer.querySelector('#tw-reset');
+  if (resetBtn) resetBtn.onclick = () => {
+    activeTweakOverrides = {};
+    for (const b of boards) {
+      try { b.iframe.contentWindow.location.reload(); } catch {}
+    }
+    renderTweaksDrawer();
+  };
 }
 
 function updateOverlays() {
@@ -615,6 +1080,11 @@ function attachIframe(board) {
     try { win = frame.contentWindow; doc = frame.contentDocument; } catch { return; }
     if (!win || !doc) return;
     applyThemeToBoard(board, false);
+    applyTweakOverridesToBoard(board);
+    if (board === boards[0]) {
+      if (showTokensDrawer) renderTokensDrawer();
+      if (showTweaksDrawer) renderTweaksDrawer();
+    }
     if (board.pendingScrollY) {
       try { win.scrollTo(0, board.pendingScrollY); } catch {}
       board.pendingScrollY = 0;
@@ -643,6 +1113,13 @@ function attachIframe(board) {
     }, { passive: false });
     win.addEventListener('keydown', handleShortcut);
     doc.addEventListener('click', e => {
+      if (inspectMode) {
+        e.preventDefault();
+        e.stopPropagation();
+        const targetEl = e.target && e.target.nodeType === 1 ? e.target : null;
+        if (targetEl) showInspector(board, targetEl);
+        return;
+      }
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
       if (!anchor) return;
@@ -680,9 +1157,39 @@ function renderBoard(data, preserveCamera = false) {
     });
   }
 
+  const pages = Array.isArray(data.pages) ? data.pages : [];
+  if (pages.length) {
+    if (!activePage || !pages.some(p => p.id === activePage)) activePage = pages[0].id;
+    pagesBar.hidden = false;
+    pagesBar.innerHTML = pages.map(p => '<button type="button" data-page-id="' + escHtml(p.id) + '" aria-pressed="' + String(p.id === activePage) + '">' + escHtml(p.name) + '</button>').join('');
+    for (const pBtn of pagesBar.querySelectorAll('[data-page-id]')) {
+      pBtn.onclick = () => { activePage = pBtn.dataset.pageId; renderBoard(state, false); };
+    }
+  } else {
+    activePage = null;
+    pagesBar.hidden = true;
+  }
+
   const specs = buildSpecs(data);
   emptyEl.hidden = specs.length > 0;
   stage.innerHTML = '';
+
+  // Render canvas sections behind artboards.
+  for (const sec of (data.sections || []).filter(s => pageMatches(s.page))) {
+    const secEl = document.createElement('div');
+    secEl.className = 'canvas-section';
+    secEl.style.left = sec.x + 'px';
+    secEl.style.top = sec.y + 'px';
+    secEl.style.width = sec.w + 'px';
+    secEl.style.height = sec.h + 'px';
+    if (sec.color) secEl.style.borderColor = sec.color;
+    const lbl = document.createElement('div');
+    lbl.className = 'canvas-section-label';
+    lbl.textContent = sec.name;
+    secEl.appendChild(lbl);
+    stage.appendChild(secEl);
+  }
+
   boards = specs.map(spec => {
     const el = document.createElement('section');
     el.className = 'board';
@@ -713,6 +1220,22 @@ function renderBoard(data, preserveCamera = false) {
     attachIframe(board);
     return board;
   });
+
+  // Render canvas notes (title1 headings and stickies).
+  for (const note of (data.notes || []).filter(n => pageMatches(n.page))) {
+    const nEl = document.createElement('div');
+    nEl.className = note.kind === 'title1' ? 'canvas-note-title1' : 'canvas-note-sticky';
+    nEl.textContent = note.text;
+    nEl.style.left = note.x + 'px';
+    nEl.style.top = note.y + 'px';
+    if (note.w) nEl.style.width = note.w + 'px';
+    if (note.maxW) nEl.style.maxWidth = note.maxW + 'px';
+    if (note.color) {
+      if (note.kind === 'title1') nEl.style.color = note.color;
+      else nEl.style.background = note.color;
+    }
+    stage.appendChild(nEl);
+  }
 
   relayout();
   updateOverlays();
@@ -780,6 +1303,7 @@ for (const btn of themeGroup.querySelectorAll('[data-theme-mode]')) {
       x.setAttribute('aria-pressed', String(x === btn));
     }
     for (const b of boards) applyThemeToBoard(b, true);
+    if (showTokensDrawer) renderTokensDrawer();
   });
 }
 
@@ -812,6 +1336,26 @@ reducedMotionBtn.addEventListener('click', () => {
   localStorage.setItem('craft-board-rm', reduceMotion ? '1' : '0');
   reducedMotionBtn.setAttribute('aria-pressed', String(reduceMotion));
   for (const b of boards) applyThemeToBoard(b, false);
+});
+inspectBtn.addEventListener('click', () => {
+  inspectMode = !inspectMode;
+  inspectBtn.setAttribute('aria-pressed', String(inspectMode));
+  if (!inspectMode) {
+    inspectorDrawer.hidden = true;
+    for (const b of boards) if (b.overlayHost?._inspectBox) b.overlayHost._inspectBox.style.display = 'none';
+  }
+});
+tokensBtn.addEventListener('click', () => {
+  showTokensDrawer = !showTokensDrawer;
+  tokensBtn.setAttribute('aria-pressed', String(showTokensDrawer));
+  if (showTokensDrawer) { showTweaksDrawer = false; tweaksBtn.setAttribute('aria-pressed', 'false'); tweaksDrawer.hidden = true; }
+  renderTokensDrawer();
+});
+tweaksBtn.addEventListener('click', () => {
+  showTweaksDrawer = !showTweaksDrawer;
+  tweaksBtn.setAttribute('aria-pressed', String(showTweaksDrawer));
+  if (showTweaksDrawer) { showTokensDrawer = false; tokensBtn.setAttribute('aria-pressed', 'false'); tokensDrawer.hidden = true; }
+  renderTweaksDrawer();
 });
 
 renderBoard(INITIAL, false);
@@ -870,9 +1414,11 @@ iframe{border:0;background:#fff;height:100%;width:100%;display:block}
     <button data-theme-mode="auto" aria-pressed="true">Theme: Auto</button>
     <button data-theme-mode="light" aria-pressed="false">Light</button>
     <button data-theme-mode="dark" aria-pressed="false">Dark</button>
+    <button data-theme-mode="high-contrast" aria-pressed="false">High Contrast</button>
   </div>
   <button id="btn-grid" aria-pressed="false">Grid 8px</button>
   <button id="btn-ids" aria-pressed="false">IDs</button>
+  <button id="btn-reduced-motion" aria-pressed="false">Reduce Motion</button>
   <a href="/raw/${encoded}" target="_blank" rel="noopener">Raw ↗</a>
 </header>
 <div class="stage" id="stage">
@@ -899,8 +1445,11 @@ shadow.append(styleEl, gridDiv, idsDiv);
 
 let showGrid = localStorage.getItem('craft-board-grid') === '1';
 let showIds = localStorage.getItem('craft-board-ids') === '1';
+let reduceMotion = localStorage.getItem('craft-board-rm') === '1';
 let themeMode = 'auto';
+let initialTheme = undefined;
 let scroll = 0;
+const rmBtn = document.getElementById('btn-reduced-motion');
 
 function applyOverlays() {
   gridBtn.setAttribute('aria-pressed', String(showGrid));
@@ -933,12 +1482,36 @@ function applyTheme(force) {
   let doc;
   try { doc = frame.contentDocument; } catch { return; }
   if (!doc || !doc.documentElement) return;
+  if (initialTheme === undefined) initialTheme = doc.documentElement.getAttribute('data-theme');
   if (themeMode === 'auto') {
-    if (force) doc.documentElement.removeAttribute('data-theme');
+    if (force) {
+      if (initialTheme !== null) doc.documentElement.setAttribute('data-theme', initialTheme);
+      else doc.documentElement.removeAttribute('data-theme');
+    }
   } else {
     doc.documentElement.setAttribute('data-theme', themeMode);
   }
+  const rmId = '__craft-preview-reduced-motion';
+  const existing = doc.getElementById(rmId);
+  if (reduceMotion) {
+    if (!existing && doc.head) {
+      const st = doc.createElement('style');
+      st.id = rmId;
+      st.textContent = '*,*::before,*::after{animation-duration:0.001ms!important;animation-iteration-count:1!important;transition-duration:0.001ms!important;scroll-behavior:auto!important}';
+      doc.head.appendChild(st);
+    }
+  } else if (existing) {
+    existing.remove();
+  }
 }
+
+rmBtn.setAttribute('aria-pressed', String(reduceMotion));
+rmBtn.onclick = () => {
+  reduceMotion = !reduceMotion;
+  localStorage.setItem('craft-board-rm', reduceMotion ? '1' : '0');
+  rmBtn.setAttribute('aria-pressed', String(reduceMotion));
+  applyTheme(false);
+};
 
 gridBtn.onclick = () => {
   showGrid = !showGrid;

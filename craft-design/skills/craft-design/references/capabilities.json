@@ -54,11 +54,13 @@
   {
     "id": "print",
     "when": "Documents for paper, PDF or diagrams",
-    "recommendation": "Use actual page dimensions, readable print typography and an appropriate diagram representation; distinguish browser verification from physical print proofing.",
+    "recommendation": "Use actual page dimensions, readable print typography and an appropriate diagram representation; export real vector PDFs (Fixed or Flow) and optional --grayscale-check previews via export.mjs --format pdf.",
     "details": [
       "references/print-and-diagrams.md"
     ],
-    "commands": []
+    "commands": [
+      "export.mjs"
+    ]
   },
   {
     "id": "components",
@@ -85,7 +87,7 @@
   {
     "id": "preview",
     "when": "An artifact can be shown or revised",
-    "recommendation": "preview.mjs serves only the intended artifact directory as a read-only viewing board with live reload and side-by-side width comparison on the canvas; a preview does not publish the work.",
+    "recommendation": "preview.mjs serves only the intended artifact directory as a read-only viewing board with live reload, design.json v2 (pages, sections, notes, layout guides), side-by-side width comparison, Click Inspector (Copy for agent), live Tokens & Contrast drawer, and declarative Tweaks drawer; a preview does not publish the work.",
     "details": [],
     "commands": [
       "preview.mjs"
@@ -106,21 +108,23 @@
   {
     "id": "tokens",
     "when": "Building or changing an HTML theme or exporting design tokens to production",
-    "recommendation": "tokens.mjs check tests literals, local project CSS (--project-css) and actual token effects; extract/sync share a theme across screens; import converts DTCG, Style Dictionary and plain JSON; export emits clean CSS, W3C DTCG JSON (roundtrip-compatible with import) or Tailwind v4 @theme inline.",
+    "recommendation": "tokens.mjs check tests literals, local project CSS (--project-css) and actual token effects; audit checks WCAG AA/AAA contrast and colorblind (CVD) status separation; extract/sync share a theme across screens; import converts W3C DTCG, portable ds-json v1, Style Dictionary and plain JSON; export emits CSS, W3C DTCG JSON, ds-json or Tailwind v4 @theme. Use export.mjs --format package to ship a standalone Design System Package with interactive preview.html.",
     "details": [],
     "commands": [
-      "tokens.mjs"
+      "tokens.mjs",
+      "export.mjs"
     ]
   },
   {
     "id": "delivery",
     "when": "Completing a task or refining existing work",
-    "recommendation": "Keep scope, editability and content (use --mode refine for local revisions). craft-guide.mjs writes large packets (>7.5 KB) to .craft-guide-packet.md alongside state by default (override path via --packet-file or pass --inline for full stdout; read .craft-guide-packet.md before acking next; auto-cleaned on READY/cancel). For multi-section pages, run verify.mjs --stage sketch (or --stage calibrate) early, use --only tokens for fast token-only reruns, then full verify.mjs at all affected widths together (--keep-history retains prior run subdirs). Errors, token warnings and unresolved reviews block passed (advisory hints do not). Report counts from the latest source-bound results and inspect overview-1440.png, overview-390.png, opening frames, state overviews, and flaggedStrips.",
+    "recommendation": "Keep scope, editability and content (use --mode refine for local revisions). craft-guide.mjs writes large packets (>7.5 KB) to .craft-guide-packet.md alongside state by default (override path via --packet-file or pass --inline for full stdout; read .craft-guide-packet.md before acking next; auto-cleaned on READY/cancel). For multi-section pages, run verify.mjs --stage sketch (or --stage calibrate) early, use --only tokens for fast token-only reruns, then full verify.mjs at all affected widths together (--keep-history retains prior run subdirs; verify.mjs also batch-verifies design.json). Errors, token warnings and unresolved reviews block passed (advisory hints do not). Report counts from the latest source-bound results and inspect overview-1440.png, overview-390.png, opening frames, state overviews, and flaggedStrips.",
     "details": [],
     "commands": [
       "craft-guide.mjs",
       "verify.mjs",
-      "guide-runtime.mjs"
+      "guide-runtime.mjs",
+      "export.mjs"
     ]
   }
 ]

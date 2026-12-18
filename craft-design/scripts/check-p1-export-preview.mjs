@@ -1,0 +1,406 @@
+#!/usr/bin/env node
+// P1 regression suite: portable ds-json v1, WCAG/CVD contrast audit, export.mjs
+// (package, Fixed/Flow PDF + grayscale-check, Hi-DPI @2x PNG, html-bundle, batch),
+// design.json v2 preview.mjs (pages, sections, notes, guides, Inspect, Tokens, Tweaks),
+// and batch verify.mjs design.json.
+
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { findBrowser, launchBrowser } from '../skills/craft-design/scripts/cdp.mjs';
+import { auditTokenContrast, exportTokens, importTokens } from '../skills/craft-design/scripts/tokens.mjs';
+import { exportHtmlBundle, exportPackage, exportPdf, exportPng, runExport } from '../skills/craft-design/scripts/export.mjs';
+import { verify } from '../skills/craft-design/scripts/verify.mjs';
+
+const plugin = join(dirname(fileURLToPath(import.meta.url)), '..');
+const skill = join(plugin, 'skills/craft-design');
+const scriptsDir = join(skill, 'scripts');
+const work = mkdtempSync(join(tmpdir(), 'craft-p1-test-'));
+
+function makeReadyState(statePath) {
+  const guideScript = join(scriptsDir, 'craft-guide.mjs');
+  const b = spawnSync(process.execPath, [guideScript, 'begin', '--state', statePath, '--mode', 'refine', '--no-guard'], { encoding: 'utf8' });
+  assert.equal(b.status, 0, 'begin --mode refine failed: ' + b.stderr);
+  return statePath;
+}
+
+try {
+  // 1. Portable ds-json v1 import -> CSS -> export ds-json roundtrip (Light, Dark, High-Contrast + aliases + @font-face).
+  {
+    const dsSource = {
+      version: 1,
+      color: {
+        themes: [
+          { id: 'light', name: 'Light' },
+          { id: 'dark', name: 'Dark' },
+          { id: 'high-contrast', name: 'High contrast' },
+        ],
+        tokens: [
+          { name: 'bg', value: { light: '#faf8f4', dark: '#141619', 'high-contrast': '#ffffff' }, usage: 'Page ground' },
+          { name: 'surface', value: { light: '#ffffff', dark: '#1d2126', 'high-contrast': '#ffffff' }, usage: 'Raised surface' },
+          { name: 'fg', value: { light: '#141619', dark: '#f2f4f7', 'high-contrast': '#000000' }, usage: 'Primary ink on bg and surface' },
+          { name: 'muted', value: { light: '#525866', dark: '#a6aebc', 'high-contrast': '#1a1a1a' }, usage: 'Secondary ink' },
+          { name: 'border', value: { light: '#757c8a', dark: '#7c8494', 'high-contrast': '#333333' }, usage: 'Interactive control border' },
+          { name: 'accent', value: { light: '#005a9c', dark: '#56b4e9', 'high-contrast': '#003d73' }, usage: 'Primary accent fill' },
+          { name: 'on-accent', value: { light: '#ffffff', dark: '#0b1015', 'high-contrast': '#ffffff' }, usage: 'Text on accent' },
+          { name: 'link', value: '{accent}', usage: 'Alias to accent' },
+          { name: 'success', value: { light: '#0072b2', dark: '#56b4e9', 'high-contrast': '#004c7a' }, usage: 'Okabe-Ito blue' },
+          { name: 'danger', value: { light: '#d55e00', dark: '#f08c4b', 'high-contrast': '#9e3800' }, usage: 'Okabe-Ito vermillion' },
+        ],
+      },
+      type: {
+        fonts: [{ family: 'BrandSans', file: 'BrandSans.woff2', weight: '400 700', style: 'normal' }],
+        families: { display: '"BrandSans", Georgia, serif', body: '"BrandSans", system-ui, sans-serif' },
+        groups: [{ name: 'Scale', family: 'body', styles: [{ name: 'hero', fontSize: '48px', lineHeight: 1.05, fontWeight: 700 }, { name: 'body', fontSize: '16px', lineHeight: 1.5, fontWeight: 400 }] }],
+      },
+      spacing: { tokens: [{ name: 'space-2', value: '8px' }, { name: 'space-4', value: '16px' }] },
+      radius: { tokens: [{ name: 'radius-sm', value: '4px' }, { name: 'radius-md', value: '10px' }] },
+      shadow: { tokens: [{ name: 'shadow-sm', value: { light: '0 2px 8px rgba(0,0,0,0.08)', dark: '0 2px 10px rgba(0,0,0,0.4)', 'high-contrast': 'none' } }] },
+    };
+
+    const imp = importTokens({ sources: [{ file: 'tokens.json', json: dsSource }], darkSelector: '[data-theme="dark"]' });
+    assert.equal(imp.warnings.length, 0, 'ds-json import emits 0 warnings');
+    assert.ok(imp.css.includes('@font-face') && imp.css.includes('fonts/BrandSans.woff2'), 'ds-json import emits @font-face');
+    assert.ok(imp.css.includes('--link: var(--accent);'), 'ds-json import resolves {alias} to var()');
+    assert.ok(imp.css.includes('[data-theme="dark"]') && imp.css.includes('[data-theme="high-contrast"]'), 'ds-json import preserves multi-theme scopes');
+    assert.ok(imp.extraThemes?.['high-contrast'] > 0, 'ds-json import reports extraThemes.high-contrast');
+
+    const dsCssFile = join(work, 'ds-roundtrip.css');
+    writeFileSync(dsCssFile, imp.css);
+    const reExport = exportTokens(dsCssFile, { format: 'ds-json' });
+    assert.equal(reExport.json.version, 1);
+    assert.deepEqual(reExport.json.color.themes.map(t => t.id), ['light', 'dark', 'high-contrast']);
+    const linkTok = reExport.json.color.tokens.find(t => t.name === 'link');
+    assert.ok(linkTok && (linkTok.value === '{accent}' || linkTok.value?.light === '{accent}'), 'ds-json export preserves {alias}');
+    assert.ok(reExport.json.spacing?.tokens?.length >= 2 && reExport.json.radius?.tokens?.length >= 2, 'ds-json export preserves spacing & radius');
+
+    // Re-import exported ds-json cleanly.
+    const imp2 = importTokens({ sources: [{ file: 're.json', json: reExport.json }], darkSelector: '[data-theme="dark"]' });
+    assert.equal(imp2.warnings.length, 0, 'roundtripped ds-json imports with 0 warnings');
+
+    // 2. Contrast & Colorblind (CVD) audit: Okabe-Ito passes cleanly; collapsing red/green triggers CVD advisory.
+    const okAudit = auditTokenContrast(dsCssFile);
+    assert.equal(okAudit.passed, true, 'Okabe-Ito 3-theme system passes WCAG AA & HC AAA: ' + JSON.stringify(okAudit.themes.map(t => t.failingPairs)));
+    assert.equal(okAudit.cvdWarningCount, 0, 'Okabe-Ito blue/vermillion triggers 0 CVD warnings');
+
+    const badCvdCss = join(work, 'bad-cvd.css');
+    writeFileSync(badCvdCss, `:root { --bg: #ffffff; --fg: #999999; --success: #4a9e3f; --danger: #b5452a; }\n`);
+    const badAudit = auditTokenContrast(badCvdCss);
+    assert.equal(badAudit.passed, false, 'low-contrast --fg fails audit');
+    assert.ok(badAudit.cvdWarningCount > 0, 'similar-luminance red/green collapses under protanopia/deuteranopia and emits CVD warning');
+  }
+
+  // Build realistic fixture workspace for package, PDF, PNG, html-bundle, preview, and batch verify tests.
+  const projDir = join(work, 'studio-site');
+  mkdirSync(join(projDir, 'img'), { recursive: true });
+  mkdirSync(join(projDir, 'components/Cover'), { recursive: true });
+  mkdirSync(join(projDir, 'components/Chip'), { recursive: true });
+  writeFileSync(join(projDir, 'img/mark.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"><rect width="64" height="64" rx="12" fill="#183a2c"/><circle cx="32" cy="32" r="14" fill="#d4a353"/></svg>');
+  const sharedTokensCss = `:root {
+  --bg: #f6f3ec;
+  --surface: #ffffff;
+  --surface-2: #ede8dc;
+  --fg: #141917;
+  --muted: #4b5550;
+  --border: #6f7773;
+  --accent: #183a2c;
+  --accent-on: #ffffff;
+  --font-display: Georgia, serif;
+  --font-body: system-ui, -apple-system, sans-serif;
+  --text-hero: 42px;
+  --text-body: 16px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --radius-md: 8px;
+}
+[data-theme="dark"] {
+  --bg: #121614;
+  --surface: #1b221f;
+  --surface-2: #242e2a;
+  --fg: #eef2ef;
+  --muted: #a6b2ac;
+  --border: #76857e;
+  --accent: #68c499;
+  --accent-on: #0c1712;
+}
+[data-theme="high-contrast"] {
+  --bg: #ffffff;
+  --fg: #000000;
+  --surface: #ffffff;
+  --surface-2: #f4f4f4;
+  --muted: #1a1a1a;
+  --border: #333333;
+  --accent: #000000;
+  --accent-on: #ffffff;
+}
+`;
+  writeFileSync(join(projDir, 'tokens.css'), sharedTokensCss);
+  writeFileSync(join(projDir, 'components/Cover/preview.html'), '<!-- @dsCard height=288 -->\n<!doctype html><html><head><link rel="stylesheet" href="../../tokens.css"><style>body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-display);padding:32px}</style></head><body><h1>Studio Cover</h1></body></html>');
+  writeFileSync(join(projDir, 'components/Chip/preview.html'), '<!-- @dsCard group="Status" height=64 -->\n<!doctype html><html><head><link rel="stylesheet" href="../../tokens.css"><style>body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font-family:var(--font-body)}.chip{display:inline-block;padding:4px 10px;border:1px solid var(--border);border-radius:var(--radius-md)}</style></head><body><span class="chip">Verified</span></body></html>');
+
+  const pageA = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="craft-tweaks" content='[{"id":"accent","label":"Accent","type":"color","target":"--accent"},{"id":"radius","label":"Radius","type":"range","target":"--radius-md","min":0,"max":24,"step":2,"unit":"px"}]'>
+<title>Studio Landing</title>
+<style>/* tokens:start */
+${sharedTokensCss}
+/* tokens:end */
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: var(--text-body); line-height: 1.5; }
+main { max-width: 960px; margin: 0 auto; padding: var(--space-6); }
+.card { background: var(--surface); border: 1.5px solid var(--border); border-radius: var(--radius-md); padding: var(--space-6); display: grid; gap: var(--space-4); }
+h1 { margin: 0; font-family: var(--font-display); font-size: var(--text-hero); line-height: 1.1; }
+p { margin: 0; color: var(--muted); }
+.cta { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 120px; padding: 10px 18px; border-radius: var(--radius-md); border: 1.5px solid var(--accent); background: var(--accent); color: var(--accent-on); font-weight: 600; text-decoration: none; cursor: pointer; }
+.meta { background: var(--surface-2); padding: var(--space-4); border-radius: var(--radius-md); }
+</style>
+</head>
+<body>
+<main>
+  <section class="card" data-craft-id="hero-card">
+    <img src="img/mark.svg" width="48" height="48" alt="Studio mark">
+    <h1 data-craft-id="hero-title">Studio Artifact</h1>
+    <p data-craft-id="hero-lead">Real tokens, multi-theme contrast, and deterministic export.</p>
+    <div class="meta">Secondary surface check</div>
+    <div><button type="button" class="cta" data-craft-id="primary-cta" data-theme-toggle id="btn-theme">Switch Theme</button></div>
+  </section>
+</main>
+<script>
+document.getElementById('btn-theme').onclick = () => {
+  const h = document.documentElement;
+  h.setAttribute('data-theme', h.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+};
+</script>
+</body>
+</html>`;
+  const pageB = pageA.replace('Studio Artifact', 'Second Screen').replace('Studio Landing', 'Studio Details');
+  writeFileSync(join(projDir, 'index.html'), pageA);
+  writeFileSync(join(projDir, 'detail.html'), pageB);
+
+  const designManifest = {
+    version: 2,
+    title: 'Studio Design Canvas',
+    tokens: 'tokens.css',
+    pages: [
+      { id: 'main', name: 'Main Flows' },
+      { id: 'alt', name: 'Archive' },
+    ],
+    sections: [
+      { id: 'sec-hero', name: 'Landing & Detail', x: -40, y: -40, w: 1860, h: 980, page: 'main' },
+    ],
+    notes: [
+      { id: 'n-title', kind: 'title1', text: 'Core Screens', x: 0, y: -120, page: 'main' },
+      { id: 'n-sticky', kind: 'sticky', text: 'Check high-contrast borders', x: 1520, y: 40, w: 220, page: 'main' },
+    ],
+    artboards: [
+      { id: 'landing-desktop', title: 'Landing Desktop', file: 'index.html', width: 800, height: 600, x: 0, y: 0, page: 'main', print: 'fixed', guides: [{ kind: 'columns', count: 12, gutter: 16, margin: 24 }] },
+      { id: 'detail-desktop', title: 'Detail Desktop', file: 'detail.html', width: 800, height: 600, x: 880, y: 0, page: 'main', print: 'fixed' },
+    ],
+    exports: [
+      { format: 'package', out: 'dist/ds-pkg', name: 'Studio System' },
+      { format: 'html-bundle', out: 'dist/bundle', file: 'index.html' },
+    ],
+  };
+  const manifestPath = join(projDir, 'design.json');
+  writeFileSync(manifestPath, JSON.stringify(designManifest, null, 2));
+
+  // 3. Standalone Design System Package export (--format package).
+  {
+    const pkgDir = join(work, 'out-pkg');
+    const pkgRes = exportPackage(manifestPath, { outDir: pkgDir, name: 'Studio System' });
+    assert.equal(pkgRes.format, 'package');
+    for (const f of ['tokens.css', 'tokens.json', 'tokens.dtcg.json', 'theme.tailwind.css', 'README.md', 'preview.html', 'manifest.json']) {
+      assert.ok(existsSync(join(pkgDir, f)), `package includes ${f}`);
+    }
+    assert.equal(pkgRes.manifest.manifestVersion, 3);
+    assert.equal(pkgRes.manifest.cover, 'components/Cover/preview.html', 'package mounts Cover/preview.html automatically');
+    assert.equal(pkgRes.manifest.components.length, 1, 'package indexes authored Chip component preview');
+    assert.equal(pkgRes.manifest.components[0].name, 'Chip');
+    assert.equal(pkgRes.manifest.contrastAudit.passed, true, 'package contrast audit passes');
+    assert.ok(readFileSync(join(pkgDir, 'README.md'), 'utf8').includes('Computed WCAG contrast'), 'README contains computed contrast matrix');
+  }
+
+  // 4. Standalone HTML bundle export (--format html-bundle) + design.json batch exports[] runner.
+  {
+    const bundleDir = join(work, 'out-bundle');
+    const bRes = exportHtmlBundle(join(projDir, 'index.html'), { outDir: bundleDir });
+    assert.ok(bRes.files.includes('index.html') && bRes.files.includes('img/mark.svg') && bRes.files.includes('tokens.css'), 'html-bundle copies HTML, local SVG, and tokens.css');
+    const batchRes = await runExport([manifestPath]);
+    assert.equal(batchRes.exitCode, 0);
+    assert.equal(batchRes.result.exports.length, 2, 'design.json exports[] runs all declared targets');
+    assert.ok(existsSync(join(projDir, 'dist/ds-pkg/preview.html')), 'batch export created package preview.html');
+    assert.ok(existsSync(join(projDir, 'dist/bundle/img/mark.svg')), 'batch export created html-bundle');
+  }
+
+  // Browser tests: PDF (Fixed, Combined Multi-page, Flow + Grayscale check), Hi-DPI @2x PNG, preview.mjs v2 UI, and batch verify.mjs design.json.
+  if (process.env.CI || !findBrowser()) {
+    console.log('P1 browser checks skipped: browser unavailable or CI');
+  } else {
+    const browser = await launchBrowser({ prefix: 'craft-p1-browser-' });
+    try {
+      // 5. Fixed single-page PDF + --grayscale-check.
+      const fixedPdf = join(work, 'fixed.pdf');
+      const fixedRes = await exportPdf(join(projDir, 'index.html'), {
+        outPath: fixedPdf, printMode: 'fixed', width: 800, height: 600, grayscaleCheck: true,
+      }, browser);
+      assert.equal(readFileSync(fixedPdf).subarray(0, 5).toString('ascii'), '%PDF-', 'fixed PDF has valid %PDF- magic header');
+      assert.ok(fixedRes.bytes > 1000, 'fixed PDF is non-empty');
+      assert.ok(fixedRes.grayscalePng && existsSync(fixedRes.grayscalePng), 'grayscale check PNG written');
+      assert.equal(readFileSync(fixedRes.grayscalePng).subarray(1, 4).toString('ascii'), 'PNG', 'grayscale check is valid PNG');
+
+      // 6. Combined multi-artboard PDF from design.json.
+      const comboPdf = join(work, 'combined.pdf');
+      const comboRes = await exportPdf(manifestPath, { outPath: comboPdf }, browser);
+      assert.equal(comboRes.combined, true);
+      assert.equal(comboRes.pages, 2);
+      assert.equal(readFileSync(comboPdf).subarray(0, 5).toString('ascii'), '%PDF-', 'combined multi-page PDF has valid %PDF- header');
+
+      // 7. Flow A4 PDF.
+      const flowPdf = join(work, 'flow-a4.pdf');
+      await exportPdf(join(projDir, 'index.html'), { outPath: flowPdf, paper: 'a4', printMode: 'flow' }, browser);
+      assert.equal(readFileSync(flowPdf).subarray(0, 5).toString('ascii'), '%PDF-', 'flow A4 PDF has valid %PDF- header');
+
+      // 8. Hi-DPI @2x PNG export verifies exact 2x pixel dimensions in PNG IHDR.
+      const hidpiPng = join(work, 'hero@2x.png');
+      const pngRes = await exportPng(join(projDir, 'index.html'), { outPath: hidpiPng, width: 800, height: 600, scale: 2 }, browser);
+      const pngBuf = readFileSync(hidpiPng);
+      assert.equal(pngBuf.subarray(1, 4).toString('ascii'), 'PNG');
+      assert.equal(pngBuf.readUInt32BE(16), 1600, '@2x PNG width is exact 1600px');
+      assert.equal(pngBuf.readUInt32BE(20), 1200, '@2x PNG height is exact 1200px');
+      assert.equal(pngRes.width, 1600);
+
+      // 9. Package preview.html renders cleanly in Chromium & switches themes live.
+      const pkgPreviewUrl = pathToFileURL(join(work, 'out-pkg/preview.html')).href;
+      const pPage = await browser.openPage();
+      try {
+        await pPage.send('Page.enable');
+        const loaded = pPage.once('Page.loadEventFired', 15000);
+        await pPage.send('Page.navigate', { url: pkgPreviewUrl });
+        await loaded.catch(() => {});
+        const res = await pPage.send('Runtime.evaluate', {
+          expression: `(() => {
+            const hcBtn = document.querySelector('[data-set-theme="high-contrast"]');
+            if (hcBtn) hcBtn.click();
+            return {
+              swatches: document.querySelectorAll('.ds-swatch').length,
+              coverFrame: Boolean(document.querySelector('.ds-cover-frame iframe')),
+              compCards: document.querySelectorAll('.ds-comp-card').length,
+              themeAfterClick: document.documentElement.getAttribute('data-theme'),
+            };
+          })()`,
+          returnByValue: true,
+        });
+        const v = res.result.value;
+        assert.ok(v.swatches >= 8, `preview.html renders color swatches (${v.swatches})`);
+        assert.equal(v.coverFrame, true, 'preview.html mounts Cover iframe');
+        assert.equal(v.compCards, 1, 'preview.html mounts Chip component preview');
+        assert.equal(v.themeAfterClick, 'high-contrast', 'preview.html theme button switches to high-contrast');
+      } finally {
+        await pPage.close();
+      }
+
+      // 10. Live preview.mjs v2: pages, sections, notes, guides, Click Inspector, Tokens & Contrast drawer, Tweaks drawer.
+      const previewProc = spawn(process.execPath, [join(scriptsDir, 'preview.mjs'), projDir, '--port', '4291'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let previewUrl = null;
+      await new Promise((ok, fail) => {
+        const timer = setTimeout(() => fail(new Error('preview.mjs failed to start within 8s')), 8000);
+        previewProc.stdout.on('data', chunk => {
+          const m = chunk.toString().match(/http:\/\/127\.0\.0\.1:\d+\//);
+          if (m) { previewUrl = m[0]; clearTimeout(timer); ok(); }
+        });
+        previewProc.on('exit', code => { clearTimeout(timer); fail(new Error('preview.mjs exited early: ' + code)); });
+      });
+      try {
+        const apiBoard = await (await fetch(previewUrl + 'api/board')).json();
+        assert.equal(apiBoard.version, 2);
+        assert.equal(apiBoard.pages.length, 2);
+        assert.equal(apiBoard.sections.length, 1);
+        assert.equal(apiBoard.notes.length, 2);
+        assert.equal(apiBoard.artboards[0].guides.length, 1);
+
+        const viewHtml = await (await fetch(previewUrl + 'view/index.html')).text();
+        assert.ok(viewHtml.includes('high-contrast') && viewHtml.includes('btn-reduced-motion'), '/view/ toolbar has High Contrast & Reduce Motion');
+
+        const page = await browser.openPage();
+        try {
+          await page.send('Page.enable');
+          const loaded = page.once('Page.loadEventFired', 15000);
+          await page.send('Page.navigate', { url: previewUrl });
+          await loaded.catch(() => {});
+          await new Promise(ok => setTimeout(ok, 450));
+          const uiCheck = await page.send('Runtime.evaluate', {
+            expression: `(() => {
+              const pagesShown = !document.getElementById('pages-bar').hidden;
+              const secCount = document.querySelectorAll('.canvas-section').length;
+              const noteCount = document.querySelectorAll('.canvas-note-title1, .canvas-note-sticky').length;
+              // Toggle Tokens drawer
+              document.getElementById('btn-tokens').click();
+              const tokensText = document.getElementById('tokens-drawer').innerText;
+              // Toggle Tweaks drawer & change --radius-md
+              document.getElementById('btn-tweaks').click();
+              const rangeInput = document.querySelector('#tweaks-drawer input[type="range"]');
+              let radiusAfter = null;
+              if (rangeInput) {
+                rangeInput.value = '20';
+                rangeInput.dispatchEvent(new Event('input', { bubbles: true }));
+                const doc0 = document.querySelector('.board iframe')?.contentDocument;
+                radiusAfter = doc0?.documentElement?.style?.getPropertyValue('--radius-md')?.trim() ?? null;
+              }
+              // Toggle Inspect mode and click h1 inside first board
+              document.getElementById('btn-inspect').click();
+              const h1 = document.querySelector('.board iframe')?.contentDocument?.querySelector('h1');
+              if (h1) h1.click();
+              const inspHidden = document.getElementById('inspector-drawer').hidden;
+              const inspText = document.getElementById('inspector-drawer').innerText;
+              return { pagesShown, secCount, noteCount, tokensText, radiusAfter, inspHidden, inspText };
+            })()`,
+            returnByValue: true,
+          });
+          const u = uiCheck.result.value;
+          assert.equal(u.pagesShown, true, 'pages bar visible for design.json v2');
+          assert.equal(u.secCount, 1, 'canvas section rendered');
+          assert.equal(u.noteCount, 2, 'title1 & sticky notes rendered');
+          assert.ok(u.tokensText.includes('Good contrast'), 'Tokens & Contrast drawer computes live contrast');
+          assert.equal(u.radiusAfter, '20px', 'Tweaks drawer mutates --radius-md live');
+          assert.equal(u.inspHidden, false, 'Click Inspector opens on element click');
+          assert.ok(u.inspText.includes('hero-title') && u.inspText.includes('Copy for agent'), 'Inspector shows data-craft-id and Copy for agent');
+        } finally {
+          await page.close();
+        }
+      } finally {
+        previewProc.kill('SIGTERM');
+      }
+    } finally {
+      await browser.close();
+    }
+
+    // 11. Batch verify.mjs design.json verifies all artboards in one Chromium run.
+    const statePath = makeReadyState(join(projDir, '.craft-guide.json'));
+    let rawBatch = '';
+    const origLog = console.log;
+    console.log = v => { rawBatch = String(v); };
+    let batchStatus;
+    try {
+      batchStatus = await verify([manifestPath, '--state', statePath, '--wait', '0']);
+    } finally {
+      console.log = origLog;
+    }
+    assert.equal(batchStatus, 0, 'batch verify.mjs design.json passes cleanly: ' + rawBatch);
+    const batchData = JSON.parse(rawBatch);
+    assert.equal(batchData.mode, 'batch');
+    assert.equal(batchData.passed, true);
+    assert.equal(batchData.counts.artboards, 2);
+    assert.equal(batchData.counts.passedArtboards, 2);
+    assert.ok(existsSync(batchData.report), 'batch summary.json written to disk');
+  }
+
+  console.log('P1 export, ds-json, CVD audit, preview v2, and batch verify checks passed');
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}

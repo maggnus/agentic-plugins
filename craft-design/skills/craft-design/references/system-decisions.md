@@ -67,12 +67,12 @@ every simple artifact or equate a clean scenario report with visual quality.
 
 `craft-design` bridges exploration and production code through one shared token contract—no hand conversion or guessed token names:
 
-1. **Ingest:** import W3C Design Tokens (DTCG), Style Dictionary or plain JSON into a theme (`tokens.mjs import … --out tokens.css`), or inspect/bind an existing repository stylesheet directly with `--project-css` (for both `tokens.mjs check` and `verify.mjs`).
-2. **Synchronize across screens:** keep one `tokens.css` as the source of truth across related HTML artifacts via `tokens.mjs sync tokens.css screen1.html screen2.html`, render brand specs with `brand-kit.mjs`, and inspect paired frames live in `preview.mjs` (using `design.json` for multi-screen boards).
-3. **Export to production:** once verified, emit production-ready artifacts directly from the verified HTML or `tokens.css` with `tokens.mjs export <source> --format <css|dtcg|tailwind-v4> [--out FILE] [--project-css]`:
-   - `css` — deterministic standalone `:root` and `[data-theme="dark"]` / `[data-theme="light"]` tokens;
-   - `dtcg` — W3C Design Tokens JSON (`$value`, `$type`, dark mode in `$extensions["craft-design"].modes.dark`) that round-trips cleanly back through `tokens.mjs import`;
-   - `tailwind-v4` — `:root` / `[data-theme="dark"]` theme tokens plus `@theme inline { ... }` mapped to Tailwind v4 namespaces (`--color-*`, `--font-*`, `--radius-*`, `--spacing-*`, `--shadow-*`) for direct drop-in use in Tailwind v4 / Next / Nuxt / Vite projects.
+1. **Ingest:** import W3C Design Tokens (DTCG), portable `ds-json` v1 (`tokens.json`), Style Dictionary or plain JSON into a theme (`tokens.mjs import … --out tokens.css`), or inspect/bind an existing repository stylesheet directly with `--project-css` (for `tokens.mjs check`, `tokens.mjs audit`, and `verify.mjs`).
+2. **Synchronize & inspect across screens:** keep one `tokens.css` as the source of truth across related HTML artifacts via `tokens.mjs sync tokens.css screen1.html screen2.html`, verify WCAG AA/AAA + colorblind (CVD) status separation via `tokens.mjs audit`, render brand specs with `brand-kit.mjs`, inspect multi-screen `design.json` v2 canvases live in `preview.mjs` (`pages`, `sections`, `notes`, layout `guides`, Click Inspector, live Tokens & Contrast drawer, declarative Tweaks), and batch-verify all artboards in one Chromium session via `verify.mjs design.json --state STATE`.
+3. **Export to production & deliverables:** once verified, emit production token artifacts with `tokens.mjs export <source> --format <css|dtcg|ds-json|tailwind-v4> [--out FILE] [--project-css]` OR build complete deliverables with `export.mjs`:
+   - `tokens.mjs export`: `css` (`:root` + `[data-theme="*"]`), `dtcg` (W3C DTCG JSON with `modes.*`, roundtrip-compatible with `import`), `ds-json` (portable `version: 1` list-based `tokens.json`), and `tailwind-v4` (`@theme` / `@theme inline`).
+   - `export.mjs --format package --out <dir>`: standalone Design System Package (`tokens.css`, `tokens.json`, `tokens.dtcg.json`, `theme.tailwind.css`, `README.md` with computed contrast matrix, `manifest.json`, and deterministic interactive `preview.html` with live theme switcher + colorblind simulator, automatically mounting `components/Cover/preview.html` and authored component previews when present).
+   - `export.mjs --format pdf|png|html-bundle`: real Chromium vector PDF (Fixed or Flow + optional `--grayscale-check` PNG), Hi-DPI `@1x/@2x/@3x` PNGs, standalone HTML bundles, or batch `design.json` `exports[]` execution.
 
 ## Learn from confirmed changes
 

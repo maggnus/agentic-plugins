@@ -41,7 +41,7 @@ Before coding, write the **Two-Pass Adversarial Uniqueness Gate** in `charter.md
 
 Write inside the user-named directory or `design/<slug>/index.html`. Keep scratch out of source; never edit `library/`; do not commit or publish without authorization.
 
-- **Preview:** `node <skill>/scripts/preview.mjs design/<slug> --port 4178` (`/` board, `/view/<path>`, `/raw/<path>`).
+- **Preview:** `node <skill>/scripts/preview.mjs design/<slug> --port 4178` (`/` board with `design.json` v2 pages/sections/notes/guides + Inspect/Tokens/Tweaks drawers, `/view/<path>`, `/raw/<path>`).
 - **Import images:** transfer & optimize host-generated images (e.g. from sandboxed `image-generator` dirs) into `<artifact-dir>/img/` (appends `img/` automatically):
   ```sh
   node <skill>/scripts/images.mjs import <source-file> <artifact-dir> [--name <stem>] [--max 1600] [--format jpg|webp|keep]
@@ -62,4 +62,4 @@ Build multi-section pages in **two stages**:
 
 Open **`overview-1440.png`**, **`overview-390.png`**, **`frame-1440-s1.png`**, **`frame-390-s1.png`** (plus `overview-dark-*.png` / `overview-tabs.png` if generated), plus **only** strips in `flaggedStrips` from `verify.mjs` or any suspect overview band — never blindly open 20–50 clean strips. Apply the 6-step art-director critique in `charter-craft.md` (starting with the Inspiration Folder Test). `errors`, `tokenWarnings`, and `unresolvedReviews` block exit 0 (exceptions need `--resolutions FILE` with `sourceSha256`, `selector`, `width`); `advisory` never blocks. Re-run `verify.mjs` after any edit. No browser = `incomplete`.
 
-Read `<skill>/references/inspection.md` on demand. Tools: `inspect.mjs`, `tokens.mjs`, `shot.mjs`, `images.mjs`, `brand-kit.mjs`. Tokens: `import`/`--project-css` → `sync` → `export --format css|dtcg|tailwind-v4`.
+Read `<skill>/references/inspection.md` on demand. Tools: `inspect.mjs`, `tokens.mjs`, `shot.mjs`, `images.mjs`, `brand-kit.mjs`, `export.mjs`. Tokens: `import`/`--project-css` → `audit` → `sync` → `export --format css|dtcg|ds-json|tailwind-v4`. Deliver standalone Design System Packages, Fixed/Flow PDFs (`--grayscale-check`), Hi-DPI `@2x/@3x` PNGs, or HTML bundles via `export.mjs` (and batch-verify `design.json` via `verify.mjs design.json`).

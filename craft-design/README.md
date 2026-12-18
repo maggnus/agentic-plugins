@@ -155,15 +155,23 @@ tiered visual inspection (`overview-1440.png`, `overview-390.png`, opening frame
 dark/tab overviews, and `flaggedStrips`).
 
 `scripts/preview.mjs` serves a dependency-free read-only live preview board bound to
-`127.0.0.1` (paired widths or `design.json`, pan/zoom, `8px` grid, live reload, `/view/<file>`).
-`scripts/shot.mjs` captures exact viewports; `scripts/inspect.mjs` adds structured render
-findings (`--fit`, `--strict`, `--contract`, `--scenario`, `--mode desktop`; see
-[render inspection](skills/craft-design/references/inspection.md)). `scripts/tokens.mjs`
-closes the design-system loop (`import`, `check --project-css --out`, `extract`, `sync`,
-`export --format css|dtcg|tailwind-v4`). `scripts/images.mjs` localizes licensed
-Wikimedia/Openverse photos and imports/optimizes host-generated images (`images.mjs import`)
-into `img/` with `img/CREDITS.md`; `scripts/brand-kit.mjs` renders a brand-kit page from
-`brand.json`.
+`127.0.0.1` (paired widths or `design.json` v2 with `pages`, `sections`, `notes`, and per-artboard
+layout `guides`, pan/zoom, `8px` grid, High Contrast & Reduce Motion toggles, Click Inspector with
+one-click "Copy for agent", live Tokens & Contrast drawer, declarative Tweaks drawer, live reload,
+and `/view/<file>`). `scripts/shot.mjs` captures exact viewports; `scripts/inspect.mjs` adds
+structured render findings (`--fit`, `--strict`, `--contract`, `--scenario`, `--theme`,
+`--high-contrast`, `--reduced-motion`, `--mode desktop`; see
+[render inspection](skills/craft-design/references/inspection.md)). `scripts/tokens.mjs` closes
+the design-system loop (`import` DTCG / portable `ds-json` v1 / Style Dictionary / plain JSON,
+`check --project-css --out`, `audit` WCAG AA/AAA + colorblind CVD check, `extract`, `sync`,
+`export --format css|dtcg|ds-json|tailwind-v4`). `scripts/export.mjs` emits standalone Design
+System Packages (`--format package` with interactive `preview.html` and optional `Cover`),
+Chromium vector PDFs (`--format pdf` Fixed or Flow + `--grayscale-check`), Hi-DPI `@1x/@2x/@3x`
+PNGs (`--format png`), standalone HTML bundles (`--format html-bundle`), or batch `design.json`
+`exports[]` runs. `verify.mjs` also accepts `design.json` to batch-verify all artboards in one
+shared Chromium session. `scripts/images.mjs` localizes licensed Wikimedia/Openverse photos and
+imports/optimizes host-generated images (`images.mjs import`) into `img/` with `img/CREDITS.md`;
+`scripts/brand-kit.mjs` renders a brand-kit page from `brand.json`.
 
 Requirements: Node.js 22 or newer; a Chromium-family browser for screenshots; network
 access for image search.

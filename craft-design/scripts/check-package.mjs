@@ -401,6 +401,7 @@ execFileSync(process.execPath, ['--check', join(plugin, 'scripts/sync-library.mj
 // Run the 6 independent child test suites in parallel (bounded concurrency = 4; longest first).
 const childSuites = [
   'check-review-fixes.mjs',
+  'check-p1-export-preview.mjs',
   'check-contract.mjs',
   'check-inspection.mjs',
   'check-guide.mjs',
