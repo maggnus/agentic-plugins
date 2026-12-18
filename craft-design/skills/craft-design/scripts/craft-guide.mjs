@@ -426,7 +426,9 @@ function craftFilesForEntry(row, regime = null) {
   // explicitly required by the selected entry.
   const coreCraft = usePublicationHierarchy
     ? ['anti-ai-slop', 'typography-hierarchy-editorial']
-    : ['anti-ai-slop'];
+    : regime === 'editorial'
+      ? ['anti-ai-slop', 'composition']
+      : ['anti-ai-slop'];
   let finalNames = [...new Set([...coreCraft, ...existing])];
   if (usePublicationHierarchy) {
     finalNames = finalNames.filter(n => n !== 'typography-hierarchy');
@@ -933,7 +935,7 @@ function readyOutput(state, statePath = null) {
   return 'READY. Delivered and acknowledged: core briefing, capability map, and targeted detail packets' + (row ? `, plus ${row.path}${deliveredSecs.length ? ` (sections: ${deliveredSecs.join(', ')})` : ''} and its craft files` : '') + (sysId ? `, plus design-system ${sysId} (${sysFiles.join(', ') || 'DESIGN.md, tokens.css'})` : '') + '. Route recorded. Not delivered automatically: ' + (row ? `the other files of ${folder} (remaining sections, references, templates, examples)` : 'unselected library sections/examples') + (sysId ? '' : ' and external brand files') + '. Read those the task needs before authoring' + (row ? '; ' + guideCommand('read', '--path', folder, ...stateFlags) + ' lists the entry files' + (hasSectionsDir ? ' (or batch extra sections with ' + guideCommand('read', '--path', folder + 'sections/', '--pick', '01,02', ...stateFlags) + ')' : '') : '') + '. Build within scope, ' + visualHint;
 }
 
-const formatCatalogRow = r => `${r.kind} ${r.id} ${[r.mode, r.platform, r.scenario].filter(Boolean).join('/')}: ${r.kind === 'direction' ? r.summary : r.summary.slice(0, 180)}`;
+const formatCatalogRow = r => `${r.kind} ${r.id} ${[r.mode, r.platform, r.scenario].filter(Boolean).join('/')}: ${r.summary.slice(0, r.kind === 'direction' ? 120 : 110)}`;
 
 function formatAllDirections() {
   const dirs = catalog().filter(r => r.kind === 'direction');
@@ -1177,7 +1179,7 @@ export function main(argv) {
     const p = guide.pages[state.acknowledged];
     const nextCmd = guideCommand('next', '--state', path, '--receipt', state.pending, ...mFlags);
     const compactNextCmd = guideCommand('next', '--state', path, '--receipt', '<TOKEN_FROM_PACKET_FILE>', ...mFlags);
-    const fullText = `CRAFT GUIDE ${state.acknowledged + 1}/${guide.pages.length} | ${p.source} ${p.part}/${p.total}\n${p.body}\nEND PACKET. Receipt: ${state.pending}\nNext: ${nextCmd}\nOne packet per tool call; retain the whole output (at least 4500 output tokens).`;
+    const fullText = `CRAFT GUIDE ${state.acknowledged + 1}/${guide.pages.length} | ${p.source} ${p.part}/${p.total}\n${p.body}\nEND PACKET. Receipt: ${state.pending}\nNext: ${nextCmd}\nOne packet per tool call.`;
     emitPacket({
       statePath: path,
       packetMode: effectiveMode,
@@ -1209,6 +1211,7 @@ export function main(argv) {
       header: 'BASE COMPLETE | choose route',
       sources: [state.beginQuery ? 'catalog-matches' : 'library/directions.md', 'route-prompt'],
       nextLine: `Next: ${decideCmd}`,
+      clearStale: true,
     });
   } else if (state.phase === 'cancelled') {
     removePacketFile(path);

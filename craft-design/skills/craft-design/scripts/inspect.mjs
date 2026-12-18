@@ -883,7 +883,9 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
       if (elBg[3] < 0.92) continue;
       const elL = oklabL(elBg);
       const structKey = el.localName + '|' + [...el.classList].sort().join('.');
-      if (bleedCount < 3 && r.height >= 38 && !bleedKeys.has(structKey)) {
+      if (bleedCount < 3 && r.height >= 38 && !bleedKeys.has(structKey) &&
+          !(el.matches('button, input, select, textarea, a, label, summary, [role="button"], [role="tab"], [role="switch"]') ||
+            el.closest('button, a, label'))) {
         const rgbDiffDoc = Math.abs(elBg[0] - docBg[0]) + Math.abs(elBg[1] - docBg[1]) + Math.abs(elBg[2] - docBg[2]);
         if (Math.abs(elL - docL) < 0.008 && rgbDiffDoc < 6) {
           let surfaceParent = null;
@@ -1021,6 +1023,62 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
             reportedGroups.add(target);
             addAdvisory('competing-solid-actions', target, 'Multiple solid high-contrast action buttons appear in the same group; keep at most one solid CTA and outline secondary/destructive buttons.');
             competingCount++;
+          }
+        }
+      }
+    }
+    // Anti-wireframe craft advisories (non-blocking).
+    if (!highContrast) {
+      if (innerWidth >= 1024) {
+        const borderedHeroBoxes = [];
+        for (const el of document.querySelectorAll('div, section, article, aside, form, nav, button, a, input, svg')) {
+          if (!visible(el) || el.matches('tr, td, th, table, thead, tbody')) continue;
+          const r = el.getBoundingClientRect();
+          if (r.top + scrollY >= 900 || r.width < 60 || r.height < 28) continue;
+          const es = style(el);
+          if (es.boxShadow !== 'none' || es.backgroundImage !== 'none') continue;
+          const fourSides = ['Top', 'Right', 'Bottom', 'Left'].every(side => {
+            const bw = parseFloat(es['border' + side + 'Width']) || 0;
+            if (bw < 1 || es['border' + side + 'Style'] === 'none') return false;
+            return colour(es['border' + side + 'Color'])[3] >= 0.4;
+          });
+          if (fourSides) borderedHeroBoxes.push(el);
+        }
+        if (borderedHeroBoxes.length >= 6) {
+          addAdvisory('border-box-soup', borderedHeroBoxes[0], `Opening desktop viewport stacks ${borderedHeroBoxes.length} flat 4-sided bordered boxes with no elevation or surface texture; replace nested borders with tonal separation, whitespace, or craft depth.`, { count: borderedHeroBoxes.length });
+        }
+        const docH = Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0);
+        if (docH >= 1400) {
+          const hasVisibleImg = [...document.querySelectorAll('img, picture, video, canvas')].some(n => visible(n) && n.getBoundingClientRect().width >= 80 && n.getBoundingClientRect().height >= 60);
+          let hasShadow = false, hasGradOrPattern = Boolean(document.querySelector('svg pattern, svg linearGradient, svg radialGradient'));
+          const nonZeroRadii = new Set();
+          for (const el of document.querySelectorAll('body, main, header, section, article, div, aside, footer, button, a')) {
+            if (!visible(el)) continue;
+            const es = style(el);
+            if (es.boxShadow !== 'none') hasShadow = true;
+            if (es.backgroundImage !== 'none' && /(?:gradient|url\()/i.test(es.backgroundImage)) hasGradOrPattern = true;
+            const rad = parseFloat(es.borderTopLeftRadius) || 0;
+            if (rad >= 2 && rad < 900) nonZeroRadii.add(Math.round(rad));
+          }
+          if (!hasVisibleImg && !hasShadow && !hasGradOrPattern && nonZeroRadii.size <= 1) {
+            addAdvisory('flat-materiality', document.querySelector('main, header') || document.body, 'Full page has zero photography, zero elevation shadows, zero gradients/patterns, and <= 1 corner radius — inspect visually to confirm intentional minimalism rather than flat wireframe.', { images: 0, shadows: 0, gradientsOrPatterns: 0, uniqueRadii: nonZeroRadii.size });
+          }
+        }
+      }
+      if (innerWidth <= 480) {
+        const heroRegion = document.querySelector('main > section, header + main > section, header');
+        if (heroRegion) {
+          const heroVisual = [...heroRegion.querySelectorAll('img, svg, canvas, video')].find(n => {
+            if (!visible(n) || n.getAttribute('aria-hidden') === 'true') return false;
+            const nr = n.getBoundingClientRect();
+            return nr.width >= 150 && nr.height >= 120;
+          });
+          if (heroVisual) {
+            const vr = heroVisual.getBoundingClientRect();
+            const docTop = Math.round(vr.top + scrollY);
+            if (docTop >= 820) {
+              addAdvisory('hero-visual-below-fold-mobile', heroVisual, `Primary hero visual starts at y=${docTop}px (below 844px fold on mobile); tighten hero spacing or reorder so the visual lands above the fold.`, { y: docTop }, vr);
+            }
           }
         }
       }

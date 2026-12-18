@@ -59,6 +59,9 @@ const repairs = {
   'reduced-motion-animation': 'Stop or collapse non-essential animations inside @media (prefers-reduced-motion: reduce).',
   'google-fonts-axis': 'Fix the Google Fonts css2 :wght@ / :ital axis range against references/google-fonts.json so Google Fonts does not return HTTP 400.',
   'google-fonts-script': 'Pick a Google Font that covers the document script (see references/google-fonts.json) to prevent silent system-font fallback.',
+  'border-box-soup': 'Replace nested uniform 4-sided borders in the opening frame with tonal surface contrast, whitespace, subtle elevation, or hairline dividers so it does not read as a flat wireframe.',
+  'hero-visual-below-fold-mobile': 'Bring the primary hero visual or focal centerpiece partially or fully into the mobile 390x844 opening viewport instead of pushing it completely below the fold.',
+  'flat-materiality': 'Add visual craft depth fitting the direction (art-directed imagery, bespoke SVG/illustration, subtle layered shadows, tonal gradients/patterns, or varied geometry) instead of flat single-radius boxes.',
 };
 
 function resolutionReason(item) {
@@ -246,8 +249,11 @@ function parseVerifyContext(argv) {
     resolutionsError = checked.error;
   }
 
+  const regime = ['editorial', 'instrument', 'publication'].includes(state?.plan?.regime) ? state.plan.regime : 'instrument';
+  const regimeArgs = regime !== 'instrument' ? ['--regime', regime] : [];
+
   return {
-    args, statePath, state, source, suffix, targetSpec, stage, only, keepHistory, modeVal, modeArgs,
+    args, statePath, state, regime, regimeArgs, source, suffix, targetSpec, stage, only, keepHistory, modeVal, modeArgs,
     widths, widthList, inspectArgs, projectCss, projectCssArgs, explicitTheme, themeArgs,
     startedAtMs, safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before,
     resolutionsPath, resolutionsData, resolutionsError,
@@ -625,41 +631,41 @@ export function fitStdoutPayload(rawPayload, budget = VERIFY_STDOUT_BUDGET_BYTES
   let cur = measure(true);
   if (cur.bytes <= budget) return cur.txt;
 
-  // 1. Trim advisories in stdout (full advisories remain in summary.json).
+  // 1. Switch from 2-space pretty JSON to compact single-line JSON FIRST (~30% savings without losing advisories or repairs).
+  cur = measure(false);
+  if (cur.bytes <= budget) return cur.txt;
+
+  // 2. Trim verbose advisories in stdout (advisorySummary keeps top codes visible; full advisories remain in summary.json).
   if (Array.isArray(payload.advisories) && payload.advisories.length > 3) {
     const totalAdv = payload.advisories.length + (payload.remainingAdvisories ?? 0);
     payload.advisories = payload.advisories.slice(0, 3);
     payload.remainingAdvisories = totalAdv - payload.advisories.length;
-    cur = measure(true);
+    cur = measure(false);
     if (cur.bytes <= budget) return cur.txt;
   }
   if (Array.isArray(payload.advisories) && payload.advisories.length) {
     const totalAdv = payload.advisories.length + (payload.remainingAdvisories ?? 0);
     delete payload.advisories;
     payload.remainingAdvisories = totalAdv;
-    cur = measure(true);
+    cur = measure(false);
     if (cur.bytes <= budget) return cur.txt;
   }
 
-  // 2. Drop verbose repair hints from stdout topFindings (full repair hints live in summary.json).
+  // 3. Drop verbose repair hints from stdout topFindings (full repair hints live in summary.json).
   if (Array.isArray(payload.topFindings)) {
     for (const f of payload.topFindings) delete f.repair;
-    cur = measure(true);
+    cur = measure(false);
     if (cur.bytes <= budget) return cur.txt;
   }
 
-  // 3. Trim flaggedStrips list in stdout if very long.
+  // 4. Trim flaggedStrips list in stdout if very long.
   if (Array.isArray(payload.flaggedStrips) && payload.flaggedStrips.length > 6) {
     const totalFlagged = payload.flaggedStrips.length + (payload.remainingFlaggedStrips ?? 0);
     payload.flaggedStrips = payload.flaggedStrips.slice(0, 6);
     payload.remainingFlaggedStrips = totalFlagged - payload.flaggedStrips.length;
-    cur = measure(true);
+    cur = measure(false);
     if (cur.bytes <= budget) return cur.txt;
   }
-
-  // 4. Switch from 2-space pretty JSON to compact single-line JSON (saves ~30% immediately).
-  cur = measure(false);
-  if (cur.bytes <= budget) return cur.txt;
 
   // 5. Shorten finding messages & sample lists while keeping unique codes visible.
   if (Array.isArray(payload.topFindings)) {
@@ -1105,6 +1111,16 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
     coveredFindings += item.count ?? 1;
   }
 
+  const advCodeCounts = new Map();
+  for (const f of advisories) {
+    if (!f?.code) continue;
+    advCodeCounts.set(f.code, (advCodeCounts.get(f.code) ?? 0) + 1);
+  }
+  const advisorySummary = [...advCodeCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 5)
+    .map(([code, count]) => ({ code, count }));
+
   const compactAdvisories = [];
   let advBudget = 0;
   for (const f of advisories) {
@@ -1162,6 +1178,7 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
     topFindings: compactTopFindings,
     ...(totalActiveFindings > coveredFindings ? { remainingFindings: totalActiveFindings - coveredFindings } : {}),
     ...(compactAdvisories.length ? { advisories: compactAdvisories } : {}),
+    ...(advisorySummary.length ? { advisorySummary } : {}),
     ...(advisories.length > compactAdvisories.length ? { remainingAdvisories: advisories.length - compactAdvisories.length } : {}),
     next: nextMessage,
     repeatCommand: repeat,
@@ -1430,6 +1447,7 @@ export async function verifyInProcess(argv, externalBrowser = null, { captureOut
         widths: ctx.widthList,
         mode: ctx.modeVal,
         theme: themeName,
+        regime: ctx.regime,
         strict: true,
         json: true,
         projectCss: ctx.projectCss,
@@ -1472,6 +1490,7 @@ export async function verifyInProcess(argv, externalBrowser = null, { captureOut
           widths: ctx.widthList,
           mode: ctx.modeVal,
           theme: ctx.explicitTheme,
+          regime: ctx.regime,
           strict: true,
           json: true,
           projectCss: ctx.projectCss,
@@ -1970,9 +1989,9 @@ function verifyWithRunner(argv, run) {
   const steps = ctx.stage === 'sketch'
     ? [['inspect', [ctx.targetSpec, ...ctx.inspectArgs, ...primaryOverviewArgs, '--out', join(ctx.directory, 'frame.png'), '--strict']]]
     : ctx.stage === 'tokens-only'
-      ? [['tokens', ['check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, ...ctx.themeArgs, ...ctx.projectCssArgs, '--strict', '--json', '--out', tokensJsonPath]]]
+      ? [['tokens', ['check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, ...ctx.themeArgs, ...ctx.regimeArgs, ...ctx.projectCssArgs, '--strict', '--json', '--out', tokensJsonPath]]]
       : [
-          ['tokens', ['check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, ...ctx.themeArgs, ...ctx.projectCssArgs, '--strict', '--json', '--out', tokensJsonPath]],
+          ['tokens', ['check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, ...ctx.themeArgs, ...ctx.regimeArgs, ...ctx.projectCssArgs, '--strict', '--json', '--out', tokensJsonPath]],
           ['inspect', [ctx.targetSpec, ...ctx.inspectArgs, ...primaryOverviewArgs, '--out', join(ctx.directory, 'frame.png'), '--strict']],
         ];
   let tokenReport = null;
@@ -1992,7 +2011,7 @@ function verifyWithRunner(argv, run) {
   const runTokensThemeSync = (themeName) => {
     const checkName = `tokens-${themeName}`;
     const tokThemeJsonPath = join(ctx.directory, `${checkName}.json`);
-    const tokThemeRes = run(process.execPath, [join(ctx.scriptRoot, 'tokens.mjs'), 'check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, '--theme', themeName, ...ctx.projectCssArgs, '--strict', '--json', '--out', tokThemeJsonPath], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
+    const tokThemeRes = run(process.execPath, [join(ctx.scriptRoot, 'tokens.mjs'), 'check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, '--theme', themeName, ...ctx.regimeArgs, ...ctx.projectCssArgs, '--strict', '--json', '--out', tokThemeJsonPath], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
     const tokThemeLog = join(ctx.directory, `${checkName}.log`);
     writeFileSync(tokThemeLog, (tokThemeRes.stdout ?? '') + (tokThemeRes.stderr ?? '') + (tokThemeRes.error ? '\n' + tokThemeRes.error.message : ''));
     const tokThemeCheck = { name: checkName, exitCode: tokThemeRes.status ?? null, error: tokThemeRes.error?.message ?? null, signal: tokThemeRes.signal ?? null, log: tokThemeLog };

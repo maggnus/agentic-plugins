@@ -1005,7 +1005,7 @@ export async function exportPng(source, options = {}, sharedBrowser = null) {
   }
 }
 
-export function exportHtmlBundle(source, { outDir, projectCss = false } = {}) {
+export function exportHtmlBundle(source, { outDir, projectCss = false, inline = false } = {}) {
   const absSource = resolve(source);
   if (!existsSync(absSource) || !statSync(absSource).isFile()) {
     throw new Error(`Source file not found: ${source}`);
@@ -1016,51 +1016,88 @@ export function exportHtmlBundle(source, { outDir, projectCss = false } = {}) {
 
   const html = readFileSync(absSource, 'utf8');
   const htmlDest = join(targetDir, basename(absSource));
-  writeFileAtomic(htmlDest, html);
-
   const copied = [basename(absSource)];
   const warnings = [];
   const externalUrls = new Set();
 
-  const tryCopyLocalRef = rawRef => {
+  const resolveLocalFile = rawRef => {
     const clean = String(rawRef || '').trim().split(/[?#]/)[0];
-    if (!clean || clean.startsWith('#') || clean.startsWith('data:') || clean.startsWith('mailto:') || clean.startsWith('tel:')) return;
-    if (/^https?:\/\//i.test(clean) || clean.startsWith('//')) { externalUrls.add(clean); return; }
-    if (isAbsolute(clean) || clean.includes('..')) { warnings.push(`Skipped non-local path: ${clean}`); return; }
+    if (!clean || clean.startsWith('#') || clean.startsWith('data:') || clean.startsWith('mailto:') || clean.startsWith('tel:')) return null;
+    if (/^https?:\/\//i.test(clean) || clean.startsWith('//')) { externalUrls.add(clean); return null; }
+    if (isAbsolute(clean) || clean.includes('..')) { warnings.push(`Skipped non-local path: ${clean}`); return null; }
     const candidate = resolve(srcRoot, clean);
-    if (!candidate.startsWith(srcRoot + sep)) { warnings.push(`Skipped out-of-root path: ${clean}`); return; }
-    if (!existsSync(candidate)) return;
+    if (!candidate.startsWith(srcRoot + sep) || !existsSync(candidate)) return null;
     const real = realpathSync(candidate);
-    if (!real.startsWith(srcRoot + sep) || !statSync(real).isFile()) return;
-    const rel = relative(srcRoot, real).split(sep).join('/');
-    const dest = join(targetDir, rel);
-    if (!copied.includes(rel)) {
+    if (!real.startsWith(srcRoot + sep) || !statSync(real).isFile()) return null;
+    return { real, rel: relative(srcRoot, real).split(sep).join('/') };
+  };
+
+  const scannedText = new Set();
+  const tryCopyLocalRef = rawRef => {
+    const hit = resolveLocalFile(rawRef);
+    if (!hit) return;
+    const dest = join(targetDir, hit.rel);
+    if (!copied.includes(hit.rel)) {
       mkdirSync(dirname(dest), { recursive: true });
-      copyFileSync(real, dest);
-      copied.push(rel);
+      copyFileSync(hit.real, dest);
+      copied.push(hit.rel);
+    }
+    if (!scannedText.has(hit.rel) && /\.(?:css|m?js)$/i.test(hit.rel)) {
+      scannedText.add(hit.rel);
+      const body = readFileSync(hit.real, 'utf8');
+      const dirRel = dirname(hit.rel);
+      if (/\.css$/i.test(hit.rel)) {
+        for (const m of body.matchAll(/@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^)\s;]+))(?:\s*\))?/gi)) {
+          const ref = m[1] ?? m[2] ?? m[3];
+          if (/^https?:\/\//i.test(ref || '')) externalUrls.add(ref);
+          else tryCopyLocalRef(join(dirRel, String(ref || '').split(/[?#]/)[0]).split(sep).join('/'));
+        }
+        for (const m of body.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/gi)) {
+          const ref = m[1] ?? m[2] ?? m[3];
+          if (/^https?:\/\//i.test(ref || '')) externalUrls.add(ref);
+          else tryCopyLocalRef(join(dirRel, String(ref || '').split(/[?#]/)[0]).split(sep).join('/'));
+        }
+      } else {
+        for (const m of body.matchAll(/\b(?:import|export)\b[^'"\n;]*?\bfrom\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/g)) {
+          const ref = m[1] ?? m[2];
+          if (ref && ref.startsWith('.')) tryCopyLocalRef(join(dirRel, ref.split(/[?#]/)[0]).split(sep).join('/'));
+        }
+      }
     }
   };
 
-  for (const m of html.matchAll(/\b(?:src|href|poster)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)) {
+  let outHtml = html;
+  if (inline) {
+    outHtml = outHtml.replace(/<link\b([^>]*)\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet)([^>]*)>/gi, (tag) => {
+      const hm = tag.match(/\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+      const hit = hm ? resolveLocalFile(hm[1] ?? hm[2]) : null;
+      if (!hit || !/\.css$/i.test(hit.rel)) return tag;
+      return `<style data-inlined="${hit.rel}">\n${readFileSync(hit.real, 'utf8')}\n</style>`;
+    });
+    outHtml = outHtml.replace(/<script\b([^>]*)\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')([^>]*)>\s*<\/script>/gi, (tag, pre, q1, q2, post) => {
+      const hit = resolveLocalFile(q1 ?? q2);
+      if (!hit || !/\.m?js$/i.test(hit.rel)) return tag;
+      const attrs = (pre + post).trim();
+      const safeJs = readFileSync(hit.real, 'utf8').replace(/<\/script/gi, '<\\/script');
+      return `<script${attrs ? ' ' + attrs : ''} data-inlined="${hit.rel}">\n${safeJs}\n</script>`;
+    });
+  }
+  writeFileAtomic(htmlDest, outHtml);
+
+  for (const m of outHtml.matchAll(/\b(?:src|href|poster)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)) {
     tryCopyLocalRef(m[1] ?? m[2]);
   }
-  for (const m of html.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/gi)) {
+  for (const m of outHtml.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/gi)) {
     tryCopyLocalRef(m[1] ?? m[2] ?? m[3]);
   }
-  const assets = collectLocalAssets(absSource, html, { projectCss });
+  const assets = collectLocalAssets(absSource, outHtml, { projectCss });
   for (const cssFile of assets.cssFiles) {
     tryCopyLocalRef(cssFile.relPath);
-    for (const m of cssFile.content.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/gi)) {
-      const ref = m[1] ?? m[2] ?? m[3];
-      const relFromCss = join(dirname(cssFile.relPath), String(ref || '').split(/[?#]/)[0]).split(sep).join('/');
-      if (/^https?:\/\//i.test(ref || '')) externalUrls.add(ref);
-      else tryCopyLocalRef(relFromCss);
-    }
   }
 
   try {
     const cssTok = exportTokens(absSource, { format: 'css', projectCss });
-    if (!existsSync(join(targetDir, 'tokens.css'))) {
+    if (!inline && !existsSync(join(targetDir, 'tokens.css'))) {
       writeFileAtomic(join(targetDir, 'tokens.css'), cssTok.output);
       copied.push('tokens.css');
     }
@@ -1069,11 +1106,11 @@ export function exportHtmlBundle(source, { outDir, projectCss = false } = {}) {
   if (externalUrls.size) {
     warnings.push(`External URLs remain online-only (${[...externalUrls].slice(0, 5).join(', ')}).`);
   }
-  if (/\bfetch\s*\(/.test(html)) {
+  if (/\bfetch\s*\(/.test(outHtml)) {
     warnings.push('Page uses fetch() — open via a local HTTP server (e.g. preview.mjs) rather than file://.');
   }
 
-  return { format: 'html-bundle', outDir: targetDir, files: copied.sort(), warnings };
+  return { format: 'html-bundle', outDir: targetDir, inline: Boolean(inline), files: copied.sort(), warnings };
 }
 
 export async function runExport(argv) {
@@ -1094,6 +1131,7 @@ export async function runExport(argv) {
         '  --scale <1|2|3>                          Hi-DPI PNG deviceScaleFactor (default: 2)',
         '  --width <px> --height <px> [--full]      Viewport dimensions for PNG / Fixed PDF',
         '  --theme <id>                             Theme attribute before capture (dark, high-contrast, ...)',
+        '  --inline                                 Inline local linked CSS/JS into standalone HTML (--format html-bundle)',
         '  --wait <ms>                              Extra settle wait before capture',
         '  --json                                   Print structured JSON output',
       ].join('\n'),
@@ -1126,6 +1164,7 @@ export async function runExport(argv) {
   const projectCss = flag('--project-css');
   const landscape = flag('--landscape');
   const grayscaleCheck = flag('--grayscale-check');
+  const inline = flag('--inline');
   const full = flag('--full');
   const jsonOut = flag('--json');
 
@@ -1177,7 +1216,7 @@ export async function runExport(argv) {
         } else if (spec.format === 'html-bundle') {
           const entry = spec.file ? resolve(manifest.root, spec.file) : manifest.artboards[0]?.absFile;
           if (!entry) throw new Error('html-bundle export requires an artboard HTML file');
-          results.push(exportHtmlBundle(entry, { outDir: targetOut, projectCss: Boolean(spec.projectCss ?? projectCss) }));
+          results.push(exportHtmlBundle(entry, { outDir: targetOut, projectCss: Boolean(spec.projectCss ?? projectCss), inline: Boolean(spec.inline ?? inline) }));
         } else {
           throw new Error(`Unsupported export format in design.json: ${spec.format}`);
         }
@@ -1201,7 +1240,7 @@ export async function runExport(argv) {
   } else if (format === 'png') {
     result = await exportPng(source, { outPath: out, scale, width, height, full, theme, wait });
   } else {
-    result = exportHtmlBundle(source, { outDir: out, projectCss });
+    result = exportHtmlBundle(source, { outDir: out, projectCss, inline });
   }
   return { exitCode: 0, jsonOut, result };
 }

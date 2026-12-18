@@ -625,7 +625,7 @@ assert.match(edDetailText,/1\. THE THREE DIALS/,'delivered taste-skill contains 
 assert.ok(!edSaved.extra.includes('references/inspection.md'),'editorial run excludes inspection.md noise');
 assert.ok(!edSaved.extra.includes('references/conventions.md'),'editorial run excludes legacy conventions.md');
 assert.ok(!edSaved.extra.includes('library/craft/typography-hierarchy-editorial.md'),'editorial landing run excludes publication hierarchy');
-assert.ok(!edSaved.extra.includes('library/craft/composition.md'),'editorial landing keeps deep composition.md on demand');
+assert.ok(edSaved.extra.includes('library/craft/composition.md'),'editorial landing auto-loads composition.md for spatial craft');
 // Regression: directions.md#<id> extraction delivers the FULL section body (not just the ### heading line),
 // including when inspiredBy contrasts against a second direction.
 const dirExtractExtra=validatePlan({...edPlan,visualContract:{...edPlan.visualContract,inspiredBy:'directions.md#tactile-architectural (contrasted against directions.md#nocturnal-tactile)'}});

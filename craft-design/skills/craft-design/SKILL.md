@@ -5,13 +5,13 @@ description: "Design any visual artifact: app and product screens, prototypes, l
 
 # craft-design
 
-Design and verify an editable visual artifact as a studio lead: ground every decision in the subject, spend boldness in one place, and verify real rendered pixels in Chromium. `<skill>` is this file's directory.
+Design and verify an editable visual artifact as a studio lead: ground every decision in the subject, invest real atmosphere and craft depth, and verify rendered pixels in Chromium. `<skill>` is this file's directory.
 
 ## 1. Brief & guide start
 
-Study the brief and workspace brand files (tokens, components, references). Ask at most **one round** (`<= 4` brief-specific choices) only when `>= 2` result-changing decisions are open (`references/brief.md`); otherwise decide, state assumptions in one line, and start `craft-guide.mjs begin`. Between `begin` and `READY`, an active host guard blocks arbitrary shell edits (safe single-file read inspection is allowed).
+Study the brief and workspace brand files (tokens, components, references). On interactive open briefs with no aesthetic direction, ask at most **one round** (`<= 4` choices, `references/brief.md`) OR sketch **2–4 genuinely orthogonal low-fi directions** (`directions.html` / `design.json`) before full build; otherwise commit boldly, state your concrete audience/angle assumption in one line, and start `craft-guide.mjs begin`. Between `begin` and `READY`, an active host guard blocks arbitrary shell edits (safe single-file read inspection is allowed).
 
-**New artifact or full redesign** (1 base packet: capability map + `charter.md` + `charter-craft.md`):
+**New artifact or full redesign** (1 lean base packet: capability map + `charter.md` + `charter-craft.md`):
 ```sh
 node <skill>/scripts/craft-guide.mjs begin --state <abs-artifact-dir>/.craft-guide.json --query "WORDS"
 ```
@@ -30,16 +30,16 @@ Search with `catalog --query`; never read `library/catalog.tsv` whole. Preview a
 ```sh
 node <skill>/scripts/craft-guide.mjs decide --state <abs>/.craft-guide.json --json '{"regime":"editorial|instrument|publication","visualPath":"direct|reference|generated","reason":"...","tools":{"generation":{"status":"...","evidence":"..."},"viewing":{"status":"...","evidence":"..."}},"visualContract":{"source":"custom-spec","palette":"...","tonalPlan":"...","typography":"...","inspiredBy":"directions.md#..."},"entryId":"...","entrySections":["01","02"],"use":["library","tokens","preview"]}'
 ```
-- **`regime`:** `editorial` (brands, venues, hospitality, studios, launches), `instrument` (dashboards, tools, design systems), `publication` (essays, docs, reports, print).
-- **`visualPath`:** `reference` for supplied visuals; `generated` for open `editorial` briefs with generator + viewer (typographic/specimen-led `editorial` may use `direct`); `direct` for fixed systems, `instrument`, local edits, or missing image tools.
-- **`visualContract`:** `library-system` (`DESIGN.md` + `tokens.css` auto-load; no `USAGE.md`), `custom-spec` (compare two worlds in `<skill>/library/directions.md`, set `inspiredBy`), or `project-brand`.
-- **Lean delivery:** only `anti-ai-slop.md` (plus `typography-hierarchy-editorial.md` for `publication` / long-form reading), entry-required craft rules, and the chosen `ENTRY.md` + core sections auto-load; deep craft references (`composition`, `color`, `typography`, `laws-of-ux`) remain on demand via `read --path craft/<name>.md`. Pull extra split sections with `read --path skills/<id>/sections/ --pick 01,02`. Keep `use` lean; read `<skill>/references/inspection.md` on demand via `craft-guide.mjs read --path references/inspection.md` for `verify.mjs` failures or `--scenario`/`--contract`.
+- **`regime`:** `editorial` (brands, venues, clubs, studios, launches — `tokens.mjs` keeps broken refs/fonts blocking while decorative CSS, shadows, gradients, and display sizes stay non-blocking `advisory`), `instrument` (dashboards, tools, design systems — strict token binding), `publication` (essays, docs, reports, print).
+- **`visualPath`:** `reference` for supplied assets; `generated` when bespoke art-directed photography or editorial illustration elevates the world (with generator + viewer); `direct` for monumental typography, bespoke vector/SVG art, live interactive centerpieces, fixed systems, `instrument`, or local edits.
+- **`visualContract`:** `library-system` (`DESIGN.md` + `tokens.css` auto-load; no `USAGE.md`), `custom-spec` (derive colors, type, and spatial geometry freshly from the brief; `directions.md#<id>` optional for compositional geometry), or `project-brand`.
+- **Lean delivery:** `anti-ai-slop.md` + `composition.md` (on `editorial`) or `typography-hierarchy-editorial.md` (on `publication`), entry-required craft rules, and the chosen `ENTRY.md` + core sections auto-load; extra craft docs (`color`, `typography`, `laws-of-ux`) remain on demand via `read --path craft/<name>.md`. Pull extra split sections with `read --path skills/<id>/sections/ --pick 01,02`. Read `<skill>/references/inspection.md` on demand for `verify.mjs` failures or `--scenario`/`--contract`.
 
-Before coding, write the **Two-Pass Adversarial Uniqueness Gate** in `charter.md` (Pass 1: 4-part draft; Pass 2: revise any generic choices).
+Before coding, write the **Two-Pass Design Plan** in `charter.md` (Pass 1: brief-specific plan; Pass 2: anti-default + rejected-skeleton review).
 
-## 3. Live canvas loop & media import
+## 3. Modular live canvas loop & media import
 
-Write inside the user-named directory or `design/<slug>/index.html`. Keep scratch out of source; never edit `library/`; do not commit or publish without authorization.
+Write inside the user-named directory or `design/<slug>/`. **For rich multi-section artifacts, prefer modular sibling files** (`tokens.css`, `styles.css`, `assets/*.svg`, `app.js`, `index.html`, each `< 500` lines so host `read_file` caps and single-turn output compression never degrade CSS or SVG craft); `verify.mjs`, `tokens.mjs`, and `preview.mjs` handle local linked CSS/JS automatically. Keep scratch out of source; never edit `library/`; do not commit or publish without authorization.
 
 - **Preview:** `node <skill>/scripts/preview.mjs design/<slug> --port 4178` (`/` board with `design.json` v2 pages/sections/notes/guides + Inspect/Tokens/Tweaks drawers, `/view/<path>`, `/raw/<path>`).
 - **Import images:** transfer & optimize host-generated images (e.g. from sandboxed `image-generator` dirs) into `<artifact-dir>/img/` (appends `img/` automatically):
@@ -48,18 +48,18 @@ Write inside the user-named directory or `design/<slug>/index.html`. Keep scratc
   ```
 
 Build multi-section pages in **two stages**:
-1. **Stage 1 (`--stage sketch`):** lean visual skeleton (`~250–450` lines: local `img/`, grounds, scale, focal centerpiece) before heavy JS/forms:
+1. **Stage 1 (`--stage sketch`):** craft `tokens.css` + `styles.css` + `index.html` with full opening composition, local `img/` or bespoke `assets/*.svg`, atmosphere, typography scale, and band rhythm before heavy JS:
    ```sh
    node <skill>/scripts/verify.mjs design/<slug>/index.html --state design/<slug>/.craft-guide.json --stage sketch --width 1440,390
    ```
-   Inspect `overview-1440.png`, `frame-1440-s1.png`, and `frame-390.png`; fix voids, balance, or scale early (`overview-390.png`, `frame-390-s1.png`, `flaggedStrips`, and dark/tab overviews run in `--stage full`).
-2. **Stage 2 (`--stage full`):** finish interactivity and `tokens.css`, then run full verification (`--only tokens` for fast token/dark checks; `--keep-history` retains prior runs):
+   Inspect `overview-1440.png`, `frame-1440-s1.png`, and `frame-390.png`; fix composition, visual depth, mobile above-the-fold framing, or scale early.
+2. **Stage 2 (`--stage full`):** enrich remaining sections, wire real interactivity (`app.js`), and polish every surface, then run full verification (`--only tokens` for fast token checks; `--keep-history` retains prior runs):
    ```sh
    node <skill>/scripts/verify.mjs design/<slug>/index.html --state design/<slug>/.craft-guide.json --width 1440,390
    ```
 
-## 4. Tiered visual inspection
+## 4. Tiered visual inspection & export
 
-Open **`overview-1440.png`**, **`overview-390.png`**, **`frame-1440-s1.png`**, **`frame-390-s1.png`** (plus `overview-dark-*.png` / `overview-tabs.png` if generated), plus **only** strips in `flaggedStrips` from `verify.mjs` or any suspect overview band — never blindly open 20–50 clean strips. Apply the 6-step art-director critique in `charter-craft.md` (starting with the Inspiration Folder Test). `errors`, `tokenWarnings`, and `unresolvedReviews` block exit 0 (exceptions need `--resolutions FILE` with `sourceSha256`, `selector`, `width`); `advisory` never blocks. Re-run `verify.mjs` after any edit. No browser = `incomplete`.
+Open **`overview-1440.png`**, **`overview-390.png`**, **`frame-1440-s1.png`**, **`frame-390-s1.png`** (plus state overviews if generated), plus **only** strips in `flaggedStrips` or any suspect overview band — never blindly open 20–50 clean strips. Apply the **6-step art-director critique** in `charter-craft.md` (passing `verify.mjs` with 0 warnings is only the technical floor — recut boldly if the page reads as a flat wireframe). `errors`, blocking `tokenWarnings`, and `unresolvedReviews` block exit 0 (exceptions need `--resolutions FILE` with `sourceSha256`, `selector`, `width`); `advisory` (including `advisorySummary`) never blocks. Re-run `verify.mjs` after any edit. No browser = `incomplete`.
 
-Read `<skill>/references/inspection.md` on demand. Tools: `inspect.mjs`, `tokens.mjs`, `shot.mjs`, `images.mjs`, `brand-kit.mjs`, `export.mjs`. Tokens: `import`/`--project-css` → `audit` → `sync` → `export --format css|dtcg|ds-json|tailwind-v4`. Deliver standalone Design System Packages, Fixed/Flow PDFs (`--grayscale-check`), Hi-DPI `@2x/@3x` PNGs, or HTML bundles via `export.mjs` (and batch-verify `design.json` via `verify.mjs design.json`).
+Read `<skill>/references/inspection.md` on demand. Tools: `inspect.mjs`, `tokens.mjs`, `shot.mjs`, `images.mjs`, `brand-kit.mjs`, `export.mjs`. Tokens: `import`/`--project-css` → `audit` → `sync` → `export --format css|dtcg|ds-json|tailwind-v4`. Deliver standalone Design System Packages, Fixed/Flow PDFs (`--grayscale-check`), Hi-DPI `@2x/@3x` PNGs, or HTML bundles (`--format html-bundle [--inline]`) via `export.mjs` (and batch-verify `design.json` via `verify.mjs design.json`).

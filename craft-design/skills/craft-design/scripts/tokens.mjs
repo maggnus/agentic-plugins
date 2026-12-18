@@ -212,8 +212,8 @@ const COLOR_PROPERTY = /^(?:color|background(?:-.+)?|border(?:-.+)?|outline(?:-.
 const STYLE_PROPERTY = /^(?:font-family|font-size|border(?:-(?:top|bottom)-(?:left|right))?-radius|box-shadow)$/;
 const NON_COLOR_COMPOSITE_PROP = /^(?:box-shadow|text-shadow|filter|backdrop-filter|background-image)$/;
 const RADIUS_PROP = /^border(?:-(?:top|bottom)-(?:left|right))?-radius$/;
-const ACHROMATIC_PROP = /^(?:box-shadow|text-shadow|filter)$/;
-const GRADIENT_FN = /^(?:repeating-)?(?:linear|radial)-gradient$/i;
+const ACHROMATIC_PROP = /^(?:box-shadow|text-shadow|filter|border(?:-(?:top|right|bottom|left))?(?:-color)?|outline(?:-color)?)$/;
+const GRADIENT_FN = /^(?:repeating-)?(?:linear|radial|conic)-gradient$/i;
 
 function parseCssAlpha(raw) {
   const s = raw.trim();
@@ -579,7 +579,8 @@ export function validateGoogleFontLinks(html, links = htmlParts(html).links) {
 }
 
 export function inspectHtml(html, options = {}) {
-  const { sourceFile = null, baseDir = sourceFile ? dirname(resolve(sourceFile)) : null, projectCss = false } = options;
+  const { sourceFile = null, baseDir = sourceFile ? dirname(resolve(sourceFile)) : null, projectCss = false, regime = 'instrument' } = options;
+  const creativeRegime = regime === 'editorial' || regime === 'publication';
   const parts = htmlParts(html), warnings = [];
   const warn = (code, message, start = 0, selector = '', severity = undefined) => warnings.push({ code, ...(severity ? { severity } : {}), message, line: lineAt(html, start), selector });
 
@@ -667,12 +668,13 @@ export function inspectHtml(html, options = {}) {
     for (const name of new Set(refs(d.value))) if (!definitions.has(name)) warn('undefined-token', `${name} is not declared in this HTML`, d.start, d.selector);
     if (theme && d.start >= theme.start && d.start < theme.end) continue;
     const colors = COLOR_PROPERTY.test(d.prop) || d.prop.startsWith('--') ? colorLiterals(d.value, d.prop) : [];
+    const literalSev = creativeRegime && d.prop !== 'color' ? 'advisory' : undefined;
     if (d.svg) svgCount += colors.length;
-    else if (colors.length) warn('literal', `${d.prop}: literal color ${[...new Set(colors)].join(', ')}`, d.start, d.selector);
+    else if (colors.length) warn('literal', `${d.prop}: literal color ${[...new Set(colors)].join(', ')}`, d.start, d.selector, literalSev);
     if ((STYLE_PROPERTY.test(d.prop) || decorative.has(d.prop)) && !tokenExpression(d.value, d.prop) && !colors.length) {
-      warn('literal', `${d.prop}: decorative value outside the theme (${d.value})`, d.start, d.selector);
+      warn('literal', `${d.prop}: decorative value outside the theme (${d.value})`, d.start, d.selector, creativeRegime ? 'advisory' : undefined);
     }
-    if (/^font$/.test(d.prop) && !tokenExpression(d.value, d.prop)) warn('literal', 'font shorthand contains values outside the theme', d.start, d.selector);
+    if (/^font$/.test(d.prop) && !tokenExpression(d.value, d.prop)) warn('literal', 'font shorthand contains values outside the theme', d.start, d.selector, creativeRegime ? 'advisory' : undefined);
   }
   // Alias cycles make every token in the chain invalid at computed-value time.
   const state = new Map();
@@ -714,7 +716,7 @@ export function inspectHtml(html, options = {}) {
     });
   }
   const unused = [...htmlDefinitions].filter(([name]) => !used.has(name) && !preservedNames.has(name));
-  if (unused.length) warn('unused-token', `${unused.length} token(s) declared but never referenced by var(): ${unused.slice(0, 40).map(([name]) => name).join(', ')}${unused.length > 40 ? `, … ${unused.length - 40} more` : ''}`, unused[0][1].start, unused[0][1].selector);
+  if (unused.length) warn('unused-token', `${unused.length} token(s) declared but never referenced by var(): ${unused.slice(0, 40).map(([name]) => name).join(', ')}${unused.length > 40 ? `, … ${unused.length - 40} more` : ''}`, unused[0][1].start, unused[0][1].selector, creativeRegime ? 'advisory' : undefined);
   if (svgCount) warn('svg-colors', `${svgCount} literal color occurrence(s) in SVG illustrations; review as one group`, parts.svgColors[0]?.start ?? 0, 'svg', 'advisory');
 
   const isAllowedFontStylesheet = href => {
@@ -1634,6 +1636,7 @@ export async function runTokensCheck(rawOpts, sharedBrowser = null) {
     widths: [1440, 390],
     mode: 'auto',
     theme: null,
+    regime: 'instrument',
     strict: false,
     json: false,
     projectCss: false,
@@ -1641,6 +1644,7 @@ export async function runTokensCheck(rawOpts, sharedBrowser = null) {
     logger: null,
     ...rawOpts,
   };
+  const creativeRegime = opts.regime === 'editorial' || opts.regime === 'publication';
   const [, rawFile, parsedSuffix = ''] = String(opts.file).match(/^([^?#]*)(.*)$/);
   const file = resolve(rawFile);
   const suffix = opts.suffix || parsedSuffix;
@@ -1649,6 +1653,7 @@ export async function runTokensCheck(rawOpts, sharedBrowser = null) {
   const { warnings, tokens, tokenKinds, exceptions, semanticTokens, localThemeScopes, localCssFiles, localCssByUrl, projectCssTheme } = inspectHtml(html, {
     sourceFile: file,
     projectCss: opts.projectCss,
+    regime: opts.regime,
   });
 
   const findings = [], frames = [], logLines = [];
@@ -1702,8 +1707,8 @@ export async function runTokensCheck(rawOpts, sharedBrowser = null) {
       else if (row.deferredToHiddenState) emitLog(`  ${width}px ${row.token}: bound to hidden state ([hidden]/dialog/aria-hidden/display:none)`);
       else if (row.deferredToInteractiveState) emitLog(`  ${width}px ${row.token}: deferred to interactive/conditional state (:hover/:focus/:active/:disabled/:checked/:invalid/@media/aria-*/data-*/.is-*/.has-*)`);
       else if (row.deferredToLocalThemeScope) emitLog(`  ${width}px ${row.token}: bound inside local theme scope`);
-      else if (!row.changed) warning('mutation-no-effect', `${width}px ${row.token}: no visible effect; review overrides, hidden components or local themes`, null, null, 'runtime');
-      if (row.duplicateCount) warning('possible-duplicate', `${width}px ${row.token}: ${row.duplicateCount} element(s) matched the old value but did not follow it: ${row.duplicates.map(d => d.element + ' (' + d.properties.join(', ') + ')').join('; ')}`, null, null, 'runtime');
+      else if (!row.changed) warning('mutation-no-effect', `${width}px ${row.token}: no visible effect; review overrides, hidden components or local themes`, null, null, 'runtime', creativeRegime ? 'advisory' : 'warning');
+      if (row.duplicateCount) warning('possible-duplicate', `${width}px ${row.token}: ${row.duplicateCount} element(s) matched the old value but did not follow it: ${row.duplicates.map(d => d.element + ' (' + d.properties.join(', ') + ')').join('; ')}`, null, null, 'runtime', creativeRegime ? 'advisory' : 'warning');
     }
   }
   if (!available) emitLog('browser unavailable: static checks only (set CHROME_PATH; Node 22+ required)');
@@ -3431,10 +3436,11 @@ export async function main(argv) {
   const widths = String(take('--width', '1440,390')).split(',').map(Number);
   const mode = take('--mode', 'auto');
   const theme = take('--theme', null);
+  const regime = take('--regime', 'instrument');
   const strictIndex = args.indexOf('--strict'), strict = strictIndex >= 0;
   if (strict) args.splice(strictIndex, 1);
-  if (args.length !== 1 || args[0].startsWith('--') || widths.some(w => !Number.isInteger(w) || w < 1 || w > 10000) || !['auto', 'desktop', 'mobile'].includes(mode) || (theme !== null && !THEME_ID_RE.test(theme))) {
-    throw new Error('usage: tokens.mjs check file.html [--width 1440,390] [--mode auto|desktop|mobile] [--theme <name>] [--project-css] [--strict] [--json] [--out <file>]');
+  if (args.length !== 1 || args[0].startsWith('--') || widths.some(w => !Number.isInteger(w) || w < 1 || w > 10000) || !['auto', 'desktop', 'mobile'].includes(mode) || !['editorial', 'instrument', 'publication'].includes(regime) || (theme !== null && !THEME_ID_RE.test(theme))) {
+    throw new Error('usage: tokens.mjs check file.html [--width 1440,390] [--mode auto|desktop|mobile] [--theme <name>] [--regime editorial|instrument|publication] [--project-css] [--strict] [--json] [--out <file>]');
   }
   const sourcePath = resolve(String(args[0]).replace(/[?#].*$/, ''));
   const targetOut = out ? resolve(out) : null;
@@ -3444,6 +3450,7 @@ export async function main(argv) {
     widths,
     mode,
     theme,
+    regime,
     strict,
     json,
     projectCss,

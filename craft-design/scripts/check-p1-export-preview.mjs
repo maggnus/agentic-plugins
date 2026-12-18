@@ -462,6 +462,45 @@ document.getElementById('btn-theme').onclick = () => {
     assert.ok(cc.includes('WCAG 2.3.1') && cc.includes('@property --n'), 'charter-craft.md covers WCAG 2.3.1 Three Flashes & @property --n');
   }
 
+  // 13. Architectural craft upgrade: regime-aware tokens.mjs, conic-gradient & translucent hairline borders, modular html-bundle --inline.
+  {
+    const expressiveHtml = `<!doctype html><html><head><style>/* tokens:start */
+:root { --bg: #0f1115; --fg: #f4f1ea; --accent: #ff4d2e; --unused-tone: #123456; }
+/* tokens:end */
+body { background: var(--bg); color: var(--fg); }
+.hero { background-image: conic-gradient(from 90deg, #ff4d2e, #1648d8); box-shadow: 0 24px 64px rgba(15, 17, 21, 0.45); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 22px; }
+h1 { font-size: clamp(56px, 8vw, 132px); }
+</style></head><body><section class="hero"><h1>Poster</h1></section></body></html>`;
+
+    const strictCheck = inspectHtml(expressiveHtml, { regime: 'instrument' });
+    const strictBlocking = strictCheck.warnings.filter(w => w.severity !== 'advisory');
+    assert.ok(strictBlocking.some(w => w.code === 'literal'), 'instrument regime keeps decorative literals blocking');
+    assert.ok(strictBlocking.some(w => w.code === 'unused-token'), 'instrument regime keeps unused-token blocking');
+
+    const editorialCheck = inspectHtml(expressiveHtml, { regime: 'editorial' });
+    const editorialBlocking = editorialCheck.warnings.filter(w => w.severity !== 'advisory');
+    assert.equal(editorialBlocking.length, 0, 'editorial regime treats decorative shadows, conic-gradient, radii, display sizes & unused tokens as non-blocking advisory: ' + JSON.stringify(editorialBlocking));
+    assert.ok(editorialCheck.warnings.some(w => w.code === 'literal' && w.severity === 'advisory'), 'editorial still reports decorative literals as advisory');
+
+    const brokenEditorial = inspectHtml(`<!doctype html><html><head><style>/* tokens:start */:root{--bg:#fff;--fg:#111}/* tokens:end */body{background:var(--bg);color:var(--missing-ink)}</style></head><body><h1>Broken</h1></body></html>`, { regime: 'editorial' });
+    assert.ok(brokenEditorial.warnings.some(w => w.code === 'undefined-token' && w.severity !== 'advisory'), 'editorial regime still blocks broken undefined-token references');
+
+    // Modular multi-file HTML bundle with CSS @import + --inline single-file output.
+    const modDir = join(work, 'modular-site');
+    mkdirSync(modDir, { recursive: true });
+    writeFileSync(join(modDir, 'tokens.css'), '/* tokens:start */\n:root { --bg: #ffffff; --fg: #111111; }\n/* tokens:end */\n');
+    writeFileSync(join(modDir, 'extra.css'), '.badge { font-weight: 700; }\n');
+    writeFileSync(join(modDir, 'styles.css'), '@import "./extra.css";\nbody { background: var(--bg); color: var(--fg); }\n');
+    writeFileSync(join(modDir, 'app.js'), 'window.__ready = true;\n');
+    writeFileSync(join(modDir, 'index.html'), '<!doctype html><html><head><link rel="stylesheet" href="./tokens.css"><link rel="stylesheet" href="./styles.css"></head><body><h1>Modular</h1><script src="./app.js"></script></body></html>');
+
+    const modBundle = exportHtmlBundle(join(modDir, 'index.html'), { outDir: join(work, 'out-mod-bundle') });
+    assert.ok(modBundle.files.includes('extra.css') && modBundle.files.includes('app.js'), 'html-bundle crawls CSS @import and local JS');
+    const inlineBundle = exportHtmlBundle(join(modDir, 'index.html'), { outDir: join(work, 'out-inline-bundle'), inline: true });
+    const inlinedHtml = readFileSync(join(work, 'out-inline-bundle/index.html'), 'utf8');
+    assert.ok(inlineBundle.inline === true && inlinedHtml.includes('data-inlined="tokens.css"') && inlinedHtml.includes('data-inlined="app.js"'), 'html-bundle --inline embeds linked local CSS and JS cleanly');
+  }
+
   console.log('P1/P2 export, ds-json, CVD audit, Google Fonts validator, preview v2, and batch verify checks passed');
 } finally {
   rmSync(work, { recursive: true, force: true });
