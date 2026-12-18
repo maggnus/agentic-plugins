@@ -1,14 +1,17 @@
-# Правила репозитория
+# Repository rules
 
-- Плагины предназначены только для Codex и Claude Code; обе платформы обязательны.
-- Локальная установка строго запрещена. Устанавливать и обновлять плагины можно
-  только из `maggnus/agentic-plugins` на GitHub с привязкой к опубликованному
-  неизменяемому тегу выпуска.
-- Нельзя устанавливать из локального каталога или клона, подключать локальный
-  каталог плагинов, копировать файлы в каталоги установки или вручную менять кэш.
-- Каждое изменение требует повышения единой версии всех плагинов и публикации в GitHub.
-  Все манифесты Claude Code используют версию тега без `v`; все манифесты Codex —
-  ту же версию с общим техническим суффиксом `+codex.<timestamp>`.
-- Версию, коммит выпуска и тег создаёт semantic-release в GitHub Actions после отправки
-  изменений в `main`. Не повышать версии вручную; дождаться успешной публикации.
-- Порядок публикации и команды установки находятся в `README.md`.
+- Plugins target all agent platforms that can support them (Claude Code, Codex,
+  Antigravity, and other compatible agent runtimes). Packaging valid manifests
+  for both Claude Code and Codex is mandatory for every plugin, alongside
+  portable skill/hook support for other compatible hosts.
+- Local installation is strictly forbidden. Install and update plugins only from
+  `maggnus/agentic-plugins` on GitHub pinned to a published immutable release tag.
+- Never install from a local directory or clone, connect a local plugin directory,
+  copy files into installation directories, or manually edit the plugin cache.
+- Every change bumps one shared version across all plugins and publishes to GitHub.
+  All Claude Code manifests use the tag version without `v`; all Codex manifests
+  use the same version with a shared technical suffix `+codex.<timestamp>`.
+- Version bumps, release commits, and tags are created by semantic-release in
+  GitHub Actions after pushing to `main`. Never bump versions manually; wait for
+  a successful release.
+- Publishing workflow and installation commands are documented in `README.md`.

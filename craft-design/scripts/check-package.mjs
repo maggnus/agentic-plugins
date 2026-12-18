@@ -219,28 +219,30 @@ assert.ok(atelierTokens.includes('#efe7d2') && atelierTokens.includes('#ed6f5c')
 const size = walk(library).reduce((sum, p) => sum + statSync(p).size, 0);
 assert.ok(size < 5 * 1024 * 1024, `curated library stays under 5 MB (${(size / 1048576).toFixed(2)} MB)`);
 assert.ok(statSync(join(skill, 'references/charter-craft.md')).size < 24500, 'charter-craft.md stays under 24.5 KB');
-for (const overlayId of ['dashboard', 'mobile-app', 'taste-skill']) {
+for (const overlayId of ['dashboard', 'mobile-app', 'taste-skill', 'saas-landing', 'web-prototype', 'soft-skill', 'minimalist-skill']) {
   const overlayBody = read(join(plugin, 'overlays', overlayId + '.md')).trim();
   const entryBody = read(join(library, 'skills', overlayId, 'ENTRY.md'));
   assert.ok(overlayBody.length > 50 && entryBody.includes(overlayBody), `${overlayId}/ENTRY.md includes its adaptation overlay`);
 }
 assert.equal(config.splitThresholdBytes, 32000, 'sync.config.json splitThresholdBytes raised to 32000');
-assert.deepEqual(config.coreSections?.['taste-skill'], ['01', '02', '05', '10'], 'sync.config.json declares taste-skill coreSections');
+assert.deepEqual(config.coreSections?.['taste-skill'], ['01', '02'], 'sync.config.json declares taste-skill coreSections');
 assert.equal(existsSync(join(library, 'skills/emil-design-eng/sections')), false, 'emil-design-eng merged back into whole ENTRY.md without sections/');
 const emilMerged = read(join(library, 'skills/emil-design-eng/ENTRY.md'));
 assert.ok(Buffer.byteLength(emilMerged) > 25000 && emilMerged.includes('# Design Engineering') && emilMerged.includes('## Review Checklist'), 'emil-design-eng ENTRY.md contains full merged content');
-assert.deepEqual(parseCoreSections(read(join(library, 'skills/taste-skill/ENTRY.md'))), ['01', '02', '05', '10'], 'taste-skill ENTRY.md carries craft.core_sections in frontmatter');
+assert.deepEqual(parseCoreSections(read(join(library, 'skills/taste-skill/ENTRY.md'))), ['01', '02'], 'taste-skill ENTRY.md carries craft.core_sections in frontmatter');
 
-// v17.4 documentation & workflow surface checks.
+// Documentation & workflow surface checks.
 assert.ok(read(join(library, 'craft/color.md')).includes('Material Finish beside Photography'), 'color.md documents Material Finish beside Photography');
 assert.ok(read(join(library, 'craft/composition.md')).includes('2×2') && read(join(library, 'craft/composition.md')).includes('overview-390.png'), 'composition.md documents mobile 2×2 grids and overview-390.png');
 assert.ok(read(join(library, 'craft/anti-ai-slop.md')).includes('Elena Rostova'), 'anti-ai-slop.md flags recycled AI placeholder names');
-assert.ok(read(join(skill, 'references/visual-concepts.md')).includes('image-generator'), 'visual-concepts.md notes sandboxed image-generator hosts');
+const visualConceptsDoc = read(join(skill, 'references/visual-concepts.md'));
+assert.ok(visualConceptsDoc.includes('image-generator'), 'visual-concepts.md notes sandboxed image-generator hosts');
+assert.ok(visualConceptsDoc.includes('images.mjs import'), 'visual-concepts.md documents images.mjs import');
 const inspectionDoc = read(join(skill, 'references/inspection.md'));
-for (const token of ['overview-390.png', '--only tokens', '--keep-history', 'viewportRatio']) {
+for (const token of ['overview-390.png', '--only tokens', '--keep-history', 'viewportRatio', 'flaggedStrips', 'non-local-image']) {
   assert.ok(inspectionDoc.includes(token), `references/inspection.md documents ${token}`);
 }
-for (const token of ['.craft-guide-packet.md', 'overview-390.png', '--only tokens', '--keep-history']) {
+for (const token of ['.craft-guide-packet.md', 'overview-390.png', '--only tokens', '--keep-history', 'images.mjs import']) {
   assert.ok(router.includes(token), `SKILL.md mentions ${token}`);
 }
 

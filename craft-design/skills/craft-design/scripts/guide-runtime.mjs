@@ -4,6 +4,16 @@ import {join,resolve} from 'node:path';
 import {tmpdir,homedir} from 'node:os';
 import {createHash} from 'node:crypto';
 export const guardDirectory=()=>join(tmpdir(),'craft-guide-guards-'+(process.getuid?.()??'user'));
+export const STATELESS_PACKET_DIR_NAME='craft-guide-packets-'+(process.getuid?.()??'user');
+export const statelessPacketDirectory=()=>join(tmpdir(),STATELESS_PACKET_DIR_NAME);
+export const STATELESS_PACKET_FILE_RE=/^packet-[0-9a-f]{16}\.md$/;
+export function isSecureManagedStat(st,{isDir=false}={}) {
+  if(!st||st.isSymbolicLink())return false;
+  if(isDir?!st.isDirectory():(!st.isFile()||st.nlink>1))return false;
+  if(typeof process.getuid==='function'&&typeof st.uid==='number'&&st.uid!==process.getuid())return false;
+  if(process.platform!=='win32'&&(st.mode&0o077)!==0)return false;
+  return true;
+}
 export function expandHome(value) {
   if(typeof value!=='string')return value;
   if(value==='~')return homedir();

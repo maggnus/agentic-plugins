@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -481,7 +481,85 @@ try {
       assert.equal(directMob4.columns, 4, '6-8 mobile strips render in 4 columns');
       assert.ok(directMob4.width <= 1440, '4-col mobile overview stays <= 1440px wide');
 
-      console.log('inspection fixtures passed: clipping, bleed-type, photo-hero contrast, occlusion, repair, scroll policy, WCAG inline links, captions, 8 advisory heuristics, compositionProfile, overview sheets (desktop+mobile), names, images, fonts, state and hashes');
+      // non-local-image guard: blocks absolute local paths (/Users/..., /tmp/...), file://, and ../ escaping artifact dir
+      // on <img src>, <source srcset>, and CSS background-image: url(...), while allowing relative img/..., data:, and https://.
+      const imgDir = join(work, 'img');
+      mkdirSync(imgDir, { recursive: true });
+      writeFileSync(join(imgDir, 'ok.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="#1b4332"/></svg>');
+      const badNonLocalHtml = `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>
+          body{margin:0;padding:16px;background:#fff;color:#111;font:16px/1.5 Arial,sans-serif}
+          .css-abs{width:120px;height:60px;background-image:url("/Users/example/.gemini/brain/bg.png")}
+          .css-file{width:120px;height:60px;background-image:url("file:///tmp/bg2.png")}
+        </style>
+        <body>
+          <img id="img-abs" src="/Users/example/.gemini/brain/hero.png" width="80" height="80" alt="Absolute leak">
+          <img id="img-file" src="file:///tmp/hero.png" width="80" height="80" alt="File URL leak">
+          <img id="img-esc" src="../outside-escape.png" width="80" height="80" alt="Escaping relative path">
+          <picture>
+            <source id="src-abs" srcset="/tmp/pic.webp 1x, img/ok.svg 2x">
+            <img id="pic-ok" src="img/ok.svg" width="80" height="80" alt="OK fallback">
+          </picture>
+          <div id="bg-abs" class="css-abs"></div>
+          <div id="bg-file" class="css-file"></div>
+          <div id="bg-inline-esc" style="width:120px;height:60px;background-image:url('../inline-escape.png')"></div>
+          <div id="bg-hidden-tab" hidden style="width:120px;height:60px;background-image:url('/Users/example/.gemini/brain/hidden-tab-leak.png')"></div>
+        </body></html>`;
+      const badNonLocalRun = await run('non-local-bad', badNonLocalHtml, ['--strict'], 720, 640);
+      assert.equal(badNonLocalRun.status, 1, 'non-local-image triggers strict error exit 1');
+      const nonLocalSels = badNonLocalRun.report.findings.filter(f => f.code === 'non-local-image' && f.severity === 'error').map(f => f.selector);
+      for (const expectedSel of ['#img-abs', '#img-file', '#img-esc', '#src-abs', '#bg-abs', '#bg-file', '#bg-inline-esc', '#bg-hidden-tab']) {
+        assert.ok(nonLocalSels.includes(expectedSel), `non-local-image error detected on ${expectedSel} (got ${JSON.stringify(nonLocalSels)})`);
+      }
+      assert.ok(!nonLocalSels.includes('#pic-ok'), 'valid relative img/ok.svg is not flagged as non-local-image');
+
+      const goodLocalImgHtml = `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>body{margin:0;padding:16px;background:#fff;color:#111;font:16px/1.5 Arial,sans-serif}.bg-ok{width:120px;height:60px;background-image:url("img/ok.svg")}</style>
+        <body><img src="img/ok.svg" width="80" height="80" alt="Local"><img src="${photoSvgUri}" width="80" height="80" alt="Data URI"><div class="bg-ok"></div></body></html>`;
+      const goodLocalImgRun = await run('non-local-good', goodLocalImgHtml, ['--strict'], 720, 640);
+      assert.equal(goodLocalImgRun.status, 0, 'valid local img/ and data: URLs pass with 0 non-local-image errors: ' + goodLocalImgRun.stdout);
+      assert.ok(!goodLocalImgRun.report.findings.some(f => f.code === 'non-local-image'));
+
+      // Per-code cap eliminates global maxFindings = 200 cliff:
+      // 256 distinct-craftId small-target buttons + 4 text-contrast defects + horizontal-overflow at 390px
+      // must NOT set truncated:true and must NEVER drop horizontal-overflow or text-contrast.
+      const cells256 = Array.from({ length: 256 }, (_, i) => `<button id="c-${i}" data-craft-id="cell-${i}" style="width:18px;height:18px;padding:0;min-width:0;min-height:0">${i}</button>`).join('');
+      const cap256Html = `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>*{box-sizing:border-box}body{margin:0;padding:8px;background:#ffffff;color:#111111;font:14px/1.4 Arial,sans-serif}
+        .grid{display:flex;flex-wrap:wrap;gap:2px;width:620px}.faint{color:#e6e6e6;margin:4px 0}</style>
+        <body>
+          <div class="grid">${cells256}</div>
+          <footer>
+            <p id="fc-1" data-craft-id="colophon-1" class="faint">Colophon contrast 1</p>
+            <p id="fc-2" data-craft-id="colophon-2" class="faint">Colophon contrast 2</p>
+            <p id="fc-3" data-craft-id="colophon-3" class="faint">Colophon contrast 3</p>
+            <p id="fc-4" data-craft-id="colophon-4" class="faint">Colophon contrast 4</p>
+          </footer>
+        </body></html>`;
+      const cap256Run = await run('cap-256', cap256Html, ['--strict'], 390, 844);
+      assert.equal(cap256Run.report.truncated, false, '256 small-target warnings do not set truncated: true');
+      assert.equal(cap256Run.report.findings.filter(f => f.code === 'small-target').length, 40, 'per-code cap retains 40 detailed small-target findings');
+      assert.equal(cap256Run.report.overflowCounts?.['small-target'], 216, 'overflowCounts tracks remaining 216 small-target occurrences');
+      assert.ok(cap256Run.report.findings.some(f => f.code === 'horizontal-overflow' && f.severity === 'error'), 'horizontal-overflow is never dropped by 256 small-target findings');
+      const foundContrast = cap256Run.report.findings.filter(f => f.code === 'text-contrast').map(f => f.selector).sort();
+      assert.deepEqual(foundContrast, ['#fc-1', '#fc-2', '#fc-3', '#fc-4'], 'all 4 text-contrast findings survive 256 small-target findings');
+
+      // Off-screen focus-only skip-links (.skip-link at left:-9999px) are exempt from mobile small-target,
+      // while visible small on-screen links/buttons remain flagged.
+      const skipLinkHtml = `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>body{margin:0;padding:16px;background:#fff;color:#111;font:16px/1.5 Arial,sans-serif}
+        .skip-link{position:absolute;left:-9999px;top:0;width:16px;height:16px}
+        .tiny-vis{display:inline-block;width:20px;height:20px;background:#111;color:#fff;font-size:12px}</style>
+        <body>
+          <a id="skip-main" class="skip-link" href="#main">Skip to main</a>
+          <main id="main"><a id="tiny-vis" class="tiny-vis" href="#a">Go</a></main>
+        </body></html>`;
+      const skipLinkRun = await run('skip-link-390', skipLinkHtml, ['--strict'], 390, 844);
+      const smallTargetSels = skipLinkRun.report.findings.filter(f => f.code === 'small-target').map(f => f.selector);
+      assert.ok(!smallTargetSels.includes('#skip-main'), 'off-screen .skip-link is exempt from small-target');
+      assert.ok(smallTargetSels.includes('#tiny-vis'), 'visible small link still triggers small-target');
+
+      console.log('inspection fixtures passed: clipping, bleed-type, photo-hero contrast, non-local-image, per-code cap, off-screen skip-link, occlusion, repair, scroll policy, WCAG inline links, captions, 8 advisory heuristics, compositionProfile, overview sheets (desktop+mobile), names, images, fonts, state and hashes');
     } finally {
       await browser.close();
     }

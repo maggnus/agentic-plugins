@@ -5,18 +5,31 @@ import { execFileSync } from 'node:child_process';
 import { dirname, resolve, join, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
-import { consumeInvocation, resolveGuidePath } from './guide-runtime.mjs';
+import { consumeInvocation, resolveGuidePath, statelessPacketDirectory, isSecureManagedStat } from './guide-runtime.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const skillRoot = resolve(here, '..');
 export const PAGE_BYTES = 36000;
 export const PACKET_FILENAME = '.craft-guide-packet.md';
-export const PACKET_FILE_THRESHOLD_BYTES = 8500;
+export const PACKET_STDOUT_THRESHOLD = 7500;
+export const PACKET_FILE_THRESHOLD_BYTES = PACKET_STDOUT_THRESHOLD;
 const COMPACT_CARD_MAX_BYTES = 1800;
 export const VALID_REGIMES = ['editorial', 'instrument', 'publication'];
 const SPLIT_AUTO_ALL_BYTES = 32768;
 const PICK_BATCH_LIMIT_BYTES = 128000;
 const MOTION_OR_APP_SKILLS = new Set(['animate', 'emil-design-eng', 'webgl-experience', 'mobile-app', 'mobile-onboarding', 'web-prototype', 'design-system']);
+const PUBLICATION_SKILLS = new Set([
+  'blog-post',
+  'docs-page',
+  'clinical-case-report',
+  'pm-spec',
+  'eng-runbook',
+  'meeting-notes',
+  'data-report',
+  'finance-report',
+  'release-notes-one-pager',
+  'writing-guidelines',
+]);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const read = file => readFileSync(file, 'utf8');
 export const capabilities = JSON.parse(read(join(skillRoot, 'references/capabilities.json')));
@@ -364,7 +377,7 @@ export function sectionsForEntry(row, entrySections = undefined, { root = skillR
   }
   if (Array.isArray(entrySections)) {
     if (!entrySections.length) {
-      throw new Error('entrySections must be "core", "all", or a non-empty array of section prefixes (e.g. ["01","02","05","10"]).');
+      throw new Error('entrySections must be "core", "all", or a non-empty array of section prefixes (e.g. ["01","02"]).');
     }
     const picked = [], seen = new Set();
     for (const tok of entrySections) {
@@ -379,7 +392,7 @@ export function sectionsForEntry(row, entrySections = undefined, { root = skillR
     }
     return picked;
   }
-  throw new Error('entrySections must be "core", "all", or a non-empty array of section prefixes (e.g. ["01","02","05","10"]).');
+  throw new Error('entrySections must be "core", "all", or a non-empty array of section prefixes (e.g. ["01","02"]).');
 }
 
 function entryNeedsConventions(entryMd) {
@@ -401,20 +414,24 @@ function craftFilesForEntry(row, regime = null) {
   if ((regime === 'editorial' || regime === 'publication') && !MOTION_OR_APP_SKILLS.has(row.id)) {
     existing = existing.filter(n => n !== 'animation-discipline');
   }
-  const inferredEditorial = /\b(landing|editorial|brand|portfolio|blog|article|magazine|poster|brochure|print)\b/i
-    .test([row.id, row.mode, row.scenario, row.summary].join(' '));
-  const isEditorial = regime === 'editorial' || regime === 'publication'
-    ? true
-    : regime === 'instrument'
-      ? false
-      : inferredEditorial;
-  const useEditorialHierarchy = isEditorial || existing.includes('typography-hierarchy-editorial');
-  const coreCraft = useEditorialHierarchy
-    ? ['composition', 'typography', 'typography-hierarchy-editorial', 'color', 'anti-ai-slop']
-    : ['composition', 'typography', 'typography-hierarchy', 'color', 'anti-ai-slop'];
+  if (regime === 'editorial') {
+    existing = existing.filter(n => n !== 'laws-of-ux');
+  }
+  const usePublicationHierarchy =
+    regime === 'publication' ||
+    (regime !== 'instrument' && (PUBLICATION_SKILLS.has(row.id) || existing.includes('typography-hierarchy-editorial')));
+  // Keep auto-injected craft lean so the studio charter drives creative direction;
+  // deep optical/spatial craft docs (composition, color, typography, typography-hierarchy,
+  // laws-of-ux) remain available on demand via `read --path craft/<name>.md` or when
+  // explicitly required by the selected entry.
+  const coreCraft = usePublicationHierarchy
+    ? ['anti-ai-slop', 'typography-hierarchy-editorial']
+    : ['anti-ai-slop'];
   let finalNames = [...new Set([...coreCraft, ...existing])];
-  if (finalNames.includes('typography-hierarchy-editorial')) {
+  if (usePublicationHierarchy) {
     finalNames = finalNames.filter(n => n !== 'typography-hierarchy');
+  } else {
+    finalNames = finalNames.filter(n => n !== 'typography-hierarchy-editorial');
   }
   return finalNames.map(name => 'library/craft/' + name + '.md');
 }
@@ -514,15 +531,15 @@ function refineBriefingText() {
     '- After ANY edit, run `verify.mjs <file> --state <state> --width 1440,390` (or the artifact\'s target widths; add `--fit` only for no-scroll frames).',
     '- `errors`, `tokenWarnings` and `unresolvedReviews` (`status: needs-review`) fail with exit 1; non-blocking `advisory` hints do not block `passed` and need no `--resolutions`.',
     '- For confirmed review exceptions, pass `--resolutions FILE` with matching `sourceSha256` and explicit `code`, `selector` (for element-level findings) and `width`. Never weaken checks or hide content to obtain a pass.',
-    '- View EVERY final PNG (all widths, all 1:1 viewport `strips` `frame-*-s*.png`, dark-theme and `state-tab-*.png` captures), reconcile facts with the brief, and report changed files plus what was verified or left unverified.',
+    '- Tiered visual inspection: open `overview-1440.png`, `overview-390.png`, `frame-1440-s1.png`, and `frame-390-s1.png` (plus `overview-dark-*.png` / `overview-tabs.png` if generated), then open `flaggedStrips` from `verify.mjs` and any band that looks suspect on an overview at 1:1. Reconcile facts with the brief and report changed files plus what was verified or left unverified.',
   ].join('\n');
 }
 
 function extractDirectionSection(directionsText, id) {
   const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const secMatch = directionsText.match(new RegExp(`^### [^\\n]*\`\\(id:\\s*${escaped}\\)\`[\\s\\S]*?(?=^### |^## |$)`, 'm'));
+  const secMatch = directionsText.match(new RegExp(`^### [^\\n]*\`\\(id:\\s*${escaped}\\)\`[\\s\\S]*?(?=\\n### |\\n## |(?![\\s\\S]))`, 'm'));
   if (!secMatch) return null;
-  const compMatch = directionsText.match(/^## Compositional proportions[\s\S]*$/m);
+  const compMatch = directionsText.match(/^## (?:Section alternation patterns|Compositional proportions)[\s\S]*/m);
   return compMatch ? `${secMatch[0].trimEnd()}\n\n${compMatch[0].trimEnd()}\n` : `${secMatch[0].trimEnd()}\n`;
 }
 
@@ -718,8 +735,8 @@ function writePacketFile(statePath, content) {
     if (existing.isSymbolicLink()) {
       throw new Error(`Refusing to write packet file through symlink: ${target}`);
     }
-    if (!existing.isFile()) {
-      throw new Error(`Refusing to overwrite non-file packet target: ${target}`);
+    if (!existing.isFile() || existing.nlink > 1) {
+      throw new Error(`Refusing to overwrite non-file or hardlinked packet target: ${target}`);
     }
   }
   const tmp = join(realDir, `.craft-guide-packet.${randomUUID()}.tmp`);
@@ -728,10 +745,43 @@ function writePacketFile(statePath, content) {
   try {
     let recheck = null;
     try { recheck = lstatSync(target); } catch (err) { if (err?.code !== 'ENOENT') throw err; }
-    if (recheck && (recheck.isSymbolicLink() || !recheck.isFile())) {
-      throw new Error(`Refusing to overwrite symlink or non-file packet target: ${target}`);
+    if (recheck && (recheck.isSymbolicLink() || !recheck.isFile() || recheck.nlink > 1)) {
+      throw new Error(`Refusing to overwrite symlink, hardlink, or non-file packet target: ${target}`);
     }
     renameSync(tmp, join(realDir, PACKET_FILENAME));
+  } catch (err) {
+    try { unlinkSync(tmp); } catch {}
+    throw err;
+  }
+  return target;
+}
+
+function writeManagedPacketFile(content, label = '') {
+  const dir = statelessPacketDirectory();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const dirStat = lstatSync(dir);
+  if (!isSecureManagedStat(dirStat, { isDir: true })) {
+    throw new Error(`Refusing to write stateless packet into symlink, foreign, or group/world-accessible directory: ${dir}`);
+  }
+  const realDir = realpathSync(dir);
+  const payload = content.endsWith('\n') ? content : content + '\n';
+  const filename = `packet-${hash(`${label}\n${payload}`).slice(0, 16)}.md`;
+  const target = join(dir, filename);
+  const realTarget = join(realDir, filename);
+  let existing = null;
+  try { existing = lstatSync(realTarget); } catch (err) { if (err?.code !== 'ENOENT') throw err; }
+  if (existing && !isSecureManagedStat(existing)) {
+    throw new Error(`Refusing to overwrite symlink, hardlink, foreign, or group/world-accessible stateless packet: ${target}`);
+  }
+  const tmp = join(realDir, `.packet-${randomUUID()}.tmp`);
+  writeFileSync(tmp, payload, { flag: 'wx', mode: 0o600 });
+  try {
+    let recheck = null;
+    try { recheck = lstatSync(realTarget); } catch (err) { if (err?.code !== 'ENOENT') throw err; }
+    if (recheck && !isSecureManagedStat(recheck)) {
+      throw new Error(`Refusing to overwrite symlink, hardlink, foreign, or group/world-accessible stateless packet: ${target}`);
+    }
+    renameSync(tmp, realTarget);
   } catch (err) {
     try { unlinkSync(tmp); } catch {}
     throw err;
@@ -752,68 +802,125 @@ function packetNotice(packetPath) {
   return `[Packet file: ${packetPath} — if your runner truncated stdout, read this full file via read_file before running the next command]`;
 }
 
-function formatCompactCard({ header, prefix = '', packetPath, fullBytes, sources = [], receipt = null, nextLine = null }) {
+function truncateUtf8(text, maxBytes) {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let out = '';
+  for (const ch of text) {
+    if (Buffer.byteLength(out + ch, 'utf8') > Math.max(0, maxBytes - 3)) break;
+    out += ch;
+  }
+  return out + '...';
+}
+
+function formatCompactCard({ header, prefix = '', packetPath, fullBytes, sources = [], nextLine = null, hasReceipt = false }) {
   const topLines = [header];
   if (prefix) topLines.push(prefix);
   topLines.push(`Packet file: ${packetPath} (${fullBytes} bytes)`);
-  topLines.push('Read the full packet file via read_file before running the next command.');
+  topLines.push(
+    hasReceipt
+      ? 'Read the full packet file via read_file (or cat on shell-only hosts) before continuing; the acknowledgement token is at the end of that file.'
+      : 'Read the full packet file via read_file (or cat on shell-only hosts) for the complete content.'
+  );
 
   const bottomLines = [];
-  if (receipt) bottomLines.push(`Receipt: ${receipt}`);
   if (nextLine) bottomLines.push(nextLine);
 
   const uniqueSources = [...new Set(sources.filter(Boolean))];
-  if (!uniqueSources.length) {
-    return [...topLines, ...bottomLines].join('\n');
+  const baseText = [...topLines, ...bottomLines].join('\n');
+  if (!uniqueSources.length || Buffer.byteLength(baseText, 'utf8') >= COMPACT_CARD_MAX_BYTES - 48) {
+    return Buffer.byteLength(baseText, 'utf8') <= COMPACT_CARD_MAX_BYTES
+      ? baseText
+      : truncateUtf8(baseText, COMPACT_CARD_MAX_BYTES);
   }
 
-  const fixedBytes = Buffer.byteLength([...topLines, `Sources (${uniqueSources.length}):`, ...bottomLines].join('\n'));
-  const reserveOverflow = Buffer.byteLength('\n- ... (+999 more; see packet file)');
+  const fixedBytes = Buffer.byteLength([...topLines, `Sources (${uniqueSources.length}):`, ...bottomLines].join('\n'), 'utf8');
+  const reserveOverflow = Buffer.byteLength('\n- ... (+999 more; see packet file)', 'utf8');
   const sourceLines = [`Sources (${uniqueSources.length}):`];
   let used = fixedBytes;
   for (let idx = 0; idx < uniqueSources.length; idx++) {
     const line = `- ${uniqueSources[idx]}`;
     const remainingAfter = uniqueSources.length - idx - 1;
-    const needed = Buffer.byteLength('\n' + line) + (remainingAfter > 0 ? reserveOverflow : 0);
+    const needed = Buffer.byteLength('\n' + line, 'utf8') + (remainingAfter > 0 ? reserveOverflow : 0);
     if (used + needed > COMPACT_CARD_MAX_BYTES) {
       sourceLines.push(`- ... (+${uniqueSources.length - idx} more; see packet file)`);
       break;
     }
     sourceLines.push(line);
-    used += Buffer.byteLength('\n' + line);
+    used += Buffer.byteLength('\n' + line, 'utf8');
   }
-  return [...topLines, ...sourceLines, ...bottomLines].join('\n');
+  const rendered = [...topLines, ...sourceLines, ...bottomLines].join('\n');
+  return Buffer.byteLength(rendered, 'utf8') <= COMPACT_CARD_MAX_BYTES
+    ? rendered
+    : truncateUtf8(rendered, COMPACT_CARD_MAX_BYTES);
 }
 
-function emitPacket({ statePath = null, usePacketFile = false, fullText, header, prefix = '', sources = [], receipt = null, nextLine = null, clearStale = false }) {
+function resolvePacketMode(inlineFlag, packetFileFlag, savedMode = null) {
+  if (inlineFlag && packetFileFlag) throw new Error('Cannot combine --inline and --packet-file.');
+  if (inlineFlag) return 'inline';
+  if (packetFileFlag) return 'packet-file';
+  if (['auto', 'packet-file', 'inline'].includes(savedMode)) return savedMode;
+  return 'auto';
+}
+
+function readSavedPacketMode(statePath) {
+  if (!statePath || !existsSync(statePath)) return null;
+  try {
+    const parsed = JSON.parse(read(statePath));
+    return ['auto', 'packet-file', 'inline'].includes(parsed?.packetMode) ? parsed.packetMode : null;
+  } catch {
+    return null;
+  }
+}
+
+function modeFlagsFor(packetMode) {
+  if (packetMode === 'packet-file') return ['--packet-file'];
+  if (packetMode === 'inline') return ['--inline'];
+  return [];
+}
+
+function emitPacket({ statePath = null, packetMode = 'auto', fullText, header, prefix = '', sources = [], nextLine = null, hasReceipt = false, clearStale = false, statelessLabel = '' }) {
   const fullBytes = Buffer.byteLength(fullText, 'utf8');
-  const shouldWrite = Boolean(statePath) && (usePacketFile || fullBytes > PACKET_FILE_THRESHOLD_BYTES);
-  if (!shouldWrite) {
+  if (packetMode === 'inline') {
+    if (statePath && fullBytes > PACKET_STDOUT_THRESHOLD) {
+      const packetPath = writePacketFile(statePath, fullText);
+      const notice = packetNotice(packetPath);
+      const parts = [notice];
+      if (prefix) parts.push(prefix);
+      parts.push(fullText);
+      parts.push(notice);
+      console.log(parts.join('\n'));
+      return;
+    }
     if (clearStale && statePath) removePacketFile(statePath);
     console.log(prefix ? `${prefix}\n${fullText}` : fullText);
     return;
   }
-  const packetPath = writePacketFile(statePath, fullText);
-  if (usePacketFile) {
-    console.log(formatCompactCard({ header, prefix, packetPath, fullBytes, sources, receipt, nextLine }));
+
+  const useCompactCard = packetMode === 'packet-file' || fullBytes > PACKET_STDOUT_THRESHOLD;
+  if (!useCompactCard) {
+    if (clearStale && statePath) removePacketFile(statePath);
+    console.log(prefix ? `${prefix}\n${fullText}` : fullText);
     return;
   }
-  const notice = packetNotice(packetPath);
-  const parts = [notice];
-  if (prefix) parts.push(prefix);
-  parts.push(fullText);
-  parts.push(notice);
-  console.log(parts.join('\n'));
+
+  const packetPath = statePath
+    ? writePacketFile(statePath, fullText)
+    : writeManagedPacketFile(fullText, statelessLabel || header);
+  console.log(formatCompactCard({ header, prefix, packetPath, fullBytes, sources, nextLine, hasReceipt }));
 }
 
-function choosePrompt(path, usePacketFile = false) {
-  const decideCmd = guideCommand('decide', '--state', path, '--json', 'JSON', ...(usePacketFile ? ['--packet-file'] : []));
-  return 'BASE COMPLETE. Before authoring: inspect actual tools and select the route. Save plan JSON: {"regime":"editorial|instrument|publication","visualPath":"generated|reference|direct","reason":"why for this task","tools":{"generation":{"status":"available|unavailable|unknown","evidence":"observed tool or discovery result"},"viewing":{"status":"available|unavailable|unknown","evidence":"observed viewer"}},"visualContract":{"source":"library-system|project-brand|custom-spec",...},"entryId":"catalog id when using library","entrySections":["01","02","05","10"],"use":["library","tokens","inspection","preview"]}.\nRegimes: editorial (brand/venue/culture/flagship — when image generation and viewing are available, consider visualPath:"generated" or a cohesive multi-shot photo series instead of defaulting to "direct"), instrument (dashboards/consoles/tools/design-systems — typically "direct"), publication (essays/reports/print). entrySections is optional for split entries (defaults to craft.core_sections or all if <=32KB; accepts prefix array, "core", or "all").\nvisualContract modes: library-system -> {"source":"library-system","systemId":"...","adaptation":"..."}; custom-spec -> {"source":"custom-spec","palette":"...","tonalPlan":"...","typography":"...","inspiredBy":"directions.md#... (optional)"}; project-brand -> {"source":"project-brand","brandSource":"..."}.\nIds: ' + capabilities.map(c => c.id).join(', ') + '\nSelect with ' + guideCommand('catalog', '--query', 'WORDS') + ' (ranked, also lists systems & all directions), ' + guideCommand('entry', '--id', 'ID') + ' and ' + guideCommand('read', '--path', 'skills/ID/') + ' (or design-systems/ID/; batch split sections with read --path skills/ID/sections/ --pick 01,02,05,15). Then ' + decideCmd + ' (or --plan PLAN.json).';
+function choosePrompt(path, packetMode = 'auto') {
+  const mFlags = modeFlagsFor(packetMode);
+  const stateFlags = path ? ['--state', path] : [];
+  const decideCmd = guideCommand('decide', '--state', path, '--json', 'JSON', ...mFlags);
+  return 'BASE COMPLETE. Before authoring: inspect actual tools and select the route. Save plan JSON: {"regime":"editorial|instrument|publication","visualPath":"generated|reference|direct","reason":"why for this task","tools":{"generation":{"status":"available|unavailable|unknown","evidence":"observed tool or discovery result"},"viewing":{"status":"available|unavailable|unknown","evidence":"observed viewer"}},"visualContract":{"source":"library-system|project-brand|custom-spec",...},"entryId":"catalog id when using library","entrySections":["01","02"],"use":["library","tokens","inspection","preview"]}.\nRegimes: editorial (brand/venue/culture/flagship — when image generation and viewing are available, consider visualPath:"generated" or a cohesive multi-shot photo series instead of defaulting to "direct"), instrument (dashboards/consoles/tools/design-systems — typically "direct"), publication (essays/reports/print). entrySections is optional for split entries (defaults to craft.core_sections or all if <=32KB; accepts prefix array, "core", or "all").\nvisualContract modes: library-system -> {"source":"library-system","systemId":"...","adaptation":"..."}; custom-spec -> {"source":"custom-spec","palette":"...","tonalPlan":"...","typography":"...","inspiredBy":"directions.md#... (optional)"}; project-brand -> {"source":"project-brand","brandSource":"..."}.\nIds: ' + capabilities.map(c => c.id).join(', ') + '\nSelect with ' + guideCommand('catalog', '--query', 'WORDS', ...stateFlags) + ' (ranked, also lists systems & all directions), ' + guideCommand('entry', '--id', 'ID', ...stateFlags) + ' and ' + guideCommand('read', '--path', 'skills/ID/', ...stateFlags) + ' (or design-systems/ID/; batch split sections with read --path skills/ID/sections/ --pick 01,02). Then ' + decideCmd + ' (or --plan PLAN.json).';
 }
 
-function readyOutput(state) {
+function readyOutput(state, statePath = null) {
+  const stateFlags = statePath ? ['--state', statePath] : [];
+  const visualHint = 'then run verify.mjs with this state and open overview-1440.png, overview-390.png, frame-1440-s1.png, frame-390-s1.png (plus overview-dark-*.png / overview-tabs.png if generated) and any flaggedStrips at 1:1.';
   if (state.mode === 'refine') {
-    return 'READY. Delivered: compact refinement and verification briefing (--mode refine). Keep the locked direction and theme bindings; edit in place, then run verify.mjs with this state and view every final PNG.';
+    return 'READY. Delivered: compact refinement and verification briefing (--mode refine). Keep the locked direction and theme bindings; edit in place, ' + visualHint;
   }
   const usesLibrary = state.plan?.capabilities?.library ? state.plan.capabilities.library.choice === 'use' : Boolean(state.plan?.use?.includes('library'));
   const row = usesLibrary && state.plan?.entryId ? entry(state.plan.entryId) : null;
@@ -823,7 +930,7 @@ function readyOutput(state) {
   const hasSectionsDir = row && existsSync(join(skillRoot, dirname(row.path), 'sections'));
   const sysId = state.plan?.visualContract?.source === 'library-system' ? state.plan.visualContract.systemId : null;
   const sysFiles = sysId ? ['DESIGN.md', 'tokens.css', 'USAGE.md'].filter(f => existsSync(join(skillRoot, `library/design-systems/${sysId}/${f}`))) : [];
-  return 'READY. Delivered and acknowledged: core briefing, capability map, and targeted detail packets' + (row ? `, plus ${row.path}${deliveredSecs.length ? ` (sections: ${deliveredSecs.join(', ')})` : ''} and its craft files` : '') + (sysId ? `, plus design-system ${sysId} (${sysFiles.join(', ') || 'DESIGN.md, tokens.css'})` : '') + '. Route recorded. Not delivered automatically: ' + (row ? `the other files of ${folder} (remaining sections, references, templates, examples)` : 'unselected library sections/examples') + (sysId ? '' : ' and external brand files') + '. Read those the task needs before authoring' + (row ? '; ' + guideCommand('read', '--path', folder) + ' lists the entry files' + (hasSectionsDir ? ' (or batch extra sections with ' + guideCommand('read', '--path', folder + 'sections/', '--pick', '01,02') + ')' : '') : '') + '. Build within scope, then use verify.mjs with this state.';
+  return 'READY. Delivered and acknowledged: core briefing, capability map, and targeted detail packets' + (row ? `, plus ${row.path}${deliveredSecs.length ? ` (sections: ${deliveredSecs.join(', ')})` : ''} and its craft files` : '') + (sysId ? `, plus design-system ${sysId} (${sysFiles.join(', ') || 'DESIGN.md, tokens.css'})` : '') + '. Route recorded. Not delivered automatically: ' + (row ? `the other files of ${folder} (remaining sections, references, templates, examples)` : 'unselected library sections/examples') + (sysId ? '' : ' and external brand files') + '. Read those the task needs before authoring' + (row ? '; ' + guideCommand('read', '--path', folder, ...stateFlags) + ' lists the entry files' + (hasSectionsDir ? ' (or batch extra sections with ' + guideCommand('read', '--path', folder + 'sections/', '--pick', '01,02', ...stateFlags) + ')' : '') : '') + '. Build within scope, ' + visualHint;
 }
 
 const formatCatalogRow = r => `${r.kind} ${r.id} ${[r.mode, r.platform, r.scenario].filter(Boolean).join('/')}: ${r.kind === 'direction' ? r.summary : r.summary.slice(0, 180)}`;
@@ -834,15 +941,16 @@ function formatAllDirections() {
   return 'Directions (all available — use in visualContract.inspiredBy):\n' + dirs.map(formatCatalogRow).join('\n');
 }
 
-function formatCatalog(query, includeSeeds = false) {
+function formatCatalog(query, includeSeeds = false, statePath = null) {
   const result = searchCatalog(query, { includeSeeds });
   if (!result.groups.length) {
     throw new Error('No searchable word in the query' + (result.unknown.length ? ' (unmapped: ' + result.unknown.join(', ') + ')' : '') + '. Use English catalog words such as landing, dashboard, mobile, onboarding, poster, report, or an id.');
   }
+  const stateFlags = statePath ? ['--state', statePath] : [];
   const note = [result.ignored.length ? 'ignored: ' + result.ignored.join(', ') : '', result.unknown.length ? 'unmapped: ' + result.unknown.join(', ') : ''].filter(Boolean).join('; ');
   const sysSection = result.systems?.length ? '\n\nDesign systems (use in visualContract.systemId):\n' + result.systems.map(formatCatalogRow).join('\n') : '';
   const dirSection = result.directions?.length ? '\n\nDirections (all available — use in visualContract.inspiredBy):\n' + result.directions.map(formatCatalogRow).join('\n') : '';
-  return `Catalog matches for ${result.groups.map(g => g.join('/')).join(' + ')}${note ? ' (' + note + ')' : ''}. ${result.complete ? Math.min(result.complete, 8) + ' shown match every word.' : 'No entry matches every word; partial matches, best first.'}\n` + (result.rows.map(formatCatalogRow).join('\n') || 'No matching entry.') + sysSection + dirSection + `\n\nPreview a skill: ${guideCommand('entry', '--id', 'ID')}. List an entry's or system's files: ${guideCommand('read', '--path', 'skills/ID/')} or design-systems/ID/.`;
+  return `Catalog matches for ${result.groups.map(g => g.join('/')).join(' + ')}${note ? ' (' + note + ')' : ''}. ${result.complete ? Math.min(result.complete, 8) + ' shown match every word.' : 'No entry matches every word; partial matches, best first.'}\n` + (result.rows.map(formatCatalogRow).join('\n') || 'No matching entry.') + sysSection + dirSection + `\n\nPreview a skill: ${guideCommand('entry', '--id', 'ID', ...stateFlags)}. List an entry's or system's files: ${guideCommand('read', '--path', 'skills/ID/', ...stateFlags)} or design-systems/ID/.`;
 }
 
 export function main(argv) {
@@ -851,78 +959,89 @@ export function main(argv) {
   const has = flag => { const i = args.indexOf(flag); if (i < 0) return false; args.splice(i, 1); return true; };
 
   if (command === '--help' || !command) {
-    return console.log('craft-guide.mjs begin --state FILE [--query WORDS] [--mode full|refine] [--packet-file]\ncraft-guide.mjs decide --state FILE (--json JSON | --plan PLAN.json) [--packet-file]\ncraft-guide.mjs next|status --state FILE [--receipt TOKEN] [--packet-file]\ncraft-guide.mjs cancel --state FILE --reason TEXT\ncraft-guide.mjs catalog --query WORDS [--include-seeds] [--state FILE] [--packet-file] | entry --id ID [--page N] [--state FILE] [--packet-file] | read --path LIBRARY_PATH [--pick 01,02,...] [--page N] [--state FILE] [--packet-file]');
+    return console.log('craft-guide.mjs begin --state FILE [--query WORDS] [--mode full|refine] [--inline | --packet-file]\ncraft-guide.mjs decide --state FILE (--json JSON | --plan PLAN.json) [--inline | --packet-file]\ncraft-guide.mjs next|status --state FILE [--receipt TOKEN] [--inline | --packet-file]\ncraft-guide.mjs cancel --state FILE --reason TEXT\ncraft-guide.mjs catalog --query WORDS [--include-seeds] [--state FILE] [--inline | --packet-file] | entry --id ID [--page N] [--state FILE] [--inline | --packet-file] | read --path LIBRARY_PATH [--pick 01,02,...] [--page N] [--state FILE] [--inline | --packet-file]');
   }
   if (command === 'catalog') {
-    const query = take('--query'), includeSeeds = has('--include-seeds'), stateArg = take('--state'), usePacketFile = has('--packet-file');
+    const query = take('--query'), includeSeeds = has('--include-seeds'), stateArg = take('--state'), usePacketFile = has('--packet-file'), useInline = has('--inline');
     if (usePacketFile && !stateArg) throw new Error('--packet-file requires --state FILE.');
     if (!query?.trim() || args.length) throw new Error("catalog --query 'WORDS': English catalog words or an id; common Russian artifact words are mapped.");
     const statePath = stateArg ? resolveGuidePath(process.cwd(), stateArg) : null;
-    const fullText = formatCatalog(query, includeSeeds);
-    const nextCmd = guideCommand('entry', '--id', 'ID', ...(statePath ? ['--state', statePath] : []), ...(usePacketFile ? ['--packet-file'] : []));
+    const packetMode = resolvePacketMode(useInline, usePacketFile, readSavedPacketMode(statePath));
+    const fullText = formatCatalog(query, includeSeeds, statePath);
+    const nextCmd = guideCommand('entry', '--id', 'ID', ...(statePath ? ['--state', statePath] : []), ...modeFlagsFor(packetMode));
     emitPacket({
       statePath,
-      usePacketFile,
+      packetMode,
       fullText,
       header: fullText.split('\n')[0],
       sources: ['library/catalog.tsv'],
       nextLine: `Next: ${nextCmd}`,
+      statelessLabel: `catalog:${query}`,
     });
     return;
   }
   if (command === 'entry') {
-    const id = take('--id'), number = Number(take('--page') || 1), stateArg = take('--state'), usePacketFile = has('--packet-file');
+    const id = take('--id'), number = Number(take('--page') || 1), stateArg = take('--state'), usePacketFile = has('--packet-file'), useInline = has('--inline');
     if (usePacketFile && !stateArg) throw new Error('--packet-file requires --state FILE.');
-    if (args.length) throw new Error('entry --id ID [--page N] [--state FILE] [--packet-file]');
+    if (args.length) throw new Error('entry --id ID [--page N] [--state FILE] [--inline | --packet-file]');
     const row = entry(id), md = read(join(skillRoot, row.path)), pages = splitText(md);
     if (!Number.isInteger(number) || number < 1 || number > pages.length) throw new Error('entry --id ID --page N');
     const statePath = stateArg ? resolveGuidePath(process.cwd(), stateArg) : null;
+    const packetMode = resolvePacketMode(useInline, usePacketFile, readSavedPacketMode(statePath));
+    const stateFlags = statePath ? ['--state', statePath] : [];
+    const mFlags = modeFlagsFor(packetMode);
     const folder = dirname(row.path).replace(/^library\//, '') + '/', split = existsSync(join(skillRoot, dirname(row.path), 'sections'));
     const coreSec = split ? parseCoreSections(md) : [];
     const splitNote = split
-      ? ` This ENTRY.md is a split index; decide auto-delivers ${coreSec.length ? `core sections (${coreSec.join(', ')})` : 'its sections'} (override with entrySections in decide --json, or batch-read extra sections with ${guideCommand('read', '--path', folder + 'sections/', '--pick', '01,02')}).`
+      ? ` This ENTRY.md is a split index; decide auto-delivers ${coreSec.length ? `core sections (${coreSec.join(', ')})` : 'its sections'} (override with entrySections in decide --json, or batch-read extra sections with ${guideCommand('read', '--path', folder + 'sections/', '--pick', '01,02', ...stateFlags)}).`
       : '';
-    const fullText = `${row.path} ${number}/${pages.length}\n${pages[number - 1]}\nCandidate preview. decide delivers this ENTRY.md${split ? ', its auto-selected sections' : ''} and its catalog craft files.${splitNote} Other references, templates, examples and design-system files are not delivered automatically: read those the task needs. ${guideCommand('read', '--path', folder)} lists them.`;
+    const fullText = `${row.path} ${number}/${pages.length}\n${pages[number - 1]}\nCandidate preview. decide delivers this ENTRY.md${split ? ', its auto-selected sections' : ''} and its catalog craft files.${splitNote} Other references, templates, examples and design-system files are not delivered automatically: read those the task needs. ${guideCommand('read', '--path', folder, ...stateFlags)} lists them.`;
     const nextCmd = number < pages.length
-      ? guideCommand('entry', '--id', id, '--page', number + 1, ...(statePath ? ['--state', statePath] : []), ...(usePacketFile ? ['--packet-file'] : []))
-      : guideCommand('read', '--path', folder, ...(statePath ? ['--state', statePath] : []), ...(usePacketFile ? ['--packet-file'] : []));
+      ? guideCommand('entry', '--id', id, '--page', number + 1, ...stateFlags, ...mFlags)
+      : guideCommand('read', '--path', folder, ...stateFlags, ...mFlags);
     emitPacket({
       statePath,
-      usePacketFile,
+      packetMode,
       fullText,
       header: `${row.path} ${number}/${pages.length}`,
       sources: [row.path],
       nextLine: `Next: ${nextCmd}`,
+      statelessLabel: `entry:${id}:${number}`,
     });
     return;
   }
   if (command === 'read') {
-    const target = take('--path'), pickRaw = take('--pick'), number = Number(take('--page') || 1), stateArg = take('--state'), usePacketFile = has('--packet-file');
+    const target = take('--path'), pickRaw = take('--pick'), number = Number(take('--page') || 1), stateArg = take('--state'), usePacketFile = has('--packet-file'), useInline = has('--inline');
     if (usePacketFile && !stateArg) throw new Error('--packet-file requires --state FILE.');
-    if (!target || args.length) throw new Error('read --path LIBRARY_PATH [--pick 01,02,...] [--page N] [--state FILE] [--packet-file]');
+    if (!target || args.length) throw new Error('read --path LIBRARY_PATH [--pick 01,02,...] [--page N] [--state FILE] [--inline | --packet-file]');
     const statePath = stateArg ? resolveGuidePath(process.cwd(), stateArg) : null;
+    const packetMode = resolvePacketMode(useInline, usePacketFile, readSavedPacketMode(statePath));
+    const mFlags = modeFlagsFor(packetMode);
     const { label, pages, picked } = libraryResource(target, { pick: pickRaw });
     if (!Number.isInteger(number) || number < 1 || number > pages.length) throw new Error(`read --path ${label}${pickRaw ? ' --pick ' + pickRaw : ''} --page 1..${pages.length}`);
-    const nextArgs = ['read', '--path', label, ...(pickRaw ? ['--pick', pickRaw] : []), '--page', number + 1, ...(statePath ? ['--state', statePath] : []), ...(usePacketFile ? ['--packet-file'] : [])];
+    const nextArgs = ['read', '--path', label, ...(pickRaw ? ['--pick', pickRaw] : []), '--page', number + 1, ...(statePath ? ['--state', statePath] : []), ...mFlags];
     const header = `LIBRARY ${label}${pickRaw ? ' [pick=' + pickRaw + ']' : ''} ${number}/${pages.length}`;
     const fullText = `${header}\n${pages[number - 1]}\nEND PAGE ${number}/${pages.length}. ${number < pages.length ? 'Next page: ' + guideCommand(...nextArgs) : 'End of resource.'}`;
     emitPacket({
       statePath,
-      usePacketFile,
+      packetMode,
       fullText,
       header,
       sources: picked ?? [label],
       nextLine: number < pages.length ? `Next: ${guideCommand(...nextArgs)}` : 'Next: End of resource.',
+      statelessLabel: `read:${label}:${pickRaw || ''}:${number}`,
     });
     return;
   }
 
-  const stateArg = take('--state'), receipt = take('--receipt'), planFile = take('--plan'), inlinePlan = take('--json'), cancelReason = take('--reason'), beginQuery = take('--query'), beginMode = command === 'begin' ? (take('--mode') || 'full') : null, usePacketFile = command === 'cancel' ? false : has('--packet-file');
+  const stateArg = take('--state'), receipt = take('--receipt'), planFile = take('--plan'), inlinePlan = take('--json'), cancelReason = take('--reason'), beginQuery = take('--query'), beginMode = command === 'begin' ? (take('--mode') || 'full') : null, usePacketFile = command === 'cancel' ? false : has('--packet-file'), useInline = command === 'cancel' ? false : has('--inline');
   if (!stateArg || args.length || !['begin', 'next', 'status', 'decide', 'cancel'].includes(command)) throw new Error('Use --help; a state file is required.');
-  const path = resolveGuidePath(process.cwd(), stateArg); let state, guide, browserPrefix = '';
+  if (usePacketFile && useInline) throw new Error('Cannot combine --inline and --packet-file.');
+  const path = resolveGuidePath(process.cwd(), stateArg); let state, guide, browserPrefix = '', effectiveMode = 'auto';
 
   if (command === 'begin') {
     if (!['full', 'refine'].includes(beginMode)) throw new Error('Invalid --mode; expected full or refine.');
+    effectiveMode = resolvePacketMode(useInline, usePacketFile, 'auto');
     const browser = findBrowser();
     browserPrefix = `Browser: ${browser ? 'detected (' + browser + ')' : 'unavailable'}`;
     if (beginMode === 'refine') {
@@ -949,11 +1068,12 @@ export function main(argv) {
       if (existingReady?.plan) {
         try { validatePlan(existingReady.plan); plan = existingReady.plan; } catch {}
       }
-      if (!usePacketFile && Buffer.byteLength(guide.pages[0].body, 'utf8') <= PACKET_FILE_THRESHOLD_BYTES) {
+      if (effectiveMode !== 'packet-file' && Buffer.byteLength(guide.pages[0].body, 'utf8') <= PACKET_STDOUT_THRESHOLD) {
         state = {
           ...(existingReady ?? {}),
           schema: 1,
           mode: 'refine',
+          packetMode: effectiveMode,
           edition: guide.edition,
           extra: [],
           acknowledged: guide.pages.length,
@@ -966,13 +1086,14 @@ export function main(argv) {
         removePacketFile(path);
         console.log(browserPrefix);
         const p = guide.pages[0];
-        console.log(`CRAFT GUIDE 1/1 | ${p.source} 1/1\n${p.body}\nEND PACKET.\n\n${readyOutput(state)}`);
+        console.log(`CRAFT GUIDE 1/1 | ${p.source} 1/1\n${p.body}\nEND PACKET.\n\n${readyOutput(state, path)}`);
         return;
       }
       state = {
         ...(existingReady ?? {}),
         schema: 1,
         mode: 'refine',
+        packetMode: effectiveMode,
         edition: guide.edition,
         extra: [],
         acknowledged: 0,
@@ -984,7 +1105,7 @@ export function main(argv) {
       save(path, state, !existingReady);
     } else {
       guide = curriculum();
-      state = { schema: 1, edition: guide.edition, extra: [], acknowledged: 0, phase: 'reading', pending: randomUUID(), beginQuery: beginQuery?.trim() || null, plan: null };
+      state = { schema: 1, packetMode: effectiveMode, edition: guide.edition, extra: [], acknowledged: 0, phase: 'reading', pending: randomUUID(), beginQuery: beginQuery?.trim() || null, plan: null };
       save(path, state, true);
     }
   } else {
@@ -1005,8 +1126,12 @@ export function main(argv) {
       return;
     }
 
+    effectiveMode = resolvePacketMode(useInline, usePacketFile, state.packetMode);
+    const explicitModeSwitch = useInline || usePacketFile;
+
     if (command === 'next') {
       if (state.phase !== 'reading' || !receipt || receipt !== state.pending) throw new Error('Missing/wrong receipt. Read the complete pending packet with status; no progress recorded.');
+      if (explicitModeSwitch) state.packetMode = effectiveMode;
       state.acknowledged++;
       state.pending = state.acknowledged < guide.pages.length ? randomUUID() : null;
       if (!state.pending) state.phase = state.plan ? 'ready' : 'choose';
@@ -1018,6 +1143,7 @@ export function main(argv) {
       if (plan && typeof plan === 'object' && plan.regime === undefined) plan.regime = null;
       const extra = validatePlan(plan);
       state.plan = plan; state.extra = extra;
+      if (explicitModeSwitch) state.packetMode = effectiveMode;
       guide = curriculum(extra); state.edition = guide.edition;
       const detailPages = guide.pages.slice(guide.baseCount);
       if (!detailPages.length) {
@@ -1026,17 +1152,17 @@ export function main(argv) {
         state.phase = 'ready';
         save(path, state);
         removePacketFile(path);
-        console.log(readyOutput(state));
+        console.log(readyOutput(state, path));
         return;
       }
-      if (detailPages.length === 1 && Buffer.byteLength(detailPages[0].body, 'utf8') <= PACKET_FILE_THRESHOLD_BYTES && !usePacketFile) {
+      if (detailPages.length === 1 && Buffer.byteLength(detailPages[0].body, 'utf8') <= PACKET_STDOUT_THRESHOLD && effectiveMode !== 'packet-file') {
         state.acknowledged = guide.pages.length;
         state.pending = null;
         state.phase = 'ready';
         save(path, state);
         removePacketFile(path);
         console.log(detailPages[0].body);
-        console.log('\n' + readyOutput(state));
+        console.log('\n' + readyOutput(state, path));
         return;
       }
       state.acknowledged = guide.baseCount;
@@ -1046,37 +1172,39 @@ export function main(argv) {
     }
   }
 
+  const mFlags = modeFlagsFor(effectiveMode);
   if (state.phase === 'reading') {
     const p = guide.pages[state.acknowledged];
-    const nextCmd = guideCommand('next', '--state', path, '--receipt', state.pending, ...(usePacketFile ? ['--packet-file'] : []));
+    const nextCmd = guideCommand('next', '--state', path, '--receipt', state.pending, ...mFlags);
+    const compactNextCmd = guideCommand('next', '--state', path, '--receipt', '<TOKEN_FROM_PACKET_FILE>', ...mFlags);
     const fullText = `CRAFT GUIDE ${state.acknowledged + 1}/${guide.pages.length} | ${p.source} ${p.part}/${p.total}\n${p.body}\nEND PACKET. Receipt: ${state.pending}\nNext: ${nextCmd}\nOne packet per tool call; retain the whole output (at least 4500 output tokens).`;
     emitPacket({
       statePath: path,
-      usePacketFile,
+      packetMode: effectiveMode,
       fullText,
       header: `CRAFT GUIDE ${state.acknowledged + 1}/${guide.pages.length} | packet ${p.part}/${p.total}`,
       prefix: browserPrefix,
       sources: p.source.split('+'),
-      receipt: state.pending,
-      nextLine: `Next: ${nextCmd}`,
+      nextLine: `Next: ${compactNextCmd}`,
+      hasReceipt: true,
       clearStale: true,
     });
   } else if (state.phase === 'choose') {
     const sections = [];
     let directionsShown = false;
     if (state.beginQuery) {
-      try { sections.push(formatCatalog(state.beginQuery)); directionsShown = true; } catch (err) { sections.push('Catalog note: ' + err.message); }
+      try { sections.push(formatCatalog(state.beginQuery, false, path)); directionsShown = true; } catch (err) { sections.push('Catalog note: ' + err.message); }
     }
     if (!directionsShown) {
       const dirsText = formatAllDirections();
       if (dirsText) sections.push(dirsText);
     }
-    sections.push(choosePrompt(path, usePacketFile));
+    sections.push(choosePrompt(path, effectiveMode));
     const fullText = sections.join('\n\n');
-    const decideCmd = guideCommand('decide', '--state', path, '--json', 'JSON', ...(usePacketFile ? ['--packet-file'] : []));
+    const decideCmd = guideCommand('decide', '--state', path, '--json', 'JSON', ...mFlags);
     emitPacket({
       statePath: path,
-      usePacketFile,
+      packetMode: effectiveMode,
       fullText,
       header: 'BASE COMPLETE | choose route',
       sources: [state.beginQuery ? 'catalog-matches' : 'library/directions.md', 'route-prompt'],
@@ -1087,11 +1215,16 @@ export function main(argv) {
     console.log('CANCELLED. No readiness claim; checks requiring READY remain unavailable.');
   } else {
     removePacketFile(path);
-    console.log(readyOutput(state));
+    console.log(readyOutput(state, path));
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const isMainEntry = () => {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return resolve(process.argv[1]) === fileURLToPath(import.meta.url); }
+};
+if (isMainEntry()) {
   const rawArgs = process.argv.slice(2);
   unguarded = rawArgs.includes('--no-guard');
   const cliArgs = unguarded ? rawArgs.filter(arg => arg !== '--no-guard') : rawArgs;

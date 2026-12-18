@@ -1,116 +1,71 @@
 # Typography craft rules
 
-Universal typography rules that apply on top of any `DESIGN.md`. The
-active design system decides *which* fonts; this file decides *how* they
-behave at every size.
+Universal typography, webfont hygiene, pairing, and visual-hierarchy rules applied on top of any visual contract or `DESIGN.md`.
 
-> Adapted from [refero_skill](https://github.com/referodesign/refero_skill)
-> (MIT) — distilled and re-tuned for this library's token system.
+> Adapted and extended from [refero_skill](https://github.com/referodesign/refero_skill) (MIT).
 
-## Type scale
+## 1. Restraint: families, reused scale & measure
 
-Use a mathematical modular scale (`1.200` Minor Third for operational UI; `1.333–1.414` Perfect/Augmented Fourth for editorial and brand pages) and cap at 6–8 sizes per artifact.
+- **1–2 distinct families max:** pair an expressive display face with a quiet body face, or use one strong variable family across calibrated weights. Add tabular mono (`font-variant-numeric: tabular-nums`) only for code, IDs, coordinates, or numeric tables. Never mix two similar sans faces or clash serif and slab without clear roles.
+- **4–5 reused scale steps (Bringhurst):** pick 4–5 distinct sizes (Display, H2, Subhead, Body, Small) and reuse them strictly. Differentiate secondary levels through **weight, italic, color, and spacing** rather than inventing new sizes. Keep `<= 3` type levels competing above the fold.
+- **Measure `< 80ch`:** hold body copy at **`50–75ch`** (`60–68ch` sustained reading; serifs slightly wider with taller leading). Never use `text-align: justify` on web.
+- **Wrapping & real punctuation:** `text-wrap: balance` on headings, `text-wrap: pretty` on body/cards, `font-optical-sizing: auto`, and real typographic quotes/dashes (`“ ”`, `‘ ’`, `« »`, `’`, `—`).
 
-| Role | Product UI range | Notes |
+| Role | Typical range | Notes |
 |---|---|---|
-| Display (product UI) | 48–72 px | Editorial long-form uses `56–96 px` (`typography-hierarchy-editorial.md`); poster / landing heroes at 1440 px may scale higher (up to ~8× body) |
-| H1 | 32–48 px | Primary screen/section title |
-| H2 | 24–32 px | Section heading |
-| H3 | 20–24 px | Sub-section / card heading |
-| Body | 15–18 px | Reading baseline (`≥15 px` on mobile) |
-| Small | 13–14 px | Secondary labels, table cells |
-| Caption | 11–12 px | Metadata, eyebrows (`≥12 px` on screen) |
+| Display / Hero | `44–72px` UI; `56–120px+` `editorial` | Balance scale and line count (`<= 2–3` lines desktop) |
+| Section H2 | `24–36px` | Clear jump down from display and above body |
+| Subhead / H3 | `18–22px` | Differentiate by weight/spacing as well as size |
+| Body | `15–18px` | Mobile body `>= 15px`; print `>= 12pt` |
+| Small / Caption | `12–14px` | Screen floor `>= 12px`; `>= 4.5:1` contrast even muted |
 
-## Line height (leading)
+## 2. Hierarchy vectors & anti-tells
 
-Leading couples to **measure** (line length):
+Combine at least **two vectors** on the dominant element so hierarchy holds without shouting:
+- **Scale:** clean steps (`>= 1.25×`); avoid flat ladders (`18 / 20 / 22px`).
+- **Weight:** 3 calibrated weights (`360–450` Read, `480–550` Emphasize, `560–600` Announce; `300–400` light display works when scale/space lead). Avoid graduated `400→500→600→700→800` stairs.
+- **Spacing:** asymmetric breathing room (`>= 1.5×` above major breaks vs. tight internal groups).
+- **Tracking & Alignment:** tight wide-display tracking, open caps, or deliberate grid breaks/hanging numerals.
+- *Controlled inversion:* semantic tag ≠ visual size (e.g., `1.0×` mono-scale craft essays at `16px` using weight `500/400`, `ΔL >= 0.21`, inline serif italic `+4–6%`, generous pauses) is valid whenever reading order stays unmistakable.
 
-| Context / measure | Line height |
-|---|---|
-| Display / H1 (≥32 px) | `1.0`–`1.2` (tight) |
-| Narrow columns / cards (`30–45ch`) | `1.25`–`1.40` |
-| Standard body (`45–60ch`, 15–18 px) | `1.45`–`1.60` |
-| Long-form reading (`50–65ch`) | `1.55`–`1.75` |
-| Small UI (≤14 px) | `1.4`–`1.5` |
+**Ban three generated-page tells:**
+1. **Single-word headline gimmicks:** no random colored/italicized word in every headline. When genuine emphasis belongs, use italic/weight of the **same family** (never a stray serif word inside a sans headline) and keep `line-height >= 1.1` for italic descenders (`g j p q y`).
+2. **Gratuitous ALL-CAPS eyebrows:** max 1 per 3 sections (ideally zero) — let headings and layout carry structure.
+3. **Decorative mixed meta strips:** no `CITY · EST. 1998 · CRAFT` mono headers over serif titles.
 
-### CJK overrides — these are not optional
+## 3. Leading, tracking & optical polarity
 
-The table above is Latin leading. Latin display type can go to `1.0`
-because the ascender/descender slack inside the em box keeps lines
-apart. **CJK glyphs fill the em box**, so the same value makes
-consecutive lines touch, and multi-line Chinese headlines visibly
-collide.
-
-| Text size | Latin | CJK |
+| Context | Leading (Latin) | Tracking (Latin) |
 |---|---|---|
-| Display / H1 (≥32 px) | `1.0`–`1.2` | **`1.3`–`1.4`** |
-| Body (15–18 px) | `1.5`–`1.6` | `1.7`–`1.8` |
+| Display / H1 (`>= 32px`) | `1.0–1.2` (`>= 1.1` italic descenders) | Wide neo-grotesk/serif: `-0.02em..-0.05em`; narrow/geometric: `0..+0.015em` |
+| Narrow cards (`30–45ch`) | `1.25–1.40` | `0` |
+| Body (`50–75ch`) | `1.45–1.60` (`1.60–1.70` serif long-form) | `0` |
+| Small UI (`12–14px`) | `1.40–1.50` | `+0.01em..+0.02em` (`0` on standard buttons) |
+| **Proportional ALL CAPS** | `1.35–1.50` | **`+0.06em..+0.10em`** (exempt fixed-pitch mono & short acronyms `API`, `VAT`) |
 
-The CJK floor has **no upper size tier**. It applies to every heading
-level, including the **poster or landing hero main title**. A Chinese hero title at 72 px,
-96 px, or larger, especially one split into multiple lines with
-`<br>`, is still CJK display text: set `line-height: 1.3`–`1.4` on
-it, never the Latin `1.0`–`1.2`. At 96 px a `1.05` leading makes the
-two lines of a Chinese cover headline visibly collide. This is the
-single most common violation, so check the cover main title first.
+- **Dark-mode halation:** light text on dark blooms ~10–15% thicker — compensate via `GRAD`, half-step lighter weight, or `+0.01em` tracking / `+0.04` leading.
+- **Optical polish:** match `x-height` across mixed faces (`+4–7%` on inline serif italic/mono); keep underlines crisp (`1px` thickness, `2.5–3px` offset); offset high button baselines with `+0.5–1px` extra `padding-bottom` or `text-box-trim`.
 
-Negative tracking is Latin-only for the same reason: CJK is already
-set on a fixed em grid, so `-0.02em` on a Chinese headline crowds the
-glyphs instead of tightening the word. Use `0` for CJK display text.
+## 4. Script hygiene: CJK, Cyrillic & RTL (non-negotiable)
 
-When one artifact mixes both — an English kicker over a Chinese
-headline is the common case — set the tight Latin values on the Latin
-element only. Do not inherit them onto the CJK block from a shared
-parent rule.
+- **CJK:** glyphs fill the em box, so Latin leading makes lines collide. At **every size** (including `72–120px` hero titles), enforce **`line-height: 1.3–1.4`** for CJK display, **`1.7–1.8`** for CJK body, and **`letter-spacing: 0`** (never negative tracking). Scope tight Latin rules strictly to Latin kickers so CJK never inherits them.
+- **Cyrillic:** avoid `800/900` weight stacking across headings/prices/marks; prefer `400–600` weights and add **`+0.03–0.05` line-height** over Latin baselines.
+- **Arabic / Persian / Urdu:** keep `letter-spacing: 0` everywhere so cursive joining never breaks; carry hierarchy via size, weight, and space.
 
-## Letter-spacing — the rule that makes or breaks craft
+## 5. Webfont hygiene & multi-mood pairing reference
 
-| Context | Letter-spacing |
-|---|---|
-| Body text (14–18 px) | `0` (default) |
-| Small text (11–13 px) | `0.01em` to `0.02em` |
-| UI labels and button text | `0` default (`+0.01–0.015em` only on small 13–14 px dark UI) |
-| **Proportional ALL CAPS** | **`0.06em`–`0.1em`** (exempt monospace caps & short technical acronyms: `API`, `MCP`, `VAT`, `ENG-893`) |
-| Headings 32 px+ (Latin) | `-0.01em` to `-0.02em` |
-| Display 48–64 px+ (Latin) | Wide neo-grotesks (`Geist`, `Inter`, `Sohne`): `-0.02em` to `-0.06em`; narrow/geometric (`Arcadia`, `Roobert`): `0` to `+0.015em` |
+- **Google Fonts safety:** requesting an unsupported weight in `:wght@` returns HTTP 400 and silently breaks the **entire** stylesheet — request only exact weights/ranges the face actually publishes.
+- **Verify script coverage first:** confirm Cyrillic, Greek, Arabic, or CJK support before choosing a face (`Cormorant Garamond`, `Golos Text`, `IBM Plex Sans/Serif/Mono`, `Manrope`, `Onest`, `PT Serif`, `Inter`, `JetBrains Mono`, `Literata`, `Playfair Display` cover Cyrillic; double-check Latin-only faces like `Newsreader`). Always pair with metric-close system fallbacks.
 
-Calibrate display tracking to the typeface's sidebearings instead of one fixed constant. The `0.06em` uppercase floor (Bringhurst §3.2.7: 5–10% of em) applies to proportional caps, not fixed-pitch mono (`Berkeley Mono`, `Geist Mono`) or short technical acronyms; for longer (`> 6` letters) `<= 14px` monospace `uppercase` labels at `letter-spacing: 0`, `inspect.mjs` may emit non-blocking `advisory/cramped-uppercase`.
+**Multi-mood pairing starting points** *(match subject & script — never default automatically to row 1)*:
 
-## Optical micro-typography & polarity
-
-- **Dark-mode irradiation (halation):** light glyphs on dark grounds bloom ~10–15% thicker. Compensate in dark themes via variable `GRAD`, a half-step lighter `wght`, or `+0.01em` tracking / `+0.04` leading.
-- **Anatomical pairing (Bringhurst) & `x-height`:** pair faces by skeletal kinship (axis, aperture, proportions) with contrast on one dimension; match `x-height` across mixed faces (`+4–7%` on inline serif italic or mono, or `font-size-adjust`).
-- **OpenType, wrapping & underlines:** use `text-wrap: pretty` broadly on paragraphs/cards and `text-wrap: balance` on short headings; set `font-optical-sizing: auto`; apply targeted OpenType features (`"cv01", "ss03"`, `"case"` on caps/nav, `"liga" 0` on large display when needed); style underlines with `text-decoration-thickness: 1px`, `text-underline-offset: 2.5–3px`, muted decoration color.
-- **Optical button centering:** offset high baselines with `+0.5–1px` extra `padding-bottom` or `text-box-trim`.
-
-## Font pairing
-
-- Maximum 2 typefaces per artifact (display + body, or one variable face
-  used at multiple weights); add a tabular monospace (`font-variant-numeric: tabular-nums`) when displaying code, IDs, or dense numeric tables.
-- Always declare a coherent system fallback chain alongside any loaded webfont supporting the document's target script (e.g. Cyrillic subsets for Russian).
-
-## Line length
-
-Limit body copy to **50–75 characters** per line (`max-width: 65ch` is a safe default; editorial long-form tightens to `60–70ch`).
-
-## Three-weight system & variable calibration
-
-Use 3 calibrated weights — variable fonts often land on fractional steps (`360/420/480`, `400/510/590`):
-- **Read** (`360–450`) — body copy
-- **Emphasize** (`480–550`) — UI text, labels, navigation, buttons
-- **Announce** (`560–600`) — product UI headlines
-
-*Light/regular display (`300–400`):* valid across both editorial (`typography-hierarchy-editorial.md`) and modern software/fintech (Vercel, Stripe, Linear, Mercury) when scale and whitespace lead.
-
-Weight 700+ is rarely needed. For Cyrillic text, avoid shouting with `800/900` weights across headings, prices, and logos at once: prefer crisp `400–600` weights and add `+0.03–0.05` line-height over Latin baselines to open the dense vertical rhythm of Cyrillic stems.
-
-## Common mistakes (check before finishing)
-
-- Proportional ALL CAPS without `letter-spacing` ≥ `0.06em` (exempt mono caps and short acronyms like `API`, `VAT`).
-- Wide neo-grotesk display text (≥32 px, Latin) left at `0` tracking (never apply negative tracking to CJK or narrow/geometric display faces).
-- CJK display text at Latin leading (`≤1.2`), which makes the lines overlap.
-- Multi-line CJK cover / hero titles (72–96 px+, e.g. split with `<br>`) below `1.3` line-height.
-- Negative tracking applied to CJK text.
-- More than 3 type sizes visible above the fold.
-- Mixed serif and slab on the same screen without a clear role split.
-- Body copy in `text-align: justify` (creates rivers; never use on the web).
+| Mood / domain | Display | Body | Mono |
+|---|---|---|---|
+| **Contemporary studio / brand** | `Golos Text` *(Cyr)* / `Space Grotesk` | `Onest` *(Cyr)* / `IBM Plex Sans` | `IBM Plex Mono` |
+| **Editorial / literary** | `Newsreader` / `Literata` *(Cyr)* | `Source Sans 3` / `IBM Plex Sans` | `JetBrains Mono` |
+| **Refined luxury / culture** | `Cormorant Garamond` *(Cyr)* / `Bodoni Moda` | `Plus Jakarta Sans` / `Onest` | — |
+| **Civic / institutional / docs** | `IBM Plex Serif` *(Cyr)* | `IBM Plex Sans` *(Cyr)* | `IBM Plex Mono` |
+| **Developer / precision tool** | `Geist` / `IBM Plex Sans` | `IBM Plex Sans` / system UI | `JetBrains Mono` |
+| **Poster / architectural Swiss** | `Archivo` / `Golos Text` *(Cyr)* | `IBM Plex Sans` | `IBM Plex Mono` |
+| **Quiet minimal / monograph** | `Instrument Sans` / `Manrope` *(Cyr)* | `Manrope` / system UI | `IBM Plex Mono` |
+| **Heritage / craft print** | `PT Serif` *(Cyr)* / `Libre Baskerville` | `PT Sans` / `Source Sans 3` | `IBM Plex Mono` |

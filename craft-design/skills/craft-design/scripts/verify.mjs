@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Combined evidence for one source revision. Child success alone is insufficient.
-import { readFileSync, writeFileSync, mkdtempSync, readdirSync, rmSync, mkdirSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, readdirSync, rmSync, mkdirSync, statSync, existsSync, unlinkSync } from 'node:fs';
 import { basename, extname, dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireReady } from './craft-guide.mjs';
@@ -8,6 +8,7 @@ import { launchBrowser, sha256, exitClean, computeSourceDigest, collectLocalAsse
 import { runTokensCheck } from './tokens.mjs';
 import { parseShotArgs, runShot, renderOverviewSheet } from './shot.mjs';
 
+export const VERIFY_STDOUT_BUDGET_BYTES = 6500;
 const hash = bytes => sha256(bytes);
 const quote = value => "'" + String(value).replaceAll("'", "'\"'\"'") + "'";
 const STATIC_TOKEN_CODES = new Set([
@@ -50,6 +51,8 @@ const repairs = {
   'tab-layout-shift': 'Keep [role="tablist"] and adjacent paired stages (boards, previews, diagrams, configurators) steady across tab switches: use align-items: start (not stretch) on paired flex/grid spreads, avoid justify-content: space-between inside paired stages, and reserve stable min-height on variable-length tabpanels or commentary.',
   'font-load-error': 'Verify the font URL/file or bundle local fonts/system fallbacks for offline environments.',
   'small-target': 'Increase interactive target size to at least 44x44px on viewports <= 768px (inline prose links are exempt).',
+  'non-local-image': 'Copy and optimize the image into this artifact\'s local img/ folder using images.mjs import <source-file> <artifact-dir> and reference it with a relative path such as img/hero.jpg (never /Users/..., /tmp/..., file://, or ../ outside the artifact directory).',
+  'overview-render-failed': 'Inspect the individual viewport strip PNGs directly or check browser availability.',
 };
 
 function resolutionReason(item) {
@@ -180,7 +183,7 @@ function parseVerifyContext(argv) {
   const widthList = widths.split(',').map(Number);
   if (widthList.some(w => w < 1 || w > 10000) || new Set(widthList).size !== widthList.length) throw new Error('Widths must be distinct integers from 1 to 10000.');
   if (widthIndex < 0) args.push('--width', widths);
-  if (stage === 'full' && !args.includes('--fit') && !args.includes('--at') && !args.includes('--full')) args.push('--full');
+  const autoFull = stage === 'full' && !args.includes('--fit') && !args.includes('--at') && !args.includes('--full');
   for (let n = args.indexOf('--strict'); n >= 0; n = args.indexOf('--strict')) args.splice(n, 1);
 
   const VALUE_FLAGS = new Set(['--height', '--wait', '--at', '--mode', '--theme', '--contract', '--scenario', '--click', '--width', '--resolutions']);
@@ -205,6 +208,7 @@ function parseVerifyContext(argv) {
       inspectArgs.push(args[idx]);
     }
   }
+  if (autoFull) inspectArgs.push('--full');
 
   const projectCss = inspectArgs.includes('--project-css');
   const projectCssArgs = projectCss ? ['--project-css'] : [];
@@ -301,12 +305,180 @@ function hasDeclaredDarkThemeInSource(source, projectCss) {
   }
 }
 
-function groupRepeatedFindings(items, projectItem) {
+function hasPngMagic(filePath) {
+  try {
+    const buf = readFileSync(filePath);
+    return buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
+  } catch {
+    return false;
+  }
+}
+
+function buildTabOverviewSpec(stateFrames, source) {
+  const tabFrames = stateFrames.filter(f => f.state?.startsWith('tab-'));
+  const tabTiles = [];
+  for (const tf of tabFrames) {
+    if (Array.isArray(tf.strips) && tf.strips.length > 0) {
+      for (const st of tf.strips) {
+        if (st?.screenshot && existsSync(st.screenshot)) {
+          tabTiles.push({
+            ...st,
+            label: `${tf.state} · ${tf.width}px · S${st.index}`,
+          });
+        }
+      }
+    } else if (tf.screenshot && existsSync(tf.screenshot)) {
+      tabTiles.push({
+        index: 1,
+        y: 0,
+        width: tf.width,
+        height: tf.height,
+        screenshot: tf.screenshot,
+        label: `${tf.state} · ${tf.width}px`,
+        meta: `${tf.width}×${tf.capture?.documentHeight ?? tf.height}`,
+      });
+    }
+    if (tabTiles.length >= 24) break;
+  }
+  if (!tabTiles.length) return null;
+  const tiles = tabTiles.slice(0, 24);
+  return {
+    tiles,
+    meta: {
+      width: 1440,
+      height: 900,
+      sourceName: basename(source),
+      title: `OVERVIEW TABS · ${basename(source)}`,
+      statsLabel: `${tabFrames.length} tab state${tabFrames.length === 1 ? '' : 's'} · ${tiles.length} tile${tiles.length === 1 ? '' : 's'}`,
+      columns: tiles.length === 1 ? 1 : tiles.length === 2 ? 2 : 3,
+    },
+  };
+}
+
+function computeFlaggedStrips(allFrames) {
+  const flaggedStrips = [];
+  const flaggedStripDetails = [];
+  const seen = new Set();
+  for (const fr of allFrames) {
+    const strips = Array.isArray(fr.strips) ? fr.strips : [];
+    const meta = fr._inspectMeta;
+    if (!strips.length || !meta) continue;
+    const isStateFrame = Boolean(fr.state && fr.state !== 'default');
+    const scrollY = Number.isFinite(meta.scrollY) ? meta.scrollY : 0;
+    const zones = [];
+    const pushRect = (r, reason, alreadyDocSpace = false) => {
+      if (!r || typeof r !== 'object') return;
+      const rawY = Number.isFinite(r.y) ? r.y : (Number.isFinite(r.top) ? r.top : null);
+      if (rawY === null) return;
+      const y0 = alreadyDocSpace ? rawY : rawY + scrollY;
+      const h = Math.max(1, Number.isFinite(r.height) ? r.height : 1);
+      zones.push({ y0, y1: y0 + h, reason });
+    };
+    for (const f of meta.findings ?? []) {
+      pushRect(f.rect ?? f.box, f.code || f.severity || 'finding', f.code === 'tab-layout-shift');
+    }
+    for (const a of meta.advisory ?? []) {
+      pushRect(a.rect ?? a.box, a.code || 'advisory', false);
+    }
+    // State captures (dark-theme / tab-*) already have dedicated overview sheets (overview-dark-*.png,
+    // overview-tabs.png). Only flag state strips when they intersect an actual finding/advisory so
+    // static baseline SVGs/tables/scrims are never re-flagged across every tab or dark-mode pass.
+    if (!isStateFrame) {
+      for (const g of meta.largeVerticalGaps ?? []) {
+        if (Number.isFinite(g?.fromY) && Number.isFinite(g?.toY)) {
+          zones.push({ y0: g.fromY, y1: g.toY, reason: 'large-vertical-gap' });
+        }
+      }
+      const vz = meta.visualZones;
+      if (vz && typeof vz === 'object') {
+        for (const [key, label] of [['complexText', 'complex-background-text'], ['svgs', 'svg'], ['tables', 'table']]) {
+          for (const iv of vz[key] ?? []) {
+            if (Array.isArray(iv) && iv.length === 2 && Number.isFinite(iv[0]) && Number.isFinite(iv[1])) {
+              zones.push({ y0: iv[0], y1: iv[1], reason: label });
+            }
+          }
+        }
+      }
+    }
+    if (!zones.length) continue;
+    for (const st of strips) {
+      if (!st?.screenshot) continue;
+      // Primary opening strips (frame-1440-s1.png, frame-390-s1.png) are already mandatory in the
+      // Tiered Visual Inspection baseline; flaggedStrips lists ONLY additional 1:1 strips to open.
+      if (!isStateFrame && st.index === 1) continue;
+      const yStart = Number(st.y ?? 0);
+      const yEnd = yStart + Math.max(1, Number(st.height ?? fr.height ?? 900));
+      const reasons = [];
+      for (const z of zones) {
+        const hits = z.y1 > z.y0 ? (z.y1 > yStart && z.y0 < yEnd) : (z.y0 >= yStart && z.y0 <= yEnd);
+        if (hits && !reasons.includes(z.reason)) reasons.push(z.reason);
+      }
+      if (reasons.length && !seen.has(st.screenshot)) {
+        seen.add(st.screenshot);
+        flaggedStrips.push(st.screenshot);
+        flaggedStripDetails.push({
+          screenshot: st.screenshot,
+          width: fr.width,
+          state: fr.state ?? 'default',
+          index: st.index,
+          y: yStart,
+          height: yEnd - yStart,
+          reasons,
+        });
+      }
+    }
+  }
+  return { flaggedStrips, flaggedStripDetails };
+}
+
+function buildGroupedTopFindings(diagnostics, unresolvedReviews, overflowByFrame) {
+  const sevRank = s => (s === 'error' ? 0 : s === 'warning' ? 1 : 2);
+  const reviewDiagMeta = new Map();
+  for (const d of diagnostics) {
+    if (d.severity !== 'review') continue;
+    const k = `${d.code ?? ''}|${d.width ?? ''}|${d.state ?? 'default'}|${d.selector ?? ''}`;
+    if (!reviewDiagMeta.has(k)) reviewDiagMeta.set(k, d);
+  }
+  const activeItems = [];
+  for (const d of diagnostics) {
+    if (d.severity === 'review') continue;
+    activeItems.push({
+      severity: d.severity || 'warning',
+      code: d.code,
+      check: d.check,
+      width: d.width ?? null,
+      state: d.state ?? 'default',
+      theme: d.theme ?? null,
+      craftId: d.craftId ?? null,
+      selector: d.selector ?? null,
+      line: d.line ?? null,
+      message: d.message,
+      repair: d.repair ?? repairs[d.code] ?? null,
+    });
+  }
+  for (const r of unresolvedReviews) {
+    const k = `${r.code ?? ''}|${r.width ?? ''}|${r.state ?? 'default'}|${r.selector ?? ''}`;
+    const match = reviewDiagMeta.get(k);
+    activeItems.push({
+      severity: 'review',
+      code: r.code,
+      check: match?.check ?? 'inspect',
+      width: r.width ?? null,
+      state: r.state ?? 'default',
+      theme: match?.theme ?? null,
+      craftId: r.craftId ?? match?.craftId ?? null,
+      selector: r.selector ?? null,
+      line: null,
+      message: r.message,
+      repair: match?.repair ?? repairs[r.code] ?? null,
+    });
+  }
+
   const groups = new Map();
-  for (const item of items) {
+  for (const item of activeItems) {
     const key = [
+      item.severity,
       item.code ?? '',
-      item.craftId ?? '',
       item.width ?? '',
       item.state ?? 'default',
       item.theme ?? '',
@@ -315,49 +487,249 @@ function groupRepeatedFindings(items, projectItem) {
     if (!list) { list = []; groups.set(key, list); }
     list.push(item);
   }
-  const out = [];
-  for (const group of groups.values()) {
-    if (group.length < 3) {
-      for (const item of group) out.push(projectItem(item));
-      continue;
+
+  const consumedOverflow = new Set();
+  const grouped = [];
+  for (const list of groups.values()) {
+    const first = list[0];
+    const frameKey = `${first.width ?? ''}|${first.state ?? 'default'}|${first.code ?? ''}`;
+    let overflowAdded = 0;
+    if (!consumedOverflow.has(frameKey)) {
+      consumedOverflow.add(frameKey);
+      overflowAdded = overflowByFrame.get(`${first.width ?? ''}|${first.state ?? 'default'}`)?.[first.code] ?? 0;
     }
-    const sample = projectItem(group[0]);
-    const uniqueSelectors = [];
-    for (const item of group) {
-      if (item.selector && !uniqueSelectors.includes(item.selector)) uniqueSelectors.push(item.selector);
+    const totalCount = list.length + overflowAdded;
+    const sampleCraftIds = [];
+    const sampleSelectors = [];
+    for (const it of list) {
+      if (it.craftId && !sampleCraftIds.includes(it.craftId) && sampleCraftIds.length < 3) sampleCraftIds.push(it.craftId);
+      if (it.selector && !sampleSelectors.includes(it.selector) && sampleSelectors.length < 3) sampleSelectors.push(it.selector);
     }
-    const groupedSelectors = uniqueSelectors.length > 2
-      ? [uniqueSelectors[0], uniqueSelectors[1], '...']
-      : uniqueSelectors;
-    out.push({
-      ...sample,
-      count: group.length,
-      groupedSelectors,
-    });
+    if (totalCount === 1) {
+      grouped.push({
+        severity: first.severity,
+        code: first.code,
+        ...(first.check ? { check: first.check } : {}),
+        ...(first.width != null ? { width: first.width } : {}),
+        ...(first.state && first.state !== 'default' ? { state: first.state } : {}),
+        ...(first.theme ? { theme: first.theme } : {}),
+        count: 1,
+        ...(first.craftId ? { craftId: first.craftId } : {}),
+        ...(first.selector ? { selector: first.selector } : {}),
+        ...(first.line != null ? { line: first.line } : {}),
+        message: first.message,
+        ...(first.repair ? { repair: first.repair } : {}),
+      });
+    } else {
+      grouped.push({
+        severity: first.severity,
+        code: first.code,
+        ...(first.check ? { check: first.check } : {}),
+        ...(first.width != null ? { width: first.width } : {}),
+        ...(first.state && first.state !== 'default' ? { state: first.state } : {}),
+        ...(first.theme ? { theme: first.theme } : {}),
+        count: totalCount,
+        ...(overflowAdded > 0 ? { cappedInInspect: overflowAdded } : {}),
+        ...(sampleCraftIds.length ? { craftIds: sampleCraftIds } : {}),
+        ...(sampleSelectors.length ? { selectors: sampleSelectors } : {}),
+        message: first.message,
+        ...(first.repair ? { repair: first.repair } : {}),
+      });
+    }
   }
-  return out;
+
+  // Sort errors first, then warnings, then reviews; within each severity, put 1 representative
+  // per unique code first so repeated multi-state/multi-width groups never bury a unique code.
+  grouped.sort((a, b) => sevRank(a.severity) - sevRank(b.severity));
+  const seenCode = new Set();
+  const primary = [];
+  const secondary = [];
+  for (const g of grouped) {
+    const ck = `${g.severity}|${g.code}`;
+    if (!seenCode.has(ck)) { seenCode.add(ck); primary.push(g); }
+    else secondary.push(g);
+  }
+  return [...primary, ...secondary];
 }
 
 function compactFrameForStdout(fr) {
   const strips = Array.isArray(fr.strips) ? fr.strips : [];
   return {
-    ...(fr.state ? { state: fr.state } : {}),
-    ...(fr.tabIndex !== undefined ? { tabIndex: fr.tabIndex } : {}),
-    ...(fr.selector ? { selector: fr.selector } : {}),
     width: fr.width,
     height: fr.height,
-    capture: fr.capture,
+    documentHeight: fr.capture?.documentHeight ?? fr.height,
     screenshot: fr.screenshot,
     ...(fr.overview ? { overview: fr.overview } : {}),
     stripCount: strips.length,
-    strips: strips.map(st => ({ index: st.index, screenshot: st.screenshot })),
-    ...(fr.stripScope ? { stripScope: fr.stripScope } : {}),
-    uncoveredIntervals: fr.uncoveredIntervals ?? [],
-    report: fr.report,
+    ...(strips[0]?.screenshot ? { firstStrip: strips[0].screenshot } : {}),
     errors: fr.errors,
     review: fr.review,
     advisory: fr.advisory,
   };
+}
+
+export function fitStdoutPayload(rawPayload, budget = VERIFY_STDOUT_BUDGET_BYTES) {
+  const payload = structuredClone(rawPayload);
+  const measure = (pretty) => {
+    const txt = pretty ? JSON.stringify(payload, null, 2) : JSON.stringify(payload);
+    return { txt, bytes: Buffer.byteLength(txt, 'utf8') };
+  };
+  let cur = measure(true);
+  if (cur.bytes <= budget) return cur.txt;
+
+  // 1. Trim advisories in stdout (full advisories remain in summary.json).
+  if (Array.isArray(payload.advisories) && payload.advisories.length > 3) {
+    const totalAdv = payload.advisories.length + (payload.remainingAdvisories ?? 0);
+    payload.advisories = payload.advisories.slice(0, 3);
+    payload.remainingAdvisories = totalAdv - payload.advisories.length;
+    cur = measure(true);
+    if (cur.bytes <= budget) return cur.txt;
+  }
+  if (Array.isArray(payload.advisories) && payload.advisories.length) {
+    const totalAdv = payload.advisories.length + (payload.remainingAdvisories ?? 0);
+    delete payload.advisories;
+    payload.remainingAdvisories = totalAdv;
+    cur = measure(true);
+    if (cur.bytes <= budget) return cur.txt;
+  }
+
+  // 2. Drop verbose repair hints from stdout topFindings (full repair hints live in summary.json).
+  if (Array.isArray(payload.topFindings)) {
+    for (const f of payload.topFindings) delete f.repair;
+    cur = measure(true);
+    if (cur.bytes <= budget) return cur.txt;
+  }
+
+  // 3. Trim flaggedStrips list in stdout if very long.
+  if (Array.isArray(payload.flaggedStrips) && payload.flaggedStrips.length > 6) {
+    const totalFlagged = payload.flaggedStrips.length + (payload.remainingFlaggedStrips ?? 0);
+    payload.flaggedStrips = payload.flaggedStrips.slice(0, 6);
+    payload.remainingFlaggedStrips = totalFlagged - payload.flaggedStrips.length;
+    cur = measure(true);
+    if (cur.bytes <= budget) return cur.txt;
+  }
+
+  // 4. Switch from 2-space pretty JSON to compact single-line JSON (saves ~30% immediately).
+  cur = measure(false);
+  if (cur.bytes <= budget) return cur.txt;
+
+  // 5. Shorten finding messages & sample lists while keeping unique codes visible.
+  if (Array.isArray(payload.topFindings)) {
+    for (const f of payload.topFindings) {
+      if (typeof f.message === 'string' && f.message.length > 100) f.message = f.message.slice(0, 97) + '...';
+      if (Array.isArray(f.selectors) && f.selectors.length > 2) f.selectors = f.selectors.slice(0, 2);
+      if (Array.isArray(f.craftIds) && f.craftIds.length > 2) f.craftIds = f.craftIds.slice(0, 2);
+    }
+    cur = measure(false);
+    if (cur.bytes <= budget) return cur.txt;
+
+    let droppedCount = payload.remainingFindings ?? 0;
+    while (payload.topFindings.length > 1 && cur.bytes > budget) {
+      const removed = payload.topFindings.pop();
+      droppedCount += removed.count ?? 1;
+      payload.remainingFindings = droppedCount;
+      cur = measure(false);
+    }
+    if (cur.bytes <= budget) return cur.txt;
+  }
+
+  // 6. Final safety trims for pathologically long (>250-char) base paths/commands.
+  if (Array.isArray(payload.flaggedStrips) && payload.flaggedStrips.length > 2) {
+    const totalFlagged = payload.flaggedStrips.length + (payload.remainingFlaggedStrips ?? 0);
+    payload.flaggedStrips = payload.flaggedStrips.slice(0, 2);
+    payload.remainingFlaggedStrips = totalFlagged - payload.flaggedStrips.length;
+    cur = measure(false);
+    if (cur.bytes <= budget) return cur.txt;
+  }
+  if (typeof payload.compositionSummary === 'string' && payload.compositionSummary.length > 160) {
+    payload.compositionSummary = payload.compositionSummary.slice(0, 157) + '...';
+    cur = measure(false);
+    if (cur.bytes <= budget) return cur.txt;
+  }
+  if (typeof payload.next === 'string' && payload.next.length > 360) {
+    payload.next = payload.next.slice(0, 357) + '...';
+    cur = measure(false);
+    if (cur.bytes <= budget) return cur.txt;
+  }
+  if (typeof payload.repeatCommand === 'string' && cur.bytes > budget) {
+    delete payload.repeatCommand;
+    cur = measure(false);
+    if (cur.bytes <= budget) return cur.txt;
+  }
+  // 7. Extreme-path floor: clear flaggedStrips, topFindings, bulky paths, and shrink frames while staying valid JSON <= budget.
+  if (Array.isArray(payload.flaggedStrips) && payload.flaggedStrips.length > 0) {
+    const totalFlagged = payload.flaggedStrips.length + (payload.remainingFlaggedStrips ?? 0);
+    payload.flaggedStrips = [];
+    payload.remainingFlaggedStrips = totalFlagged;
+    cur = measure(false);
+    if (cur.bytes <= budget) return cur.txt;
+  }
+  if (Array.isArray(payload.topFindings) && payload.topFindings.length > 0) {
+    const dropped = payload.topFindings.reduce((n, f) => n + (f.count ?? 1), payload.remainingFindings ?? 0);
+    payload.topFindings = [];
+    payload.remainingFindings = dropped;
+    cur = measure(false);
+    if (cur.bytes <= budget) return cur.txt;
+  }
+  if (Array.isArray(payload.frames) && payload.frames.length > 0) {
+    payload.frames = payload.frames.map(fr => ({ width: fr.width, errors: fr.errors, review: fr.review }));
+    cur = measure(false);
+    if (cur.bytes <= budget) return cur.txt;
+  }
+  for (const key of ['compositionSummary', 'stateSummary', 'overviews', 'overview', 'overviewMobile', 'source', 'sourceSha256', 'assetsSha256']) {
+    if (key in payload) {
+      delete payload[key];
+      cur = measure(false);
+      if (cur.bytes <= budget) return cur.txt;
+    }
+  }
+  if (typeof payload.next === 'string' && payload.next.length > 160) {
+    payload.next = payload.next.slice(0, 157) + '...';
+    cur = measure(false);
+    if (cur.bytes <= budget) return cur.txt;
+  }
+  if (cur.bytes > budget) {
+    const minimal = {
+      schemaVersion: payload.schemaVersion ?? 2,
+      stage: payload.stage ?? 'full',
+      status: payload.status,
+      passed: payload.passed,
+      report: payload.report,
+      counts: payload.counts,
+      truncatedStdout: true,
+    };
+    let minTxt = JSON.stringify(minimal);
+    if (Buffer.byteLength(minTxt, 'utf8') > budget && typeof minimal.report === 'string') {
+      const overhead = Buffer.byteLength(JSON.stringify({ ...minimal, report: '', truncatedPath: true }), 'utf8');
+      const allow = Math.max(24, budget - overhead - 4);
+      minimal.report = '...' + minimal.report.slice(-allow);
+      minimal.truncatedPath = true;
+      minTxt = JSON.stringify(minimal);
+    }
+    return minTxt;
+  }
+  return cur.txt;
+}
+
+async function tryRenderOverview(browser, strips, meta, targetPath, { advisories, width = null, stateLabel = null }) {
+  try {
+    return await renderOverviewSheet(browser, strips, meta, targetPath);
+  } catch (err) {
+    advisories.push({
+      code: 'overview-render-failed',
+      severity: 'advisory',
+      check: 'verify',
+      width,
+      ...(stateLabel ? { state: stateLabel } : {}),
+      selector: null,
+      craftId: null,
+      rect: null,
+      message: `Could not render overview contact sheet ${basename(targetPath)}: ${err.message}`,
+      evidence: { target: targetPath, error: err.message },
+      repair: repairs['overview-render-failed'],
+    });
+    return null;
+  }
 }
 
 function isAdvisoryTokenFinding(f) {
@@ -480,12 +852,27 @@ function finalizeReport(ctx, state) {
     results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
     skippedInSketch = [], tokenReport, activeTokenWarnings, stateCoverage,
     reportsByWidth = new Map(), overview = null, overviewMobile = null,
+    overviewDarkDesktop = null, overviewDarkMobile = null, overviewTabs = null,
   } = state;
 
   const { compositionProfile, compositionSummary, desktopWidth } = buildCompositionProfile(reportsByWidth, frames, guideState);
   checkPlannedChapterDrift(guideState, compositionProfile, desktopWidth, advisories);
 
   const allFrames = [...frames, ...stateFrames];
+  const { flaggedStrips, flaggedStripDetails } = computeFlaggedStrips(allFrames);
+  const overflowByFrame = new Map();
+  let cappedFindingsTotal = 0;
+  for (const fr of allFrames) {
+    const oc = fr._inspectMeta?.overflowCounts;
+    if (oc && typeof oc === 'object' && Object.keys(oc).length) {
+      overflowByFrame.set(`${fr.width}|${fr.state ?? 'default'}`, oc);
+      for (const n of Object.values(oc)) {
+        if (Number.isFinite(n) && n > 0) cappedFindingsTotal += n;
+      }
+    }
+    delete fr._inspectMeta;
+  }
+
   const validResolutions = !resolutionsError && resolutionsData ? resolutionsData.items : [];
   const acceptedReviews = [], unresolvedReviews = [];
   for (const fr of allFrames) {
@@ -531,6 +918,7 @@ function finalizeReport(ctx, state) {
     renderReviews: allFrames.reduce((n, f) => n + f.review, 0),
     unresolvedReviews: unresolvedReviews.length,
     checkFailures: results.filter(r => r.error || r.evidenceError || (r.exitCode !== 0 && !validationExit(r))).length,
+    ...(cappedFindingsTotal > 0 ? { cappedFindings: cappedFindingsTotal } : {}),
   };
   const tokensOk = stage === 'sketch' ? true : counts.tokenWarnings === 0;
   const framesOk = stage === 'tokens-only' ? true : frames.length === widthList.length;
@@ -549,37 +937,53 @@ function finalizeReport(ctx, state) {
   }
 
   const extraVerifyFlags = [
-    ...(stage === 'tokens-only' ? ['--only', 'tokens'] : stage !== 'full' ? ['--stage', stage] : []),
+    ...(stage === 'tokens-only' ? ['--only', 'tokens'] : ['--stage', stage]),
     ...(keepHistory ? ['--keep-history'] : []),
   ];
   const repeat = ['node', join(scriptRoot, 'verify.mjs'), targetSpec, '--state', statePath, ...extraVerifyFlags, ...args].map(quote).join(' ');
   const status = counts.checkFailures ? 'incomplete' : !technicalPassed ? 'failed' : !reviewResolved ? 'needs-review' : 'passed';
-  const hasStrips = allFrames.some(f => f.strips?.length > 0);
-  const hasMobileTabs = stateFrames.some(f => f.state?.startsWith('tab-') && f.width <= 768);
   const uncoveredIntervals = allFrames.flatMap(f => (f.uncoveredIntervals ?? []).map(u => ({ width: f.width, state: f.state ?? 'default', ...u })));
   const inspectionReadHint = ` For troubleshooting, flags, and --resolutions schema, read references/inspection.md via: node ${quote(join(scriptRoot, 'craft-guide.mjs'))} read --path references/inspection.md`;
-  const overviewBasename = overview ? basename(overview) : 'overview-1440.png';
-  const overviewMobileBasename = overviewMobile && overviewMobile !== overview ? basename(overviewMobile) : null;
-  const overviewPairLabel = overviewMobileBasename ? `${overviewBasename} + ${overviewMobileBasename}` : overviewBasename;
-  const firstDesktopStrip = frames.find(f => f.width === 1440)?.strips?.[0]?.screenshot
-    ? basename(frames.find(f => f.width === 1440).strips[0].screenshot)
-    : (frames[0]?.screenshot ? basename(frames[0].screenshot) : 'frame-1440-s1.png');
+
+  const desktopOverview = overview && overview !== overviewMobile ? overview : (overview && !overviewMobile ? overview : null);
+  const overviewsMap = {
+    ...(desktopOverview ? { desktop: desktopOverview } : {}),
+    ...(overviewMobile ? { mobile: overviewMobile } : {}),
+    ...(overviewDarkDesktop ? { darkDesktop: overviewDarkDesktop } : {}),
+    ...(overviewDarkMobile ? { darkMobile: overviewDarkMobile } : {}),
+    ...(overviewTabs ? { tabs: overviewTabs } : {}),
+  };
+  const overviews = Object.keys(overviewsMap).length ? overviewsMap : null;
+
+  const baselineOpenNames = [];
+  if (desktopOverview) baselineOpenNames.push(basename(desktopOverview));
+  if (overviewMobile) baselineOpenNames.push(basename(overviewMobile));
+  for (const fr of frames) {
+    const firstPng = fr.strips?.[0]?.screenshot ?? fr.screenshot;
+    if (firstPng) {
+      const name = basename(firstPng);
+      if (!baselineOpenNames.includes(name)) baselineOpenNames.push(name);
+    }
+  }
+  const extraOverviewNames = [overviewDarkDesktop, overviewDarkMobile, overviewTabs].filter(Boolean).map(p => basename(p));
+  const baselineLabel = baselineOpenNames.length ? baselineOpenNames.join(', ') : 'the rendered PNGs';
+  const extraOverviewNote = extraOverviewNames.length ? ` + ${extraOverviewNames.join(', ')}` : '';
+  const flaggedNote = flaggedStrips.length
+    ? ` plus flaggedStrips (${flaggedStrips.length <= 4 ? flaggedStrips.map(p => basename(p)).join(', ') : `${flaggedStrips.length} strips — see flaggedStrips`}) at 1:1`
+    : ' plus any band that looks suspect on an overview at 1:1';
+
+  const reportPath = join(directory, 'summary.json');
   const nextMessage = status === 'needs-review'
-    ? 'Unresolved review findings block acceptance (passed: false, exit 1). Inspect each in the final PNGs' + (overview ? ` (${overviewPairLabel})` : '') + (hasStrips ? ' and ALL 1:1 viewport strips (frame-*-s*.png)' : '') + (hasMobileTabs ? ' as well as mobile tab captures (state-tab-*-390.png)' : '') + ' and fix the layout or supply valid --resolutions FILE before delivery.' + inspectionReadHint
+    ? `Unresolved review findings block acceptance (passed: false, exit 1). Open ${baselineLabel}${extraOverviewNote}${flaggedNote}, fix confirmed defects or supply valid --resolutions FILE, then re-run.` + inspectionReadHint
     : passed
       ? (stage === 'tokens-only'
         ? 'Token-only check passed; run full verify.mjs (--width 1440,390 --full) and view final PNGs before delivery.'
         : stage === 'sketch'
-          ? `Sketch pass complete. View ${overviewPairLabel} and ${firstDesktopStrip} to critique overall composition, chapter rhythm, imagery, and whitespaceStats before detailing, then run full verify.mjs without --stage sketch.`
+          ? `Sketch pass complete. Open ${baselineLabel} to critique composition, chapter rhythm, imagery, and whitespaceStats before detailing, then run full verify.mjs without --stage sketch.`
           : stage === 'calibrate'
-            ? 'Calibration passed. View the 1:1 first-screen PNGs, build remaining sections, and run full verify.mjs without --stage calibrate.'
-            : 'View EVERY final PNG' + (overview ? ` (start with ${overviewPairLabel}` + (hasStrips ? ' plus ALL 1:1 viewport strips frame-*-s*.png)' : ')') : (hasStrips ? ' (including ALL 1:1 viewport strips frame-*-s*.png)' : '')) + (hasMobileTabs ? ' and mobile tab captures (state-tab-*.png)' : '') + ' and reconcile required facts for each width/state with the brief; deliver these exact files.')
-      : 'Work remains. Read diagnostics and logs, fix confirmed causes without removing required content or weakening checks, then repeat this full command. An environment failure must be reported as incomplete, not passed.' + (status === 'failed' ? inspectionReadHint : '');
-
-  const desktopOverview = overview && overview !== overviewMobile ? overview : (overview && !overviewMobile ? overview : null);
-  const overviews = (desktopOverview || overviewMobile)
-    ? { ...(desktopOverview ? { desktop: desktopOverview } : {}), ...(overviewMobile ? { mobile: overviewMobile } : {}) }
-    : null;
+            ? 'Calibration passed. Open the 1:1 first-screen PNGs, build remaining sections, and run full verify.mjs without --stage calibrate.'
+            : `Tiered visual inspection: open ${baselineLabel}${extraOverviewNote}${flaggedNote}. Reconcile required facts with the brief; full report in ${basename(reportPath)}.`)
+      : 'Work remains. Read topFindings and summary.json, fix confirmed causes without removing required content or weakening checks, then repeat this full command. An environment failure must be reported as incomplete, not passed.' + (status === 'failed' ? inspectionReadHint : '');
 
   const report = {
     schemaVersion: 2,
@@ -592,6 +996,8 @@ function finalizeReport(ctx, state) {
     ...(overview ? { overview } : {}),
     ...(overviewMobile ? { overviewMobile } : {}),
     ...(overviews ? { overviews } : {}),
+    flaggedStrips,
+    ...(flaggedStripDetails.length ? { flaggedStripDetails } : {}),
     ...(compositionProfile ? { compositionProfile } : {}),
     ...(compositionSummary ? { compositionSummary } : {}),
     checks: results,
@@ -629,71 +1035,82 @@ function finalizeReport(ctx, state) {
     next: nextMessage,
     visualReview: 'Not verified by this command. A technical pass is not evidence of visual quality, correct facts or complete accessibility.',
   };
-  const reportPath = join(directory, 'summary.json');
   writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
 
-  const groupedDiagnostics = groupRepeatedFindings(diagnostics, f => ({
-    check: f.check,
-    severity: f.severity,
-    code: f.code,
-    width: f.width,
-    ...(f.state && { state: f.state }),
-    ...(f.theme && { theme: f.theme }),
-    ...(f.craftId && { craftId: f.craftId }),
-    line: f.line,
-    selector: f.selector,
-    message: f.message,
-    repair: f.repair,
-  }));
-  const compact = []; let budget = 0; let coveredDiagnostics = 0;
-  for (const item of groupedDiagnostics) {
-    const bytes = Buffer.byteLength(JSON.stringify(item));
-    if (budget + bytes > 6000 && compact.length > 0) break;
-    compact.push(item);
-    budget += bytes;
-    coveredDiagnostics += item.count ?? 1;
+  const topFindingsAll = buildGroupedTopFindings(diagnostics, unresolvedReviews, overflowByFrame);
+  const compactTopFindings = [];
+  let findingsBudget = 0;
+  let coveredFindings = 0;
+  const totalActiveFindings = topFindingsAll.reduce((sum, g) => sum + (g.count ?? 1), 0);
+  for (const item of topFindingsAll) {
+    const bytes = Buffer.byteLength(JSON.stringify(item), 'utf8');
+    if (findingsBudget + bytes > 2800 && compactTopFindings.length > 0) break;
+    compactTopFindings.push(item);
+    findingsBudget += bytes;
+    coveredFindings += item.count ?? 1;
   }
 
-  const groupedUnresolved = groupRepeatedFindings(unresolvedReviews, r => ({
-    code: r.code,
-    width: r.width,
-    state: r.state,
-    selector: r.selector,
-    ...(r.craftId && { craftId: r.craftId }),
-    message: r.message,
-  }));
-  const compactUnresolved = []; let unresolvedBudget = 0; let coveredUnresolved = 0;
-  for (const item of groupedUnresolved) {
-    const bytes = Buffer.byteLength(JSON.stringify(item));
-    if (unresolvedBudget + bytes > 6000 && compactUnresolved.length > 0) break;
-    compactUnresolved.push(item);
-    unresolvedBudget += bytes;
-    coveredUnresolved += item.count ?? 1;
-  }
-
-  const compactAdvisories = []; let advBudget = 0;
+  const compactAdvisories = [];
+  let advBudget = 0;
   for (const f of advisories) {
-    const item = { check: f.check, severity: 'advisory', code: f.code, width: f.width, ...(f.state && { state: f.state }), selector: f.selector, ...(f.offlineNetwork !== undefined && { offlineNetwork: f.offlineNetwork }), message: f.message };
-    const bytes = Buffer.byteLength(JSON.stringify(item));
-    if (advBudget + bytes > 2500 && compactAdvisories.length > 0) break;
-    compactAdvisories.push(item); advBudget += bytes;
+    const item = {
+      code: f.code,
+      width: f.width ?? null,
+      ...(f.state ? { state: f.state } : {}),
+      ...(f.selector ? { selector: f.selector } : {}),
+      ...(f.offlineNetwork !== undefined ? { offlineNetwork: f.offlineNetwork } : {}),
+      message: f.message,
+    };
+    const bytes = Buffer.byteLength(JSON.stringify(item), 'utf8');
+    if (advBudget + bytes > 800 && compactAdvisories.length > 0) break;
+    compactAdvisories.push(item);
+    advBudget += bytes;
   }
+
+  const stateSummary = (stateCoverage.darkTheme.declared || stateCoverage.tabs.total > 0)
+    ? {
+        darkTheme: stateCoverage.darkTheme.checked ? 'checked' : (stateCoverage.darkTheme.declared ? 'declared' : false),
+        tabsTotal: stateCoverage.tabs.total,
+        tabsChecked: stateCoverage.tabs.checked,
+        ...(stateCoverage.tabs.keyboard?.applicable ? { tabKeyboardPassed: stateCoverage.tabs.keyboard.passed } : {}),
+      }
+    : null;
 
   const compactFrames = frames.map(compactFrameForStdout);
-  const compactStateFrames = stateFrames.map(compactFrameForStdout);
-
-  console.log(JSON.stringify({
-    ...report,
+  const stdoutPayload = {
+    schemaVersion: 2,
+    status,
+    passed,
+    technicalPassed,
+    reviewResolved,
+    clean: passed && counts.renderReviews === 0,
+    stage,
+    source,
+    sourceSha256: before,
     report: reportPath,
+    counts,
+    advisoryCount: advisories.length,
+    ...(acceptedReviews.length ? { acceptedReviewCount: acceptedReviews.length } : {}),
+    ...(tokenReport?.exceptions?.length ? { acceptedExceptionCount: tokenReport.exceptions.length } : {}),
+    ...(resolutionsError ? { resolutionsError } : {}),
+    ...(stage === 'calibrate' && deferredInCalibrate.length ? { deferredInCalibrateCount: deferredInCalibrate.length } : {}),
+    ...(stage === 'sketch' && skippedInSketch.length ? { skippedInSketch } : {}),
+    ...(overview ? { overview } : {}),
+    ...(overviewMobile ? { overviewMobile } : {}),
+    ...(overviews ? { overviews } : {}),
+    flaggedStrips,
+    ...(compositionSummary ? { compositionSummary } : {}),
+    ...(stateSummary ? { stateSummary } : {}),
     frames: compactFrames,
-    ...(compactStateFrames.length && { stateFrames: compactStateFrames }),
-    unresolvedReviews: compactUnresolved,
-    ...(unresolvedReviews.length > coveredUnresolved ? { remainingUnresolvedReviews: unresolvedReviews.length - coveredUnresolved } : {}),
-    diagnostics: compact,
-    remainingDiagnostics: Math.max(0, diagnostics.length - coveredDiagnostics),
-    advisories: compactAdvisories,
+    topFindings: compactTopFindings,
+    ...(totalActiveFindings > coveredFindings ? { remainingFindings: totalActiveFindings - coveredFindings } : {}),
+    ...(compactAdvisories.length ? { advisories: compactAdvisories } : {}),
     ...(advisories.length > compactAdvisories.length ? { remainingAdvisories: advisories.length - compactAdvisories.length } : {}),
-  }, null, 2));
+    next: nextMessage,
+    repeatCommand: repeat,
+  };
+
+  console.log(fitStdoutPayload(stdoutPayload, VERIFY_STDOUT_BUDGET_BYTES));
   return passed ? 0 : 1;
 }
 
@@ -739,6 +1156,7 @@ export function detectTabLayoutShifts(baseReport, tabReport, { tabSelector = nul
   const round1 = n => Math.round(n * 10) / 10;
   const bTablists = Array.isArray(bRects.tablists) ? bRects.tablists : [];
   const tTablists = Array.isArray(tRects.tablists) ? tRects.tablists : [];
+  const bTabButtons = Array.isArray(bRects.tabButtons) ? bRects.tabButtons : [];
   const bPanels = Array.isArray(bRects.tabpanels) ? bRects.tabpanels : [];
   const tPanels = Array.isArray(tRects.tabpanels) ? tRects.tabpanels : [];
   const bAnchors = Array.isArray(bRects.anchors) ? bRects.anchors : [];
@@ -751,41 +1169,30 @@ export function detectTabLayoutShifts(baseReport, tabReport, { tabSelector = nul
   const baseTablist =
     (tabSelector ? bTablists.find(tl => Array.isArray(tl.tabSelectors) && tl.tabSelectors.includes(tabSelector)) : null) ??
     (bTablists.length === 1 ? bTablists[0] : null);
+  const clickedButton = !baseTablist && tabSelector ? bTabButtons.find(b => b.selector === tabSelector) ?? null : null;
 
   let baseZoneTop = Infinity, baseZoneBottom = -Infinity;
-  let unionZoneTop = Infinity, unionZoneBottom = -Infinity;
-  let zoneLeft = Infinity, zoneRight = -Infinity;
+  const baseZoneBoxes = [];
   const includeBaseBox = r => {
     if (!r || !(r.width > 0) || !(r.height > 0)) return;
     baseZoneTop = Math.min(baseZoneTop, r.y);
     baseZoneBottom = Math.max(baseZoneBottom, r.y + r.height);
-    unionZoneTop = Math.min(unionZoneTop, r.y);
-    unionZoneBottom = Math.max(unionZoneBottom, r.y + r.height);
-    zoneLeft = Math.min(zoneLeft, r.x);
-    zoneRight = Math.max(zoneRight, r.x + r.width);
-  };
-  const includeAfterBox = r => {
-    if (!r || !(r.width > 0) || !(r.height > 0)) return;
-    unionZoneTop = Math.min(unionZoneTop, r.y);
-    unionZoneBottom = Math.max(unionZoneBottom, r.y + r.height);
-    zoneLeft = Math.min(zoneLeft, r.x);
-    zoneRight = Math.max(zoneRight, r.x + r.width);
+    baseZoneBoxes.push(r);
   };
   if (baseTablist) {
     includeBaseBox(baseTablist);
-    const afterTl = tTablistBySel.get(baseTablist.selector);
-    if (afterTl) includeAfterBox(afterTl);
     const panelIdSet = new Set(Array.isArray(baseTablist.panelIds) ? baseTablist.panelIds : []);
     if (panelIdSet.size > 0) {
       for (const p of bPanels) if (p.id && panelIdSet.has(p.id)) includeBaseBox(p);
-      for (const p of tPanels) if (p.id && panelIdSet.has(p.id)) includeAfterBox(p);
     } else if (bTablists.length === 1) {
       for (const p of bPanels) includeBaseBox(p);
-      for (const p of tPanels) includeAfterBox(p);
     }
+  } else if (clickedButton) {
+    includeBaseBox(clickedButton);
+    const btnPanelIds = new Set(Array.isArray(clickedButton.panelIds) ? clickedButton.panelIds : []);
+    for (const p of bPanels) if (p.id && btnPanelIds.has(p.id)) includeBaseBox(p);
   }
   const hasZone = Number.isFinite(baseZoneTop) && Number.isFinite(baseZoneBottom);
-  const zoneWidth = hasZone ? Math.max(1, zoneRight - zoneLeft) : 0;
 
   const findings = [];
   const seenSelectors = new Set();
@@ -856,13 +1263,17 @@ export function detectTabLayoutShifts(baseReport, tabReport, { tabSelector = nul
         (Array.isArray(tA.pairedWithTablists) && tA.pairedWithTablists.includes(baseTablist.selector))
       )
     );
+    if (!isPairedSibling && hasZone && bA.y >= baseZoneBottom - 2) continue;
     const isAboveZone = Boolean(hasZone && bA.y + bA.height <= baseZoneTop + 2);
     let isSideBySideRegion = false;
     if (hasZone && !isPairedSibling && !isAboveZone) {
-      const overlapY = Math.min(bA.y + bA.height, unionZoneBottom) - Math.max(bA.y, unionZoneTop);
-      const overlapX = Math.min(bA.x + bA.width, zoneRight) - Math.max(bA.x, zoneLeft);
-      if (overlapY >= Math.min(20, bA.height * 0.5) && overlapX < Math.min(bA.width, zoneWidth) * 0.25) {
-        isSideBySideRegion = true;
+      for (const box of baseZoneBoxes) {
+        const overlapY = Math.min(bA.y + bA.height, box.y + box.height) - Math.max(bA.y, box.y);
+        const overlapX = Math.min(bA.x + bA.width, box.x + box.width) - Math.max(bA.x, box.x);
+        if (overlapY >= Math.min(20, bA.height * 0.5, box.height * 0.5) && overlapX < Math.min(bA.width, box.width) * 0.25) {
+          isSideBySideRegion = true;
+          break;
+        }
       }
     }
     if (!isPairedSibling && !isAboveZone && !isSideBySideRegion) continue;
@@ -932,6 +1343,9 @@ export async function verifyInProcess(argv) {
   let activeTokenWarnings = 0;
   let overviewPath = null;
   let overviewMobilePath = null;
+  let overviewDarkDesktopPath = null;
+  let overviewDarkMobilePath = null;
+  let overviewTabsPath = null;
   const skippedInSketch = ctx.stage === 'sketch' ? ['tokens', 'tokens-dark', 'inspect-dark', 'tabs'] : [];
   const primaryStaticKeys = new Set();
   const reportsByWidth = new Map();
@@ -1093,7 +1507,16 @@ export async function verifyInProcess(argv) {
             width, height: report.viewport.height, capture: report.capture, screenshot: png,
             strips, uncoveredIntervals: report.uncoveredIntervals ?? [], report: reportPath,
             sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+            ...(Object.keys(report.overflowCounts ?? {}).length ? { overflowCounts: report.overflowCounts } : {}),
             errors: errCount, review: revFindings.length, advisory: advCount, reviewFindings: revFindings,
+            _inspectMeta: {
+              findings: report.findings,
+              advisory: report.advisory ?? [],
+              scrollY: report.regionRects?.scroll?.y ?? 0,
+              largeVerticalGaps: report.compositionProfile?.whitespaceStats?.largeVerticalGaps ?? [],
+              visualZones: report.visualZones ?? null,
+              overflowCounts: report.overflowCounts ?? {},
+            },
           });
           for (const f of report.findings) {
             diagnostics.push({ ...f, check: checkName, width, repair: repairs[f.code] ?? 'Inspect this finding in the final PNG and correct confirmed defects.' });
@@ -1120,7 +1543,16 @@ export async function verifyInProcess(argv) {
             width, height: report.viewport.height, capture: report.capture, screenshot: png,
             strips, uncoveredIntervals: report.uncoveredIntervals ?? [], report: reportPath,
             sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+            ...(Object.keys(report.overflowCounts ?? {}).length ? { overflowCounts: report.overflowCounts } : {}),
             errors: errCount, review: revFindings.length, advisory: advCount, reviewFindings: revFindings,
+            _inspectMeta: {
+              findings: report.findings,
+              advisory: report.advisory ?? [],
+              scrollY: report.regionRects?.scroll?.y ?? 0,
+              largeVerticalGaps: report.compositionProfile?.whitespaceStats?.largeVerticalGaps ?? [],
+              visualZones: report.visualZones ?? null,
+              overflowCounts: report.overflowCounts ?? {},
+            },
           });
           for (const f of report.findings) {
             diagnostics.push({ ...f, check: 'inspect', width, repair: repairs[f.code] ?? 'Inspect this finding in the final PNG and correct confirmed defects.' });
@@ -1137,45 +1569,47 @@ export async function verifyInProcess(argv) {
       const desktopFrame = frames.find(f => f.width === 1440) ?? frames.find(f => f.width >= 768) ?? frames[0];
       if (desktopFrame && existsSync(desktopFrame.screenshot)) {
         const targetOverview = join(ctx.directory, `overview-${desktopFrame.width}.png`);
-        try {
-          const ov = await renderOverviewSheet(
-            browser,
-            desktopFrame.strips ?? [],
-            {
-              width: desktopFrame.width,
-              height: desktopFrame.height,
-              documentHeight: desktopFrame.capture?.documentHeight ?? desktopFrame.height,
-              sourceName: basename(ctx.source),
-              fallbackScreenshot: desktopFrame.screenshot,
-            },
-            targetOverview,
-          );
+        const ov = await tryRenderOverview(
+          browser,
+          desktopFrame.strips ?? [],
+          {
+            width: desktopFrame.width,
+            height: desktopFrame.height,
+            documentHeight: desktopFrame.capture?.documentHeight ?? desktopFrame.height,
+            sourceName: basename(ctx.source),
+            fallbackScreenshot: desktopFrame.screenshot,
+          },
+          targetOverview,
+          { advisories, width: desktopFrame.width },
+        );
+        if (ov) {
           desktopFrame.overview = ov.path;
           overviewPath = ov.path;
           if (desktopFrame.width <= 500 && (desktopFrame.strips?.length ?? 0) > 0) {
             overviewMobilePath = ov.path;
           }
-        } catch {}
+        }
       }
       const mobileFrame = frames.find(f => f.width <= 500 && f !== desktopFrame);
       if (mobileFrame && (mobileFrame.strips?.length ?? 0) > 0 && existsSync(mobileFrame.screenshot)) {
         const targetMobileOverview = join(ctx.directory, `overview-${mobileFrame.width}.png`);
-        try {
-          const ovMob = await renderOverviewSheet(
-            browser,
-            mobileFrame.strips,
-            {
-              width: mobileFrame.width,
-              height: mobileFrame.height,
-              documentHeight: mobileFrame.capture?.documentHeight ?? mobileFrame.height,
-              sourceName: basename(ctx.source),
-              fallbackScreenshot: mobileFrame.screenshot,
-            },
-            targetMobileOverview,
-          );
+        const ovMob = await tryRenderOverview(
+          browser,
+          mobileFrame.strips,
+          {
+            width: mobileFrame.width,
+            height: mobileFrame.height,
+            documentHeight: mobileFrame.capture?.documentHeight ?? mobileFrame.height,
+            sourceName: basename(ctx.source),
+            fallbackScreenshot: mobileFrame.screenshot,
+          },
+          targetMobileOverview,
+          { advisories, width: mobileFrame.width },
+        );
+        if (ovMob) {
           mobileFrame.overview = ovMob.path;
           overviewMobilePath = ovMob.path;
-        } catch {}
+        }
       }
     }
 
@@ -1212,7 +1646,16 @@ export async function verifyInProcess(argv) {
                 state: 'dark-theme', width, height: report.viewport.height, capture: report.capture,
                 screenshot: png, strips: report.strips ?? [], uncoveredIntervals: report.uncoveredIntervals ?? [],
                 report: reportPath, sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+                ...(Object.keys(report.overflowCounts ?? {}).length ? { overflowCounts: report.overflowCounts } : {}),
                 errors: errCount, review: revFindings.length, advisory: advCount, reviewFindings: revFindings,
+                _inspectMeta: {
+                  findings: report.findings,
+                  advisory: report.advisory ?? [],
+                  scrollY: report.regionRects?.scroll?.y ?? 0,
+                  largeVerticalGaps: report.compositionProfile?.whitespaceStats?.largeVerticalGaps ?? [],
+                  visualZones: report.visualZones ?? null,
+                  overflowCounts: report.overflowCounts ?? {},
+                },
               });
               stateCoverage.darkTheme.frames.push({ width, screenshot: png, report: reportPath, errors: errCount, review: revFindings.length });
               for (const f of report.findings) {
@@ -1222,6 +1665,52 @@ export async function verifyInProcess(argv) {
             }
             darkCheck.hasErrors = darkErrors > 0;
             stateCoverage.darkTheme.checked = stateCoverage.darkTheme.frames.length === ctx.widthList.length;
+            if (browser) {
+              const darkFrames = stateFrames.filter(f => f.state === 'dark-theme');
+              const darkDesk = darkFrames.find(f => f.width === 1440) ?? darkFrames.find(f => f.width >= 768) ?? darkFrames[0];
+              if (darkDesk && existsSync(darkDesk.screenshot)) {
+                const ovDarkDesk = await tryRenderOverview(
+                  browser,
+                  darkDesk.strips ?? [],
+                  {
+                    width: darkDesk.width,
+                    height: darkDesk.height,
+                    documentHeight: darkDesk.capture?.documentHeight ?? darkDesk.height,
+                    sourceName: basename(ctx.source),
+                    title: `OVERVIEW DARK · ${basename(ctx.source)}`,
+                    fallbackScreenshot: darkDesk.screenshot,
+                  },
+                  join(ctx.directory, `overview-dark-${darkDesk.width}.png`),
+                  { advisories, width: darkDesk.width, stateLabel: 'dark-theme' },
+                );
+                if (ovDarkDesk) {
+                  darkDesk.overview = ovDarkDesk.path;
+                  if (darkDesk.width <= 500) overviewDarkMobilePath = ovDarkDesk.path;
+                  else overviewDarkDesktopPath = ovDarkDesk.path;
+                }
+              }
+              const darkMob = darkFrames.find(f => f.width <= 500 && f !== darkDesk);
+              if (darkMob && existsSync(darkMob.screenshot)) {
+                const ovDarkMob = await tryRenderOverview(
+                  browser,
+                  darkMob.strips ?? [],
+                  {
+                    width: darkMob.width,
+                    height: darkMob.height,
+                    documentHeight: darkMob.capture?.documentHeight ?? darkMob.height,
+                    sourceName: basename(ctx.source),
+                    title: `OVERVIEW DARK MOBILE · ${basename(ctx.source)}`,
+                    fallbackScreenshot: darkMob.screenshot,
+                  },
+                  join(ctx.directory, `overview-dark-${darkMob.width}.png`),
+                  { advisories, width: darkMob.width, stateLabel: 'dark-theme' },
+                );
+                if (ovDarkMob) {
+                  darkMob.overview = ovDarkMob.path;
+                  overviewDarkMobilePath = ovDarkMob.path;
+                }
+              }
+            }
           } catch (error) {
             darkCheck.evidenceError = error.message;
           }
@@ -1275,7 +1764,16 @@ export async function verifyInProcess(argv) {
                 strips: report.strips ?? [], ...(report.stripScope ? { stripScope: report.stripScope } : {}),
                 uncoveredIntervals: report.uncoveredIntervals ?? [],
                 report: reportPath, sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+                ...(Object.keys(report.overflowCounts ?? {}).length ? { overflowCounts: report.overflowCounts } : {}),
                 errors: errCount, review: revFindings.length, advisory: advCount, reviewFindings: revFindings,
+                _inspectMeta: {
+                  findings: combinedFindings,
+                  advisory: report.advisory ?? [],
+                  scrollY: report.regionRects?.scroll?.y ?? 0,
+                  largeVerticalGaps: report.compositionProfile?.whitespaceStats?.largeVerticalGaps ?? [],
+                  visualZones: report.visualZones ?? null,
+                  overflowCounts: report.overflowCounts ?? {},
+                },
               });
               stateCoverage.tabs.frames.push({ index: n, tabIndex: tab.index, selector: tab.selector, text: tab.text, width: tabWidth, screenshot: tabPng, report: reportPath, errors: errCount, review: revFindings.length });
               stateCoverage.tabs.checked++;
@@ -1289,6 +1787,19 @@ export async function verifyInProcess(argv) {
             }
           }
         }
+        if (browser) {
+          const tabSpec = buildTabOverviewSpec(stateFrames, ctx.source);
+          if (tabSpec) {
+            const ovTabs = await tryRenderOverview(
+              browser,
+              tabSpec.tiles,
+              tabSpec.meta,
+              join(ctx.directory, 'overview-tabs.png'),
+              { advisories, width: null, stateLabel: 'tabs' },
+            );
+            if (ovTabs) overviewTabsPath = ovTabs.path;
+          }
+        }
       }
     }
     }
@@ -1300,6 +1811,7 @@ export async function verifyInProcess(argv) {
     results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
     skippedInSketch, tokenReport, activeTokenWarnings, stateCoverage,
     reportsByWidth, overview: overviewPath, overviewMobile: overviewMobilePath,
+    overviewDarkDesktop: overviewDarkDesktopPath, overviewDarkMobile: overviewDarkMobilePath, overviewTabs: overviewTabsPath,
   });
 }
 
@@ -1319,31 +1831,43 @@ function verifyWithRunner(argv, run) {
     });
   }
 
+  const primaryOverviewWidth = ctx.widthList.includes(1440) ? 1440 : ctx.widthList[0];
+  const primaryOverviewArgs = ctx.stage === 'full'
+    ? ['--overview-prefix', join(ctx.directory, 'overview')]
+    : ctx.stage === 'sketch'
+      ? ['--overview', join(ctx.directory, `overview-${primaryOverviewWidth}.png`)]
+      : [];
+  const tokensJsonPath = join(ctx.directory, 'tokens.json');
+  const tokensDarkJsonPath = join(ctx.directory, 'tokens-dark.json');
   const steps = ctx.stage === 'sketch'
-    ? [['inspect', [ctx.targetSpec, ...ctx.inspectArgs, '--out', join(ctx.directory, 'frame.png'), '--strict']]]
+    ? [['inspect', [ctx.targetSpec, ...ctx.inspectArgs, ...primaryOverviewArgs, '--out', join(ctx.directory, 'frame.png'), '--strict']]]
     : ctx.stage === 'tokens-only'
-      ? [['tokens', ['check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, ...ctx.themeArgs, ...ctx.projectCssArgs, '--strict', '--json']]]
+      ? [['tokens', ['check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, ...ctx.themeArgs, ...ctx.projectCssArgs, '--strict', '--json', '--out', tokensJsonPath]]]
       : [
-          ['tokens', ['check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, ...ctx.themeArgs, ...ctx.projectCssArgs, '--strict', '--json']],
-          ['inspect', [ctx.targetSpec, ...ctx.inspectArgs, '--out', join(ctx.directory, 'frame.png'), '--strict']],
+          ['tokens', ['check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, ...ctx.themeArgs, ...ctx.projectCssArgs, '--strict', '--json', '--out', tokensJsonPath]],
+          ['inspect', [ctx.targetSpec, ...ctx.inspectArgs, ...primaryOverviewArgs, '--out', join(ctx.directory, 'frame.png'), '--strict']],
         ];
   let tokenReport = null;
   let activeTokenWarnings = 0;
   let overviewPath = null;
   let overviewMobilePath = null;
+  let overviewDarkDesktopPath = null;
+  let overviewDarkMobilePath = null;
+  let overviewTabsPath = null;
   const primaryStaticKeys = new Set();
   const reportsByWidth = new Map();
 
   const runTokensDarkSync = () => {
-    const tokDarkRes = run(process.execPath, [join(ctx.scriptRoot, 'tokens.mjs'), 'check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, '--theme', 'dark', ...ctx.projectCssArgs, '--strict', '--json'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
+    const tokDarkRes = run(process.execPath, [join(ctx.scriptRoot, 'tokens.mjs'), 'check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, '--theme', 'dark', ...ctx.projectCssArgs, '--strict', '--json', '--out', tokensDarkJsonPath], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
     const tokDarkLog = join(ctx.directory, 'tokens-dark.log');
     writeFileSync(tokDarkLog, (tokDarkRes.stdout ?? '') + (tokDarkRes.stderr ?? '') + (tokDarkRes.error ? '\n' + tokDarkRes.error.message : ''));
     const tokDarkCheck = { name: 'tokens-dark', exitCode: tokDarkRes.status ?? null, error: tokDarkRes.error?.message ?? null, signal: tokDarkRes.signal ?? null, log: tokDarkLog };
     results.push(tokDarkCheck);
     try {
-      const darkTok = JSON.parse(tokDarkRes.stdout);
+      const darkFromDisk = existsSync(tokensDarkJsonPath);
+      const darkTok = JSON.parse(darkFromDisk ? readFileSync(tokensDarkJsonPath, 'utf8') : tokDarkRes.stdout);
       if (darkTok.schemaVersion !== 1 || darkTok.sourceSha256 !== ctx.before || !darkTok.browserAvailable) throw new Error('Missing or mismatched dark token evidence.');
-      writeFileSync(join(ctx.directory, 'tokens-dark.json'), JSON.stringify(darkTok, null, 2) + '\n');
+      if (!darkFromDisk) writeFileSync(tokensDarkJsonPath, JSON.stringify(darkTok, null, 2) + '\n');
       tokDarkCheck.hasFindings = darkTok.findings.some(f => !isAdvisoryTokenFinding(f));
       for (const f of darkTok.findings) {
         if (isStaticTokenFinding(f) && primaryStaticKeys.has(tokenFindingKey(f))) continue;
@@ -1365,11 +1889,12 @@ function verifyWithRunner(argv, run) {
     results.push(check);
     try {
       if (name === 'tokens') {
-        tokenReport = JSON.parse(result.stdout);
+        const tokFromDisk = existsSync(tokensJsonPath);
+        tokenReport = JSON.parse(tokFromDisk ? readFileSync(tokensJsonPath, 'utf8') : result.stdout);
         if (tokenReport.schemaVersion !== 1 || tokenReport.source !== ctx.source || tokenReport.sourceSha256 !== ctx.before || !Array.isArray(tokenReport.findings) || JSON.stringify(tokenReport.widths) !== JSON.stringify(ctx.widthList) || typeof tokenReport.browserAvailable !== 'boolean') {
           throw new Error('Missing or mismatched token evidence.');
         }
-        writeFileSync(join(ctx.directory, 'tokens.json'), JSON.stringify(tokenReport, null, 2) + '\n');
+        if (!tokFromDisk) writeFileSync(tokensJsonPath, JSON.stringify(tokenReport, null, 2) + '\n');
         for (const f of tokenReport.findings) {
           if (isStaticTokenFinding(f)) primaryStaticKeys.add(tokenFindingKey(f));
           if (isAdvisoryTokenFinding(f)) {
@@ -1389,7 +1914,21 @@ function verifyWithRunner(argv, run) {
           reportsByWidth.set(width, report);
           if (report.overview) {
             if (width <= 500 && !overviewMobilePath) overviewMobilePath = report.overview;
-            if (!overviewPath) overviewPath = report.overview;
+            else if (width > 500 && !overviewPath) overviewPath = report.overview;
+          }
+          if (report.overviewError) {
+            advisories.push({
+              code: 'overview-render-failed',
+              severity: 'advisory',
+              check: name,
+              width,
+              selector: null,
+              craftId: null,
+              rect: null,
+              message: `Could not render overview contact sheet: ${report.overviewError}`,
+              evidence: { error: report.overviewError },
+              repair: repairs['overview-render-failed'],
+            });
           }
           const strips = Array.isArray(report.strips) ? report.strips : [];
           frames.push({
@@ -1397,14 +1936,24 @@ function verifyWithRunner(argv, run) {
             ...(report.overview ? { overview: report.overview } : {}),
             strips, uncoveredIntervals: report.uncoveredIntervals ?? [], report: reportPath,
             sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+            ...(Object.keys(report.overflowCounts ?? {}).length ? { overflowCounts: report.overflowCounts } : {}),
             errors: report.findings.filter(f => f.severity === 'error').length,
             review: report.findings.filter(f => f.severity === 'review').length,
             advisory: (report.advisory ?? []).length,
             reviewFindings: report.findings.filter(f => f.severity === 'review'),
+            _inspectMeta: {
+              findings: report.findings,
+              advisory: report.advisory ?? [],
+              scrollY: report.regionRects?.scroll?.y ?? 0,
+              largeVerticalGaps: report.compositionProfile?.whitespaceStats?.largeVerticalGaps ?? [],
+              visualZones: report.visualZones ?? null,
+              overflowCounts: report.overflowCounts ?? {},
+            },
           });
           for (const f of report.findings) diagnostics.push({ ...f, check: name, width, repair: repairs[f.code] ?? 'Inspect this finding in the final PNG and correct confirmed defects.' });
           collectAdvisoriesFromReport(report, name, width, null, advisories);
         }
+        if (!overviewPath && overviewMobilePath) overviewPath = overviewMobilePath;
       }
     } catch (error) { check.evidenceError = error.message; }
   }
@@ -1431,7 +1980,8 @@ function verifyWithRunner(argv, run) {
       runTokensDarkSync();
 
       const darkOutBase = join(ctx.directory, ctx.widthList.length > 1 ? 'frame-dark.png' : `frame-dark-${ctx.widthList[0]}.png`);
-      const darkRes = run(process.execPath, [join(ctx.scriptRoot, 'inspect.mjs'), ctx.targetSpec, ...ctx.inspectArgs, '--theme', 'dark', '--out', darkOutBase, '--strict'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
+      const darkOverviewArgs = ['--overview-prefix', join(ctx.directory, 'overview-dark')];
+      const darkRes = run(process.execPath, [join(ctx.scriptRoot, 'inspect.mjs'), ctx.targetSpec, ...ctx.inspectArgs, ...darkOverviewArgs, '--theme', 'dark', '--out', darkOutBase, '--strict'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
       const darkLog = join(ctx.directory, 'inspect-dark.log');
       writeFileSync(darkLog, (darkRes.stdout ?? '') + (darkRes.stderr ?? '') + (darkRes.error ? '\n' + darkRes.error.message : ''));
       const darkCheck = { name: 'inspect-dark', exitCode: darkRes.status ?? null, error: darkRes.error?.message ?? null, signal: darkRes.signal ?? null, log: darkLog };
@@ -1441,14 +1991,43 @@ function verifyWithRunner(argv, run) {
         for (const width of ctx.widthList) {
           const png = join(ctx.directory, `frame-dark-${width}.png`);
           const reportPath = png.replace(/\.png$/, '.json'), report = validateInspectFrame(reportPath, png, width, ctx.before);
+          if (report.overview) {
+            if (width <= 500 && !overviewDarkMobilePath) overviewDarkMobilePath = report.overview;
+            else if (width > 500 && !overviewDarkDesktopPath) overviewDarkDesktopPath = report.overview;
+          }
+          if (report.overviewError) {
+            advisories.push({
+              code: 'overview-render-failed',
+              severity: 'advisory',
+              check: 'inspect-dark',
+              state: 'dark-theme',
+              width,
+              selector: null,
+              craftId: null,
+              rect: null,
+              message: `Could not render dark overview contact sheet: ${report.overviewError}`,
+              evidence: { error: report.overviewError },
+              repair: repairs['overview-render-failed'],
+            });
+          }
           const errCount = report.findings.filter(f => f.severity === 'error').length;
           const revFindings = report.findings.filter(f => f.severity === 'review');
           darkErrors += errCount;
           stateFrames.push({
             state: 'dark-theme', width, height: report.viewport.height, capture: report.capture,
-            screenshot: png, strips: report.strips ?? [], uncoveredIntervals: report.uncoveredIntervals ?? [],
+            screenshot: png, ...(report.overview ? { overview: report.overview } : {}),
+            strips: report.strips ?? [], uncoveredIntervals: report.uncoveredIntervals ?? [],
             report: reportPath, sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+            ...(Object.keys(report.overflowCounts ?? {}).length ? { overflowCounts: report.overflowCounts } : {}),
             errors: errCount, review: revFindings.length, advisory: (report.advisory ?? []).length, reviewFindings: revFindings,
+            _inspectMeta: {
+              findings: report.findings,
+              advisory: report.advisory ?? [],
+              scrollY: report.regionRects?.scroll?.y ?? 0,
+              largeVerticalGaps: report.compositionProfile?.whitespaceStats?.largeVerticalGaps ?? [],
+              visualZones: report.visualZones ?? null,
+              overflowCounts: report.overflowCounts ?? {},
+            },
           });
           stateCoverage.darkTheme.frames.push({ width, screenshot: png, report: reportPath, errors: errCount, review: revFindings.length });
           for (const f of report.findings) diagnostics.push({ ...f, check: 'inspect-dark', state: 'dark-theme', width, repair: repairs[f.code] ?? 'Inspect this finding in the dark-theme PNG and correct confirmed defects.' });
@@ -1506,7 +2085,16 @@ function verifyWithRunner(argv, run) {
               strips: report.strips ?? [], ...(report.stripScope ? { stripScope: report.stripScope } : {}),
               uncoveredIntervals: report.uncoveredIntervals ?? [],
               report: reportPath, sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+              ...(Object.keys(report.overflowCounts ?? {}).length ? { overflowCounts: report.overflowCounts } : {}),
               errors: errCount, review: revFindings.length, advisory: (report.advisory ?? []).length, reviewFindings: revFindings,
+              _inspectMeta: {
+                findings: combinedFindings,
+                advisory: report.advisory ?? [],
+                scrollY: report.regionRects?.scroll?.y ?? 0,
+                largeVerticalGaps: report.compositionProfile?.whitespaceStats?.largeVerticalGaps ?? [],
+                visualZones: report.visualZones ?? null,
+                overflowCounts: report.overflowCounts ?? {},
+              },
             });
             stateCoverage.tabs.frames.push({ index: n, tabIndex: tab.index, selector: tab.selector, text: tab.text, width: tabWidth, screenshot: tabPng, report: reportPath, errors: errCount, review: revFindings.length });
             stateCoverage.tabs.checked++;
@@ -1516,6 +2104,35 @@ function verifyWithRunner(argv, run) {
           } catch (error) { tabCheck.evidenceError = error.message; }
         }
       }
+      const tabSpec = buildTabOverviewSpec(stateFrames, ctx.source);
+      if (tabSpec && tabSpec.tiles.every(t => hasPngMagic(t.screenshot))) {
+        const specPath = join(ctx.directory, '.overview-tabs-spec.json');
+        const tabOvPath = join(ctx.directory, 'overview-tabs.png');
+        writeFileSync(specPath, JSON.stringify(tabSpec));
+        try {
+          const ovRes = run(process.execPath, [join(ctx.scriptRoot, 'shot.mjs'), '--overview-sheet', specPath, '--out', tabOvPath], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: 60000 });
+          if (ovRes.status === 0 && existsSync(tabOvPath)) {
+            overviewTabsPath = tabOvPath;
+          } else {
+            const errMsg = (ovRes.stderr || ovRes.error?.message || `exit ${ovRes.status}`).trim();
+            advisories.push({
+              code: 'overview-render-failed',
+              severity: 'advisory',
+              check: 'verify',
+              state: 'tabs',
+              width: null,
+              selector: null,
+              craftId: null,
+              rect: null,
+              message: `Could not render overview contact sheet overview-tabs.png: ${errMsg}`,
+              evidence: { target: tabOvPath, error: errMsg },
+              repair: repairs['overview-render-failed'],
+            });
+          }
+        } finally {
+          try { unlinkSync(specPath); } catch {}
+        }
+      }
     }
   }
 
@@ -1523,6 +2140,7 @@ function verifyWithRunner(argv, run) {
     results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
     skippedInSketch, tokenReport, activeTokenWarnings, stateCoverage,
     reportsByWidth, overview: overviewPath, overviewMobile: overviewMobilePath,
+    overviewDarkDesktop: overviewDarkDesktopPath, overviewDarkMobile: overviewDarkMobilePath, overviewTabs: overviewTabsPath,
   });
 }
 

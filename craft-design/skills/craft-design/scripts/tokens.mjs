@@ -961,11 +961,13 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
         reveals = true;
       } else if (isDynamic && displayVal === 'none' && hasNegatedDynamic(part)) {
         reveals = true;
+      } else if (displayVal === 'none' && /:empty(?![\w-])/i.test(part)) {
+        reveals = true;
       } else if (deferredMedia && hasRevealDisplay) {
         reveals = true;
       }
       if (!reveals) continue;
-      const base = stripDynamicBase(part);
+      const base = stripDynamicBase(part.replace(/:empty(?![\w-])/gi, ''));
       if (base && base !== '*') revealSelectors.add(base);
     }
   };
@@ -1053,13 +1055,24 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
         }
         if (activeParts.length) {
           try {
-            const selector = activeParts.join(', ').replace(/(^|,)\s*(?=::(?:before|after|marker)\b)/g, '$1*').replace(/::(?:before|after|marker)\b/g, '');
+            const selector = activeParts.join(', ')
+              .replace(/(^|,)\s*(?=::[a-z-]+(?:\([^)]*\))?)/gi, '$1*')
+              .replace(/::[a-z-]+(?:\([^)]*\))?/gi, '');
             collect(rule.style, [...document.querySelectorAll(selector)]);
           } catch (error) { applicabilityKnown = false; applicabilityLimits.add(error.message); }
         }
         if (interactiveParts.length) {
           interactiveCandidates.push({ interactiveParts, style: rule.style });
         }
+      } else if (typeof CSSContainerRule !== 'undefined' && rule instanceof CSSContainerRule) {
+        rules(rule.cssRules, true);
+        continue;
+      } else if (
+        (typeof CSSScopeRule !== 'undefined' && rule instanceof CSSScopeRule) ||
+        (typeof CSSStartingStyleRule !== 'undefined' && rule instanceof CSSStartingStyleRule)
+      ) {
+        rules(rule.cssRules, deferredMedia);
+        continue;
       } else if (rule instanceof CSSImportRule) {
         if (rule.styleSheet) {
           try { rules(rule.styleSheet.cssRules, deferredMedia); } catch (error) { applicabilityKnown = false; applicabilityLimits.add(error.message); }
@@ -1150,6 +1163,12 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
       for (const depList of deps) hiddenStateConsumers.push(depList);
     }
   }
+  const notDisplayNone = el => {
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+      if (getComputedStyle(node).display === 'none') return false;
+    }
+    return true;
+  };
   for (const { interactiveParts, style } of interactiveCandidates) {
     let baseMatched = false;
     for (const part of interactiveParts) {
@@ -1157,7 +1176,7 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
       const stripped = stripDynamicBase(part);
       try {
         const matchedEls = [...document.querySelectorAll(stripped)];
-        if (matchedEls.some(el => visibleConsumer(el) || hiddenByState(el))) { baseMatched = true; break; }
+        if (matchedEls.some(el => visibleConsumer(el) || hiddenByState(el) || notDisplayNone(el))) { baseMatched = true; break; }
       } catch {
         baseMatched = true;
         break;
@@ -1552,7 +1571,7 @@ export async function runTokensCheck(rawOpts, sharedBrowser = null) {
       emitLog(`  ${width}px ${row.token}: ${row.changed} element(s) changed; ${row.restored ? 'restored' : 'RESTORATION FAILED'}`);
       if (!row.restored) throw new Error(`could not restore ${row.token}: ${JSON.stringify(row.restoration)}`);
       const changedElsewhere = frames.some(frame => frame.results.some(other => other.token === row.token && other.changed > 0));
-      const inactive = !row.changed && changedElsewhere && (row.activeConsumers === 0 || (row.activeConsumers !== null && row.duplicateCount === 0));
+      const inactive = !row.changed && changedElsewhere && (row.activeConsumers === 0 || row.duplicateCount === 0);
       row.inactiveInThisViewport = inactive;
       row.deferredToHiddenState = !row.changed && row.activeConsumers === 0 && Boolean(row.boundToHiddenState);
       row.deferredToInteractiveState = !row.changed && row.activeConsumers === 0 && Boolean(row.boundToInteractiveState);
@@ -2382,9 +2401,162 @@ export function exportTokens(source, { format = 'css', projectCss = false, sourc
   return { format, output, count: rootNames.length, darkCount: darkNames.length, lightCount: lightNames.length };
 }
 
+const TOKENS_STDOUT_CAP = 7500;
+const TOKENS_OUT_SUMMARY_CAP = 1000;
+
+function prioritizeTokenFindings(findings) {
+  const seenCode = new Set();
+  const primary = [], secondary = [];
+  for (const f of findings) {
+    const k = `${f.severity ?? 'warning'}|${f.code ?? ''}`;
+    if (!seenCode.has(k)) { seenCode.add(k); primary.push(f); }
+    else secondary.push(f);
+  }
+  return [...primary, ...secondary];
+}
+
+function formatBoundedTokensJson(report, cap = TOKENS_STDOUT_CAP, reportOutPath = null) {
+  if (!reportOutPath) {
+    const full = JSON.stringify(report);
+    if (Buffer.byteLength(full, 'utf8') <= cap) return full;
+  }
+  const ordered = prioritizeTokenFindings(report.findings ?? []);
+  const compactPayload = {
+    schemaVersion: report.schemaVersion ?? 1,
+    source: report.source,
+    sourceSha256: report.sourceSha256,
+    ...(reportOutPath ? { report: reportOutPath } : { truncatedStdout: true }),
+    browserAvailable: report.browserAvailable,
+    widths: report.widths,
+    ...(report.theme ? { theme: report.theme } : {}),
+    summary: report.summary,
+    ...(report.exceptions?.length ? { exceptionsCount: report.exceptions.length } : {}),
+    ...(reportOutPath ? {} : {
+      frameSummary: (report.frames ?? []).map(fr => ({
+        width: fr.width,
+        elements: fr.elements,
+        tokensChecked: (fr.results ?? []).length,
+      })),
+      hint: `Full JSON exceeded ${cap} bytes; re-run with --out <file> for complete per-token frames and findings.`,
+    }),
+    findings: [],
+  };
+  const project = f => ({
+    code: f.code,
+    severity: f.severity,
+    ...(f.line != null ? { line: f.line } : {}),
+    ...(f.selector ? { selector: f.selector } : {}),
+    message: typeof f.message === 'string' && f.message.length > 140 ? f.message.slice(0, 137) + '...' : f.message,
+  });
+  for (let i = 0; i < ordered.length; i++) {
+    const candidate = project(ordered[i]);
+    compactPayload.findings.push(candidate);
+    const rem = ordered.length - compactPayload.findings.length;
+    if (rem > 0) compactPayload.remainingFindings = rem;
+    else delete compactPayload.remainingFindings;
+    if (Buffer.byteLength(JSON.stringify(compactPayload), 'utf8') > cap) {
+      compactPayload.findings.pop();
+      compactPayload.remainingFindings = ordered.length - compactPayload.findings.length;
+      break;
+    }
+  }
+  if (!compactPayload.findings.length && ordered.length) {
+    compactPayload.remainingFindings = ordered.length;
+  }
+  let serialized = JSON.stringify(compactPayload);
+  while (Buffer.byteLength(serialized, 'utf8') > cap && compactPayload.findings.length > 0) {
+    compactPayload.findings.pop();
+    compactPayload.remainingFindings = ordered.length - compactPayload.findings.length;
+    serialized = JSON.stringify(compactPayload);
+  }
+  if (Buffer.byteLength(serialized, 'utf8') > cap) {
+    // Final safety fallback for ultra-long (>250-char) source/output paths so stdout stays <= cap and valid JSON.
+    for (const key of ['hint', 'frameSummary', 'exceptionsCount', 'theme', 'widths', 'sourceSha256', 'source', 'browserAvailable']) {
+      if (key in compactPayload) {
+        delete compactPayload[key];
+        serialized = JSON.stringify(compactPayload);
+        if (Buffer.byteLength(serialized, 'utf8') <= cap) break;
+      }
+    }
+  }
+  if (Buffer.byteLength(serialized, 'utf8') > cap) {
+    const minimal = {
+      schemaVersion: report.schemaVersion ?? 1,
+      ...(reportOutPath ? { report: reportOutPath } : { truncatedStdout: true }),
+      summary: report.summary,
+      ...(ordered.length ? { remainingFindings: ordered.length } : {}),
+    };
+    serialized = JSON.stringify(minimal);
+    if (Buffer.byteLength(serialized, 'utf8') > cap && typeof minimal.report === 'string') {
+      const overhead = Buffer.byteLength(JSON.stringify({ ...minimal, report: '', truncatedPath: true }), 'utf8');
+      const allow = Math.max(16, cap - overhead - 4);
+      minimal.report = '...' + minimal.report.slice(-allow);
+      minimal.truncatedPath = true;
+      serialized = JSON.stringify(minimal);
+    }
+  }
+  return serialized;
+}
+
+function formatBoundedTokensText(report, logText, cap = TOKENS_STDOUT_CAP, reportOutPath = null) {
+  if (reportOutPath) {
+    const outBytes = Buffer.byteLength(logText, 'utf8');
+    const summaryLine = `tokens: ${report.summary.warnings} warning(s)${report.summary.advisory ? `, ${report.summary.advisory} advisory` : ''}; widths=${report.widths.join(',')}; browser=${report.browserAvailable ? 'ok' : 'unavailable'}`;
+    let headerLine = `tokens report: ${reportOutPath} (${outBytes} bytes)`;
+    if (Buffer.byteLength(`${headerLine}\n${summaryLine}\n`, 'utf8') > cap) {
+      headerLine = `tokens report: .../${basename(reportOutPath)} (${outBytes} B)`;
+    }
+    const lines = [headerLine, summaryLine];
+    const ordered = prioritizeTokenFindings(report.findings ?? []);
+    let shown = 0;
+    for (const f of ordered) {
+      const itemLine = `  ${f.severity === 'advisory' ? 'advisory' : 'warning'} ${f.code}${f.line ? ':' + f.line : ''}${f.selector ? ' [' + f.selector + ']' : ''}: ${String(f.message ?? '').slice(0, 120)}`;
+      const rem = ordered.length - (shown + 1);
+      const trailer = rem > 0 ? `\n  ... (+${rem} more; see report)` : '';
+      const candidate = [...lines, itemLine].join('\n') + trailer + '\n';
+      if (Buffer.byteLength(candidate, 'utf8') > cap) break;
+      lines.push(itemLine);
+      shown++;
+    }
+    if (ordered.length > shown) {
+      const fullTrailer = `  ... (+${ordered.length - shown} more; see ${reportOutPath})`;
+      const shortTrailer = `  ... (+${ordered.length - shown} more; see report)`;
+      const chosen = Buffer.byteLength([...lines, fullTrailer].join('\n') + '\n', 'utf8') <= cap ? fullTrailer : shortTrailer;
+      if (Buffer.byteLength([...lines, chosen].join('\n') + '\n', 'utf8') <= cap) lines.push(chosen);
+    }
+    let out = lines.join('\n') + '\n';
+    if (Buffer.byteLength(out, 'utf8') > cap) out = `${summaryLine}\n`;
+    return out;
+  }
+  if (Buffer.byteLength(logText, 'utf8') <= cap) return logText;
+  const rawLines = logText.trimEnd().split('\n');
+  const warningLines = rawLines.filter(l => /^(?:warning|advisory)\s/.test(l));
+  const acceptedLines = rawLines.filter(l => /^accepted\s/.test(l));
+  const footerLines = rawLines.filter(l => /^(?:browser unavailable:|tokens:\s)/.test(l));
+  const omittedVerbose = rawLines.length - warningLines.length - acceptedLines.length - footerLines.length;
+  const noteLine = `[stdout capped at <= ${cap} B; omitted ${Math.max(0, omittedVerbose)} verbose per-token line(s) — pass --out <file> for the complete report]`;
+  const fixedTail = [...acceptedLines, ...footerLines, noteLine];
+  const fixedBytes = Buffer.byteLength(fixedTail.join('\n') + '\n', 'utf8');
+  const keptWarnings = [];
+  let used = fixedBytes;
+  for (let i = 0; i < warningLines.length; i++) {
+    const line = warningLines[i];
+    const rem = warningLines.length - i - 1;
+    const remNote = rem > 0 ? `... (+${rem} more warning(s); pass --out <file> for full report)\n` : '';
+    const needed = Buffer.byteLength(line + '\n' + remNote, 'utf8');
+    if (used + needed > cap) {
+      keptWarnings.push(`... (+${warningLines.length - i} more warning(s); pass --out <file> for full report)`);
+      break;
+    }
+    keptWarnings.push(line);
+    used += Buffer.byteLength(line + '\n', 'utf8');
+  }
+  return [...keptWarnings, ...fixedTail].join('\n') + '\n';
+}
+
 const HELP = [
   'usage: tokens.mjs <check|sync|extract|import|export> [options]',
-  '  check   <file.html> [--width 1440,390] [--mode auto|desktop|mobile] [--theme dark|light] [--project-css] [--strict] [--json]',
+  '  check   <file.html> [--width 1440,390] [--mode auto|desktop|mobile] [--theme dark|light] [--project-css] [--strict] [--json] [--out <file>]',
   '  export  <file.html|tokens.css> --format <css|dtcg|tailwind-v4> [--out <file>] [--project-css]',
   '  import  <tokens.json...> [--dark <dark.json>] [--map <map.json>] [--mapped-only] [--prefix <name>] [--dark-selector <sel>] [--out <tokens.css>]',
   '  extract <file.html> [--out <tokens.css>] | sync <tokens.css> <file.html...>',
@@ -2472,6 +2644,7 @@ export async function main(argv) {
     return failed ? 2 : 0;
   }
   if (command !== 'check') throw new Error('usage: tokens.mjs check|sync|extract|import|export …');
+  const out = take('--out', null);
   const jsonIndex = args.indexOf('--json'), json = jsonIndex >= 0;
   if (json) args.splice(jsonIndex, 1);
   const projectCssIndex = args.indexOf('--project-css'), projectCss = projectCssIndex >= 0;
@@ -2482,10 +2655,31 @@ export async function main(argv) {
   const strictIndex = args.indexOf('--strict'), strict = strictIndex >= 0;
   if (strict) args.splice(strictIndex, 1);
   if (args.length !== 1 || args[0].startsWith('--') || widths.some(w => !Number.isInteger(w) || w < 1 || w > 10000) || !['auto', 'desktop', 'mobile'].includes(mode) || (theme !== null && !['dark', 'light'].includes(theme))) {
-    throw new Error('usage: tokens.mjs check file.html [--width 1440,390] [--mode auto|desktop|mobile] [--theme dark|light] [--project-css] [--strict] [--json]');
+    throw new Error('usage: tokens.mjs check file.html [--width 1440,390] [--mode auto|desktop|mobile] [--theme dark|light] [--project-css] [--strict] [--json] [--out <file>]');
   }
-  const { exitCode, report } = await runTokensCheck({ file: args[0], widths, mode, theme, strict, json, projectCss });
-  if (json) console.log(JSON.stringify(report));
+  const sourcePath = resolve(String(args[0]).replace(/[?#].*$/, ''));
+  const targetOut = out ? resolve(out) : null;
+  if (targetOut && targetOut === sourcePath) throw new Error('check --out must differ from the HTML source input');
+  const { exitCode, report, logText } = await runTokensCheck({
+    file: args[0],
+    widths,
+    mode,
+    theme,
+    strict,
+    json,
+    projectCss,
+    logger: { log: () => {} },
+  });
+  if (targetOut) {
+    const fullPayload = json ? JSON.stringify(report, null, 2) + '\n' : logText;
+    writeFileAtomic(targetOut, fullPayload);
+    if (json) console.log(formatBoundedTokensJson(report, TOKENS_OUT_SUMMARY_CAP, targetOut));
+    else process.stdout.write(formatBoundedTokensText(report, logText, TOKENS_OUT_SUMMARY_CAP, targetOut));
+  } else if (json) {
+    console.log(formatBoundedTokensJson(report, TOKENS_STDOUT_CAP));
+  } else {
+    process.stdout.write(formatBoundedTokensText(report, logText, TOKENS_STDOUT_CAP));
+  }
   return exitCode;
 }
 

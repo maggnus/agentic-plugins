@@ -27,6 +27,11 @@ craft:
     Create a calm high-end landing page with refined typography, soft contrast, premium spacing, subtle depth, and restrained motion.
 ---
 
+> **craft-design adaptation — Restraint & Runtime Overrides.**
+> - **Core rules win:** `charter.md`, `charter-craft.md`, `composition.md`, `color.md`, and `anti-ai-slop.md` override conflicting directives below.
+> - **No glowing orbs, eyebrow pills, or dead voids (overrides §3.A / §4.C):** omit radial purple/emerald glowing mesh orbs, microscopic uppercase pill eyebrows above every heading (`max 1 per 3 sections`, better zero), and blanket `py-24`–`py-40` dead vertical gaps.
+> - **Finished-state base CSS (overrides §5.C):** never leave elements at `opacity: 0` / `blur-md` in base CSS waiting for scroll observers; base CSS must render the finished visible state (`opacity: 1; transform: none`) with entrance starts strictly in `@starting-style`, `@keyframes` `from`, or reduced-motion-safe progressive enhancement.
+> - **Optional component styling & token contract (overrides §4.A / §4.B / §7):** treat Double-Bezel frames and pill button-in-button wrappers as optional motifs only when the bound visual contract calls for them. Keep output in self-contained HTML bound to `:root` semantic tokens unless React/Tailwind is requested.
 
 # Agent Skill: Principal UI/UX Architect & Motion Choreographer (Awwwards-Tier)
 

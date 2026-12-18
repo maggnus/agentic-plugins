@@ -1,130 +1,43 @@
-# Anti-AI-slop rules
+# Anti-AI-slop & authentic craft audit
 
-Concrete, visually checkable rules separating authored studio work from **both**
-generations of default LLM output: 2024 neon gloss (**Slop 1.0**) and 2025–2026
-beige bureaucracy & dead voids (**Sterile Slop 2.0**).
+Concrete visual, structural, and copy checks catching default LLM habits before shipping. Scripts (`tokens.mjs`, `inspect.mjs`, `verify.mjs`) catch technical errors (literals, contrast, clipping, overflow, `non-local-image`); **your eye on `overview-1440.png`, `overview-390.png`, opening frames, and flagged strips** must catch every aesthetic, layout, and copy failure below.
 
-### Enforcement boundary (be honest about what scripts check)
+> Adapted from [refero_skill](https://github.com/referodesign/refero_skill) (MIT) and distilled with universal copy, anti-convergence, and layout hygiene.
 
-- **Auto-checked by scripts (`tokens.mjs`, `inspect.mjs`, `verify.mjs`):**
-  hardcoded color/font/spacing/radius literals outside `:root` (achromatic
-  `rgba(0,0,0,α)` / `rgba(255,255,255,α)` shadows and scrims permitted),
-  undefined/unused tokens, contrast minimums (`4.5:1` / `3:1`), hover contrast
-  drops, clipped text/controls, viewport overflow, plus non-blocking
-  `compositionProfile` signals (`whitespaceStats`, `sectionBackgrounds`,
-  `images`, `advisory: planned-chapter-missing`).
-- **Art-director visual audit (MUST catch on `overview-1440.png` + 1:1 strips):**
-  every Slop 1.0 and Sterile Slop 2.0 marker below, alien SaaS organs in
-  `editorial`, dead voids, template monotony and defensive simplification.
+## 1. Six Named AI Calibration Traps
 
-> Adapted from [refero_skill](https://github.com/referodesign/refero_skill)
-> (MIT), expanded for Sterile Slop 2.0 and regime-aware art direction.
+Suppress all six automatic model reflexes unless the user's brief or real brand guidelines explicitly request one:
 
----
+1. **Warm cream + high-contrast serif + clay/terracotta default:** `#F4F1EA`/`#F7F5F1` paper + `Fraunces`/`Instrument Serif` (especially with a colored-italic second line) + terracotta/clay/brass (`#D97757`, `#B08947`) + espresso text.
+2. **Near-black + single neon/indigo accent:** `#050505`/`#0B0B0B` void + uncontracted Tailwind indigo (`#6366f1`) or acid-green accent + glowing radial mesh orbs behind glass cards.
+3. **Zero-radius dense broadsheet mimicry:** newspaper hairline grids, `0px` corners, and filing-cabinet columns forced onto non-broadsheet subjects.
+4. **Uniform rounded SaaS-card kit:** identical 3-col rounded cards sharing one `border-radius` across all hierarchy levels, uniform grey shadows, colored left-bar callouts, purple→cyan hero trust gradients, and `Hero → 3 Cards → Pricing → FAQ → CTA` monotony.
+5. **Template chrome & synthetic UI artifacts:**
+   - Tracked ALL-CAPS eyebrows above every heading (`max 1 per 3 sections`, better zero).
+   - Multi-dot meta chains (`A · B · C · D` — max 1 `·` per strip) and `WORD — fragment` spaced dash labels.
+   - Non-sequential `01 / 02 / 03` numbering on unrelated cards, `01 / 4` tile counters, monospace micro-labels for non-code copy, or `→` appended to every link/button.
+   - Decorative colored status dots on nav/lists, hero beta/version badges (`v2.0`, `EARLY ACCESS`), scroll cues (`↓ Scroll to explore`), and gratuitous city/weather strips (`LIS 14:23 · 18°C`).
+   - **Faux OS/browser chrome** (fake macOS 3-dot title bars), **div-drawn fake screenshots/terminals**, and **primitive procedural 3D/WebGL renders** masquerading as real photography.
+6. **The Polite Minimalist Brochure (over-corrected safe template):** cautious 4-link top bar → timid split hero with one safe cobalt button and a 2×2 spec box → 2-column interactive widget → one colored schedule band → photo + 4-row list → 2-column form, all at polite medium scale with zero atmosphere, grain, or visual surprise. Clean does not mean memorable — commit to bold, subject-specific art direction.
 
-## Slop 1.0 — Cheap AI Gloss (P0 — never ship)
+## 2. Universal copy self-audit, register & CTA hygiene
 
-1. **Uncontracted Tailwind indigo & hero trust gradients:** `#6366f1`/`#7c3aed`
-   defaults or purple→blue / blue→cyan / indigo→pink hero washes.
-2. **Emoji UI icons & decorative blobs/waves:** `✨🚀🎯⚡🔥💡` inside headings,
-   buttons or lists (use `1.5–1.8px` monoline SVG with `currentColor`) or
-   meaningless wavy SVG dividers.
-3. **Rounded tiles with colored left-border callouts & generic display sans:**
-   cliché AI dashboard cards or hardcoded `Inter`/`Roboto`/`Fraunces`
-   overriding a distinct display contract.
-4. **Invented vanity metrics, external stock hotlinks & filler copy:** `"10×
-   faster"`, `"99.9% uptime"`, `lorem ipsum`, `"Feature one/two/three"`, or
-   unlocalized `unsplash.com`/`picsum.photos` URLs (localize via `images.mjs`
-   or generate cohesive local `img/` frames).
+Read **every visible string aloud** (headlines, subheads, labels, buttons, captions, errors, footer) before shipping:
 
----
+- **Delete synthetic phrasing:**
+  - Dramatic contrast tropes (*"It's not X. It's Y."*, *"Not just a tool — a platform."*)
+  - Performative-craftsman headers (*"Quietly trusted by"*, *"Field notes"*, *"Currently on the bench"*, *"On our desks"*)
+  - Faux-insight slogans (*"Where craft meets velocity"*) and empty filler verbs (*"Elevate"*, *"Seamless"*, *"Unleash"*, *"Revolutionize"*)
+  - Broken grammar, unclear pronouns, cute-but-empty wordplay, or generic step prefixes (`Stage 1 / Stage 2` — use the verb directly: *"Install"*, *"Configure"*, *"Ship"*).
+- **One register per page:** never stitch clipped telemetry mono, poetic magazine copy, and hype pitch lines into one surface without explicit brand intent.
+- **One CTA intent, one label:** pick ONE label per intent across nav, hero, and footer (never mix *"Get started"*, *"Start free"*, and *"Try now"*). Keep primary CTA copy short (`1–3` words) so desktop buttons never wrap; max **one solid high-contrast CTA** per action group.
+- **Zero fabricated metrics or cliché placeholder names:** never invent precision (`99.9% uptime`, `10× faster`, `Reservation 412 of 800`), fake awards/testimonials, or recycled names (**`Elena Rostova`**, `Sarah Chen`, `Alex Rivera`, `Jane Doe`, `Acme Corp`). Use ordinary local names or honest placeholders (`[YOUR PRICE]`).
 
-## Sterile Wireframe Slop 2.0 — Beige Bureaucracy & Dead Voids (P0 — primary enemy)
+## 3. Structural & media tells to fix visually
 
-Passing `0/0/0/0` in `verify.mjs` while shipping a lifeless corporate blank is
-still a total design failure. Audit `overview-1440.png` and `frame-1440-s*.png`
-against all **8 markers**:
+- **Alien SaaS organs on `[editorial]` sites:** no unrequested header theme toggles, `Showing 6 of 6` filter bars, unasked calculators, 3-col `Monthly / Annual` pricing matrices, raw `<select>` cards, or scattered `(demo)` tags inside live headings/fields (use one quiet colophon line + HTML comment).
+- **Emoji icons & unlocalized stock:** replace `✨🚀🎯⚡🔥` UI icons with crisp `1.5–1.8px` monoline SVG (`currentColor`); never link `picsum.photos`, hotlinked stock URLs, or non-local paths (localize into `img/` via `images.mjs` / `images.mjs import`).
+- **Layout repetition & empty padding:** do not repeat one layout family twice on a landing page, zigzag `image/text` three times consecutively, leave blank bento cells, or invent cards to fill empty space.
+- **No defensive simplification or plastic controls:** preserve genuine diagram/chart detail, and give controls beside real photography subtle tactile finish (`color.md`).
 
-1. **Oatmeal-box Monocle stencil:** flat warm beige `#F2–F7` background +
-   white `#FFF` `1px`-bordered boxes (`2px` radius) + one muted forest-green or
-   terracotta accent repeated unchanged from header to footer.
-2. **Serif + colored-italic second line cliché:**
-   `Headline line one,<br><em>accent italic line two.</em>` stacked beneath a
-   dot-separated uppercase monospace eyebrow (`CITY · ADDRESS · EST. 19XX`).
-3. **Single-postcard-in-a-box syndrome:** a site for a physical place, food,
-   craft or culture has `0–1` photographs trapped inside a `1px` rectangle on
-   screen 3 while screen 1 is a dry `50/50` text + office widget split.
-4. **Alien SaaS organs on `editorial` brand sites:** a light/dark theme toggle
-   bolted onto a club/restaurant header, Airtable-style filter bars with
-   `Showing 6 of 6` counters, unasked ROI/Elo calculators built "for
-   interactivity," 3-column `Monthly / Annual (save 2 months)` pricing tables,
-   or native `<select>` dropdowns in white CRM cards.
-5. **Filing-cabinet uniformity:** every section sits on the same background
-   color, with the same vertical padding, separated by the same faint `1px`
-   bottom rule—zero full-bleed frames, zero tonal turns, zero scale shifts.
-6. **Apologetic `(demo)` noise inside live sections:** sprinkling `Address
-   (demo)`, `Sample data shown for demonstration` or `no data leaves this
-   browser` across brand sections destroys atmosphere. *(In `editorial`, put
-   one quiet disclaimer line at the very bottom of the colophon + HTML comment;
-   keep prototype form demo notes subtle beside submit.)*
-7. **Dead flat light & blind dark-mode inversion:** zero depth, zero grain or
-   light direction, and a `[data-theme="dark"]` mode that merely flips hex
-   values into flat swamp-black + neon-mint buttons instead of real evening
-   lighting.
-8. **Acres of dead void:** `160–200px` blank flat gaps between sections,
-   one-legged `64ch` left-aligned headings with a yawning empty right half, a
-   short left hero paragraph floating vertically centered beside a tall widget,
-   or a `5000px+` scroll of seven timid low-contrast (`0.13`-alpha) boxes where
-   `3–5` tight, high-mass contrasting acts (`~2200–3600px`) hit 3× harder.
-
----
-
-## Structural & craft tells (P1 — must fix)
-
-- **Monotonous "Hero → 3-card Features → Pricing → FAQ → CTA" skeleton:**
-  vary act grammar per regime—full-bleed photo plates, asymmetric diptychs,
-  playbill schedules and monumental fact bands in `[editorial]`; ruled ledgers,
-  annotated schematics and live workbenches in `[instrument]`/`[publication]`.
-- **Patchwork multi-world bands (no through-line):** stacking 3–4 unrelated
-  color worlds back-to-back where each section looks tidy on its own yet feels
-  glued together. Hold one dominant home ground (`~65–80%`) with shared grid
-  axes and at most 1–2 intentional contrast turns.
-- **Afterthought header/footer chrome:** bolting a boilerplate wordmark-left /
-  4-links-right strip or cramped leftover 3-column footer onto an authored
-  piece. Omit header/footer completely when the format works cleaner without
-  them; when included, design them to the same standard as the centerpiece.
-- **Flat "plastic" UI beside 35mm photography:** single-color unlit buttons,
-  vector widgets or identical razor `1px` rectangles jarring against real photo
-  grain and depth; give key controls subtle top specular rims, soft shadows or
-  material depth (`color.md`).
-- **Recycled AI placeholder names in forms:** `Elena Rostova`, `Sarah Chen`,
-  `Alex Rivera`, `Jane Doe`—use ordinary, believable local names fitting the
-  specific place and brief.
-- **Competing solid buttons:** max one solid high-contrast CTA per action group.
-- **Defensive simplification:** never strip annotated schematics, plans or rich
-  Tufte charts down to bare stat cards just to breeze past geometry checks.
-- **Missing `data-craft-id` on key regions/items:** keeps inspection reports
-  and preview targeting precise.
-
----
-
-## How to add soul — split strictly by regime
-
-One ratio cannot govern both a monitoring console and a candlelit jazz club:
-
-- **`[instrument]` (~80% proven ergonomics + ~20% distinctive craft):**
-  instant control clarity wins. Put the 20% into crisp typography, tactile
-  `1px` mechanical press states, real domain units, keyboard shortcuts and
-  high-signal Tufte data visuals.
-- **`[editorial]` (>= 50% authored visual world):**
-  being "80% predictable" is a death sentence. Commit over half the visual
-  energy to unmistakable staging: full-bleed 35mm photography in a unified
-  Lighting Bible, bold poster typography (`64–128px+`), confident tonal/color
-  chapters, tactile domain-native objects, and tight, void-free pacing.
-- **`[publication]` (40% typographic direction + 60% reading canon):**
-  effortless `58–68ch` legibility paired with dramatic display scale, hanging
-  numerals, margin notes and curated editorial plates.
-
-Cover the logo and remove the main widget. If an outsider can still name the
-world and want to step inside, you shipped design. If not, you shipped a
-template.
+Finish with **Thumb-Over-Name** and the **Inspiration Folder Test**: if you cover the logo and headline, does this page still carry genuine atmosphere, unmistakable subject identity, and senior-studio craft?

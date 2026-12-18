@@ -8,8 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { exitClean } from './cdp.mjs';
 
 // Serialized into Chromium. Keep this function independent of module scope.
-export function measureLayout({ fit = false, width = innerWidth, height = innerHeight, maxFindings = 200, maxAdvisory = 100 } = {}) {
+export function measureLayout({ fit = false, width = innerWidth, height = innerHeight, maxFindings = 1000, maxPerCode = 40, maxAdvisory = 100 } = {}) {
   const findings = [], advisory = [], seen = new Set(), seenAdvisory = new Set(), fontSamples = new Map();
+  const codeCounts = Object.create(null), overflowCounts = Object.create(null);
+  const complexTextZones = [], svgZones = [], tableZones = [];
   let truncated = false, textCount = 0, complexBackgrounds = 0;
   const style = el => getComputedStyle(el);
   const box = r => ({ x: Math.round(r.x * 10) / 10, y: Math.round(r.y * 10) / 10,
@@ -48,7 +50,17 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     const sel = selector(el), key = code + '|' + sel;
     if (seen.has(key)) return;
     seen.add(key);
-    if (findings.length >= maxFindings) { truncated = true; return; }
+    const count = codeCounts[code] ?? 0;
+    if (count >= maxPerCode) {
+      overflowCounts[code] = (overflowCounts[code] ?? 0) + 1;
+      return;
+    }
+    if (findings.length >= maxFindings) {
+      overflowCounts[code] = (overflowCounts[code] ?? 0) + 1;
+      truncated = true;
+      return;
+    }
+    codeCounts[code] = count + 1;
     findings.push({ code, severity, selector: sel,
       craftId: el.closest('[data-craft-id]')?.getAttribute('data-craft-id') ?? null,
       message, rect: box(rect), evidence });
@@ -286,11 +298,18 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     return 0;
   };
   const contrast = (el, sampleRect = null) => {
+    const recordComplexZone = () => {
+      complexBackgrounds++;
+      const zr = sampleRect && sampleRect.width > 0 && sampleRect.height > 0 ? sampleRect : el.getBoundingClientRect();
+      if (zr.width > 0 && zr.height > 0) {
+        complexTextZones.push([Math.round(zr.top + (window.scrollY || 0)), Math.round(zr.bottom + (window.scrollY || 0))]);
+      }
+    };
     const chainNodes = [];
     for (let p = el; p; p = p.parentElement) {
       const s = style(p);
       if (s.backgroundImage !== 'none' || Number(s.opacity) !== 1 || s.mixBlendMode !== 'normal' || s.filter !== 'none') {
-        complexBackgrounds++; return;
+        recordComplexZone(); return;
       }
       chainNodes.unshift(p);
     }
@@ -376,7 +395,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
       const visibleUnder = [];
       for (const layer of underLayers) {
         if (layer.isComplex) {
-          complexBackgrounds++; return;
+          recordComplexZone(); return;
         }
         visibleUnder.push(layer);
         if (layer.bg[3] >= 0.99) break;
@@ -403,6 +422,156 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
       add('text-contrast', 'review', el, 'Computed solid-colour text contrast is below the reference threshold.',
         { ratio: Math.round(ratio * 100) / 100, threshold: large ? 3 : 4.5, foreground: s.color, background: bg.slice(0, 3) });
   };
+
+  const root = document.documentElement;
+  // Check document-level overflow before element loops so noisy element findings can never drop it.
+  if (root.scrollWidth > width + 1) add('horizontal-overflow', 'error', root, 'Document is wider than the requested viewport.',
+    { scrollWidth: root.scrollWidth, viewportWidth: width });
+  if (fit && root.scrollHeight > height + 1) add('vertical-overflow', 'error', root, 'Document is taller than the required frame.',
+    { scrollHeight: root.scrollHeight, viewportHeight: height });
+
+  // Non-local image guard: block absolute local filesystem paths, file:// URLs, and ../ paths escaping the artifact dir.
+  const isFilePage = location.protocol === 'file:';
+  const docDirHref = isFilePage ? new URL('./', location.href).href : null;
+  const ABS_FS_PATH_RE = /^\/(?:Users|home|tmp|var|private|opt|etc|Volumes|root|mnt|media|srv)\//i;
+  const WIN_ABS_PATH_RE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+  const classifyRawImageUrl = (rawUrl, baseHref = location.href) => {
+    const raw = String(rawUrl ?? '').trim();
+    if (!raw || raw.startsWith('#')) return null;
+    if (/^(?:https?:|data:|blob:)/i.test(raw)) return null;
+    if (/^file:/i.test(raw)) return { reason: 'file-url', url: raw };
+    if (WIN_ABS_PATH_RE.test(raw)) return { reason: 'absolute-filesystem-path', url: raw };
+    if (ABS_FS_PATH_RE.test(raw)) return { reason: 'absolute-filesystem-path', url: raw };
+    if (isFilePage && raw.startsWith('/')) return { reason: 'absolute-filesystem-path', url: raw };
+    if (isFilePage && docDirHref) {
+      try {
+        const resolvedHref = new URL(raw, baseHref).href;
+        if (resolvedHref.startsWith('file:') && !resolvedHref.startsWith(docDirHref)) {
+          return { reason: 'escapes-artifact-dir', url: raw, resolved: resolvedHref };
+        }
+      } catch {}
+    }
+    return null;
+  };
+  const parseSrcsetUrls = srcset => {
+    const urls = [];
+    const s = String(srcset ?? '');
+    let i = 0, n = s.length;
+    while (i < n) {
+      while (i < n && /[\s,]/.test(s[i])) i++;
+      if (i >= n) break;
+      const start = i;
+      if (/^data:/i.test(s.slice(i))) {
+        while (i < n && !/\s/.test(s[i])) i++;
+        urls.push(s.slice(start, i));
+        while (i < n && s[i] !== ',') i++;
+      } else {
+        while (i < n && !/\s/.test(s[i])) {
+          if (s[i] === ',' && (i + 1 >= n || /\s/.test(s[i + 1]))) break;
+          i++;
+        }
+        const raw = s.slice(start, i).replace(/,+$/, '');
+        if (raw) urls.push(raw);
+        while (i < n && s[i] !== ',') i++;
+      }
+    }
+    return urls;
+  };
+  const extractCssUrls = val => {
+    if (!val || val === 'none' || !/url\(/i.test(val)) return [];
+    const out = [];
+    for (const m of val.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/gi)) {
+      const u = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+      if (u) out.push(u);
+    }
+    return out;
+  };
+  for (const imgEl of document.querySelectorAll('img')) {
+    if (imgEl.closest('template, noscript')) continue;
+    const rawSrc = imgEl.getAttribute('src');
+    if (rawSrc) {
+      const bad = classifyRawImageUrl(rawSrc, location.href);
+      if (bad) {
+        add('non-local-image', 'error', imgEl, 'Image src references an absolute local filesystem path, file:// URL, or escapes the artifact directory; import it into local img/ via images.mjs import.',
+          { attribute: 'src', ...bad }, imgEl.getBoundingClientRect());
+      }
+    }
+    const rawSrcset = imgEl.getAttribute('srcset');
+    if (rawSrcset) {
+      for (const u of parseSrcsetUrls(rawSrcset)) {
+        const bad = classifyRawImageUrl(u, location.href);
+        if (bad) {
+          add('non-local-image', 'error', imgEl, 'Image srcset references a non-local or escaping filesystem path; import it into local img/ via images.mjs import.',
+            { attribute: 'srcset', ...bad }, imgEl.getBoundingClientRect());
+          break;
+        }
+      }
+    }
+  }
+  for (const srcEl of document.querySelectorAll('source[srcset], picture source[src]')) {
+    if (srcEl.closest('template, noscript')) continue;
+    const targetRect = srcEl.closest('picture')?.getBoundingClientRect() ?? srcEl.getBoundingClientRect();
+    const rawSrcset = srcEl.getAttribute('srcset');
+    if (rawSrcset) {
+      for (const u of parseSrcsetUrls(rawSrcset)) {
+        const bad = classifyRawImageUrl(u, location.href);
+        if (bad) {
+          add('non-local-image', 'error', srcEl, 'Picture <source srcset> references a non-local or escaping filesystem path; import it into local img/ via images.mjs import.',
+            { attribute: 'srcset', ...bad }, targetRect);
+          break;
+        }
+      }
+    }
+    const rawSrc = srcEl.getAttribute('src');
+    if (rawSrc) {
+      const bad = classifyRawImageUrl(rawSrc, location.href);
+      if (bad) {
+        add('non-local-image', 'error', srcEl, 'Picture <source src> references a non-local or escaping filesystem path; import it into local img/ via images.mjs import.',
+          { attribute: 'src', ...bad }, targetRect);
+      }
+    }
+  }
+  const checkInlineBgUrls = (el, r) => {
+    for (const prop of ['backgroundImage', 'background']) {
+      const inlineVal = el.style?.[prop];
+      if (!inlineVal) continue;
+      for (const u of extractCssUrls(inlineVal)) {
+        const bad = classifyRawImageUrl(u, location.href);
+        if (bad) {
+          add('non-local-image', 'error', el, 'Inline CSS background references a non-local or escaping filesystem path; import it into local img/ via images.mjs import.',
+            { property: prop, ...bad }, r);
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  const checkBgUrlsOnEl = (el, r) => {
+    if (checkInlineBgUrls(el, r)) return;
+    const csBg = style(el).backgroundImage;
+    for (const u of extractCssUrls(csBg)) {
+      if (/^(?:https?:|data:|blob:)/i.test(u)) continue;
+      if (isFilePage && docDirHref && /^file:/i.test(u)) {
+        if (!u.startsWith(docDirHref)) {
+          add('non-local-image', 'error', el, 'Computed CSS background-image references a path outside the artifact directory; import it into local img/ via images.mjs import.',
+            { property: 'background-image', reason: 'escapes-artifact-dir', url: u }, r);
+          return;
+        }
+      } else if (/^file:/i.test(u) || ABS_FS_PATH_RE.test(u) || WIN_ABS_PATH_RE.test(u)) {
+        add('non-local-image', 'error', el, 'Computed CSS background-image references a non-local filesystem path; import it into local img/ via images.mjs import.',
+          { property: 'background-image', reason: /^file:/i.test(u) ? 'file-url' : 'absolute-filesystem-path', url: u }, r);
+        return;
+      }
+    }
+  };
+  checkBgUrlsOnEl(root, root.getBoundingClientRect());
+  if (document.body) checkBgUrlsOnEl(document.body, document.body.getBoundingClientRect());
+  // Scan ALL elements with inline style (including hidden tabpanels/drawers) so leaked local
+  // background-image paths are caught on the default pass before any tab click.
+  for (const styledEl of document.querySelectorAll('[style]')) {
+    if (styledEl.closest('template, noscript')) continue;
+    checkInlineBgUrls(styledEl, styledEl.getBoundingClientRect());
+  }
 
   const visualBoxes = [];
   const scrollX0 = window.scrollX || 0, scrollY0 = window.scrollY || 0;
@@ -443,6 +612,13 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     )) {
       recordVisualBox(r);
     }
+    if (el.localName === 'svg' && el.closest('svg') === el && (r.width >= 64 || r.height >= 48) && r.width >= 24 && r.height >= 24) {
+      svgZones.push([Math.round(r.top + scrollY0), Math.round(r.bottom + scrollY0)]);
+    }
+    if (el.localName === 'table' && r.width > 0 && r.height > 0) {
+      tableZones.push([Math.round(r.top + scrollY0), Math.round(r.bottom + scrollY0)]);
+    }
+    checkBgUrlsOnEl(el, r);
     const scrollX = /^(auto|scroll)$/.test(s.overflowX) && el.scrollWidth > el.clientWidth + 1;
     const scrollY = /^(auto|scroll)$/.test(s.overflowY) && el.scrollHeight > el.clientHeight + 1;
     if (fit && (scrollX || scrollY)) add('scroll-region', 'error', el, 'Scrollable content conflicts with --fit.',
@@ -493,7 +669,18 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
           isInlineProseLink = true;
         }
       }
-      if (!isInlineProseLink && innerWidth <= 768 && (targetRect.width < 44 || targetRect.height < 44)) add('small-target', 'review', el,
+      // Skip visually hidden / off-screen focus-only skip links (e.g. .skip-link positioned at left: -9999px or top: -100px).
+      const isOffscreenSkipLink = (() => {
+        if (el.localName !== 'a') return false;
+        if (s.position !== 'absolute' && s.position !== 'fixed') return false;
+        const offscreen = r.right <= 0 || r.bottom <= 0 || r.left < -500 || r.top < -500;
+        if (!offscreen) return false;
+        const href = (el.getAttribute('href') || '').trim();
+        const cls = typeof el.className === 'string' ? el.className : '';
+        const txt = (el.textContent || '').trim();
+        return href.startsWith('#') || /skip|sr-only|visually-hidden/i.test(cls) || /\b(?:skip|jump)\s+to\b/i.test(txt);
+      })();
+      if (!isInlineProseLink && !isOffscreenSkipLink && innerWidth <= 768 && (targetRect.width < 44 || targetRect.height < 44)) add('small-target', 'review', el,
         'Target is smaller than the skill’s 44 px touch guideline; check spacing and the intended platform.');
       if (fit && outside(r)) add('outside-frame', 'error', el, 'Control is outside the required single-screen frame.');
       occlusion(el, r, true);
@@ -555,7 +742,6 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
         { height: Math.round(pr.height * 10) / 10, paddingTop: pt, paddingBottom: pb, innerHeight: Math.round(innerH * 10) / 10, safeAreaReserve, effectiveInnerHeight: Math.round(effectiveInnerH * 10) / 10 }, pr);
     }
   }
-  const root = document.documentElement;
   if (width <= 480) {
     const hdr = document.querySelector('body > header, [role="banner"]');
     if (hdr && !hdr.querySelector('h1')) {
@@ -968,26 +1154,43 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
       }
     }
   }
-  if (root.scrollWidth > width + 1) add('horizontal-overflow', 'error', root, 'Document is wider than the requested viewport.',
-    { scrollWidth: root.scrollWidth, viewportWidth: width });
-  if (fit && root.scrollHeight > height + 1) add('vertical-overflow', 'error', root, 'Document is taller than the required frame.',
-    { scrollHeight: root.scrollHeight, viewportHeight: height });
   let hasDarkCss = false;
   const fontFaceSources = [];
-  const scanSheetRules = list => {
+  const scanSheetRules = (list, sheetBase) => {
     for (const rule of list || []) {
-      if (rule instanceof CSSStyleRule && !hasDarkCss && /\[data-theme\s*=\s*["']?dark["']?\]/i.test(rule.selectorText) && rule.style.length > 0) {
-        hasDarkCss = true;
+      if (rule instanceof CSSStyleRule) {
+        if (!hasDarkCss && /\[data-theme\s*=\s*["']?dark["']?\]/i.test(rule.selectorText) && rule.style.length > 0) {
+          hasDarkCss = true;
+        }
+        const bgRaw = (rule.style.getPropertyValue('background-image') || '') + ' ' + (rule.style.getPropertyValue('background') || '');
+        if (/url\(/i.test(bgRaw)) {
+          for (const u of extractCssUrls(bgRaw)) {
+            const bad = classifyRawImageUrl(u, sheetBase);
+            if (!bad) continue;
+            let matchedEls = [];
+            try { matchedEls = [...document.querySelectorAll(rule.selectorText)].slice(0, 5); } catch {}
+            if (!matchedEls.length && /::?(?:before|after|backdrop|marker|first-line|first-letter)/i.test(rule.selectorText)) {
+              const stripped = rule.selectorText.replace(/::?(?:before|after|backdrop|marker|first-line|first-letter)\b/gi, '').trim();
+              if (stripped) { try { matchedEls = [...document.querySelectorAll(stripped)].slice(0, 5); } catch {} }
+            }
+            const targets = matchedEls.length ? matchedEls : [root];
+            for (const tEl of targets) {
+              add('non-local-image', 'error', tEl, 'CSS background-image references an absolute local filesystem path, file:// URL, or escapes the artifact directory; import it into local img/ via images.mjs import.',
+                { property: 'background-image', selectorRule: rule.selectorText, ...bad }, tEl.getBoundingClientRect());
+            }
+            break;
+          }
+        }
       } else if (rule instanceof CSSFontFaceRule) {
         const fam = (rule.style.getPropertyValue('font-family') || '').trim().replace(/^["']|["']$/g, '');
         const src = rule.style.getPropertyValue('src') || '';
         fontFaceSources.push({ family: fam, src });
       }
-      if (rule.cssRules) scanSheetRules(rule.cssRules);
+      if (rule.cssRules) scanSheetRules(rule.cssRules, sheetBase);
     }
   };
   for (const sheet of document.styleSheets) {
-    try { scanSheetRules(sheet.cssRules); } catch {}
+    try { scanSheetRules(sheet.cssRules, sheet.href || location.href); } catch {}
   }
   const hasThemeToggle = Boolean(document.querySelector('[data-theme-toggle], [data-set-theme], button[aria-label*="dark" i], button[aria-label*="theme" i], button[aria-label*="тема" i], button[aria-label*="темн" i], button[aria-label*="тёмн" i]'));
   const tabSeen = new Set(), tabNodes = [], tabs = [];
@@ -1011,39 +1214,99 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     tabs.push({ index: tabs.length, text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 80), selector: selector(el), selected, visible: tabVis });
   }
   const round1 = n => Math.round(n * 10) / 10;
+  const explicitTabpanelSet = new Set([...document.querySelectorAll('[role="tabpanel"]')]);
+  const tabpanelSet = new Set(explicitTabpanelSet);
   const tablistSet = new Set();
   for (const tl of document.querySelectorAll('[role="tablist"]')) {
-    if (visible(tl)) tablistSet.add(tl);
+    if (visible(tl) && ![...explicitTabpanelSet].some(p => tl.contains(p))) tablistSet.add(tl);
   }
+  const hasAnyPanel = node => [...tabpanelSet].some(p => node === p || node.contains(p));
+  const findTabBarContainer = (tabEl, wrapper) => {
+    let best = null;
+    for (let p = tabEl.parentElement; p && p !== wrapper && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      if (hasAnyPanel(p)) break;
+      const containedTabs = tabNodes.filter(tn => tn.visible && p.contains(tn.el)).length;
+      if (containedTabs >= 2) best = p;
+    }
+    return best;
+  };
   for (const tn of tabNodes) {
     if (!tn.visible) continue;
-    const container = tn.el.closest('[role="tablist"], .tabs, [data-tabs]');
-    if (container && visible(container)) tablistSet.add(container);
-  }
-  const tablistNodes = [...tablistSet];
-  const tabpanelSet = new Set([...document.querySelectorAll('[role="tabpanel"]')]);
-  const isTablistAncestor = node => tablistNodes.some(tl => node === tl || node.contains(tl));
-  for (const tn of tabNodes) {
-    const ctrlIds = (tn.el.getAttribute('aria-controls') || '').trim().split(/\s+/).filter(Boolean);
-    for (const id of ctrlIds) {
-      const target = document.getElementById(id);
-      if (target && !isTablistAncestor(target)) tabpanelSet.add(target);
+    const explicitList = tn.el.closest('[role="tablist"]');
+    if (explicitList && visible(explicitList) && !hasAnyPanel(explicitList)) {
+      tablistSet.add(explicitList);
+      continue;
+    }
+    const container = tn.el.closest('.tabs, [data-tabs]');
+    if (!container || !visible(container)) continue;
+    if (!hasAnyPanel(container)) {
+      tablistSet.add(container);
+    } else {
+      const innerBar = findTabBarContainer(tn.el, container);
+      if (innerBar && visible(innerBar)) tablistSet.add(innerBar);
     }
   }
+  const tablistNodes = [...tablistSet];
+  const isTablistAncestor = node => tablistNodes.some(tl => node === tl || node.contains(tl)) || tabNodes.some(tn => node === tn.el || node.contains(tn.el));
+  for (const tn of tabNodes) {
+    const ctrlIds = (tn.el.getAttribute('aria-controls') || '').trim().split(/\s+/).filter(Boolean);
+    const targets = ctrlIds.map(id => document.getElementById(id)).filter(t => t && !isTablistAncestor(t));
+    const explicitTargets = targets.filter(t => t.getAttribute('role') === 'tabpanel');
+    for (const target of (explicitTargets.length ? explicitTargets : targets)) {
+      tabpanelSet.add(target);
+    }
+  }
+  // Remove any non-[role="tablist"] container that turned out to wrap an implicit aria-controls panel.
+  for (const tl of [...tablistSet]) {
+    if (tl.getAttribute('role') !== 'tablist' && [...tabpanelSet].some(p => tl === p || tl.contains(p))) {
+      tablistSet.delete(tl);
+      const sampleTab = tabNodes.find(tn => tn.visible && tl.contains(tn.el));
+      const innerBar = sampleTab ? findTabBarContainer(sampleTab.el, tl) : null;
+      if (innerBar && visible(innerBar)) tablistSet.add(innerBar);
+    }
+  }
+  const finalTablistNodes = [...tablistSet];
   const tabpanelNodes = [...tabpanelSet];
   const regionTablists = [];
   const pairedByNode = new Map();
-  for (const tl of tablistNodes) {
+  const collectPairedFrom = (startEl, tlSel, { requirePanelInBranch = false, panelNodesForTl = [], minW = 48, minH = 48 } = {}) => {
+    for (let child = startEl, parent = startEl.parentElement, depth = 0; parent && parent !== document.body && parent !== document.documentElement && depth < 6; child = parent, parent = parent.parentElement, depth++) {
+      const ps = style(parent);
+      if (!/^(?:flex|inline-flex|grid|inline-grid)$/.test(ps.display)) continue;
+      if (requirePanelInBranch && panelNodesForTl.length > 0 && !panelNodesForTl.some(p => child === p || child.contains(p))) continue;
+      const br = child.getBoundingClientRect();
+      if (br.width <= 0 || br.height <= 0) continue;
+      for (const sib of parent.children) {
+        if (sib === child || !visible(sib) || isSrOnly(sib)) continue;
+        if (tablistSet.has(sib) || tabpanelSet.has(sib) || finalTablistNodes.some(x => sib.contains(x)) || tabpanelNodes.some(x => sib.contains(x) || x.contains(sib))) continue;
+        const sr = sib.getBoundingClientRect();
+        if (sr.width < minW || sr.height < minH) continue;
+        const overlapY = Math.min(sr.bottom, br.bottom) - Math.max(sr.top, br.top);
+        const overlapX = Math.min(sr.right, br.right) - Math.max(sr.left, br.left);
+        if (overlapY >= Math.min(20, sr.height * 0.5, br.height * 0.5) && overlapX < Math.min(sr.width, br.width) * 0.2) {
+          let list = pairedByNode.get(sib);
+          if (!list) { list = []; pairedByNode.set(sib, list); }
+          if (!list.includes(tlSel)) list.push(tlSel);
+        }
+      }
+    }
+  };
+  for (const tl of finalTablistNodes) {
     const r = tl.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) continue;
     const tlSel = selector(tl);
     const tlTabs = tabNodes.filter(tn => tn.visible && tl.contains(tn.el));
     const panelIds = [];
     for (const tn of tlTabs) {
-      for (const id of (tn.el.getAttribute('aria-controls') || '').trim().split(/\s+/).filter(Boolean)) {
-        if (!panelIds.includes(id)) panelIds.push(id);
+      const ctrlIds = (tn.el.getAttribute('aria-controls') || '').trim().split(/\s+/).filter(Boolean);
+      const targets = ctrlIds.map(id => document.getElementById(id)).filter(t => t && tabpanelSet.has(t));
+      for (const target of targets) {
+        if (target.id && !panelIds.includes(target.id)) panelIds.push(target.id);
       }
     }
+    const tlPanels = panelIds.length
+      ? panelIds.map(id => document.getElementById(id)).filter(p => p && tabpanelSet.has(p))
+      : (finalTablistNodes.length === 1 ? tabpanelNodes : []);
     regionTablists.push({
       selector: tlSel,
       craftId: tl.getAttribute('data-craft-id') || tl.closest('[data-craft-id]')?.getAttribute('data-craft-id') || null,
@@ -1055,28 +1318,30 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
       tabSelectors: tlTabs.map(tn => tn.selector),
       panelIds,
     });
-    for (let child = tl, parent = tl.parentElement, depth = 0; parent && parent !== document.body && parent !== document.documentElement && depth < 5; child = parent, parent = parent.parentElement, depth++) {
-      const ps = style(parent);
-      if (!/^(?:flex|inline-flex|grid|inline-grid)$/.test(ps.display)) continue;
-      const br = child.getBoundingClientRect();
-      if (br.width <= 0 || br.height <= 0) continue;
-      let foundPaired = false;
-      for (const sib of parent.children) {
-        if (sib === child || !visible(sib) || isSrOnly(sib)) continue;
-        if (tablistSet.has(sib) || tabpanelSet.has(sib) || tablistNodes.some(x => sib.contains(x)) || tabpanelNodes.some(x => sib.contains(x) || x.contains(sib))) continue;
-        const sr = sib.getBoundingClientRect();
-        if (sr.width < 24 || sr.height < 24) continue;
-        const overlapY = Math.min(sr.bottom, br.bottom) - Math.max(sr.top, br.top);
-        const overlapX = Math.min(sr.right, br.right) - Math.max(sr.left, br.left);
-        if (overlapY >= Math.min(20, sr.height * 0.5, br.height * 0.5) && overlapX < Math.min(sr.width, br.width) * 0.2) {
-          let list = pairedByNode.get(sib);
-          if (!list) { list = []; pairedByNode.set(sib, list); }
-          if (!list.includes(tlSel)) list.push(tlSel);
-          foundPaired = true;
-        }
+    if (tlPanels.length > 0) {
+      collectPairedFrom(tl, tlSel, { requirePanelInBranch: true, panelNodesForTl: tlPanels, minW: 48, minH: 48 });
+      for (const tp of tlPanels) {
+        if (visible(tp)) collectPairedFrom(tp, tlSel, { requirePanelInBranch: false, minW: 48, minH: 48 });
       }
-      if (foundPaired) break;
+    } else {
+      collectPairedFrom(tl, tlSel, { requirePanelInBranch: false, minW: 120, minH: 80 });
     }
+  }
+  const regionTabButtons = [];
+  for (const tn of tabNodes) {
+    if (!tn.visible) continue;
+    const r = tn.el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const ctrlIds = (tn.el.getAttribute('aria-controls') || '').trim().split(/\s+/).filter(Boolean)
+      .filter(id => { const t = document.getElementById(id); return Boolean(t && tabpanelSet.has(t)); });
+    regionTabButtons.push({
+      selector: tn.selector,
+      x: round1(r.left + scrollX0),
+      y: round1(r.top + scrollY0),
+      width: round1(r.width),
+      height: round1(r.height),
+      panelIds: ctrlIds,
+    });
   }
   const regionTabpanels = [];
   for (const tp of tabpanelNodes) {
@@ -1111,7 +1376,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
       isTabList: tablistSet.has(el),
       isTabPanel: tabpanelSet.has(el),
       insideTabPanel: Boolean(el.closest('[role="tabpanel"]')) || tabpanelNodes.some(p => p !== el && p.contains(el)),
-      containsTabList: tablistNodes.some(tl => tl !== el && el.contains(tl)),
+      containsTabList: finalTablistNodes.some(tl => tl !== el && el.contains(tl)),
       containsTabPanel: tabpanelNodes.some(p => p !== el && el.contains(p)),
       pairedWithTablists: pairedByNode.get(el) ?? [],
     });
@@ -1124,6 +1389,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
   const regionRects = {
     scroll: { x: round1(scrollX0), y: round1(scrollY0) },
     tablists: regionTablists,
+    tabButtons: regionTabButtons,
     tabpanels: regionTabpanels,
     anchors: regionAnchors,
   };
@@ -1350,9 +1616,25 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     },
   };
 
+  const mergeIntervals = list => {
+    const clean = list.filter(iv => Array.isArray(iv) && iv.length === 2 && Number.isFinite(iv[0]) && Number.isFinite(iv[1]) && iv[1] > iv[0])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const merged = [];
+    for (const [a, b] of clean) {
+      if (!merged.length || a > merged[merged.length - 1][1] + 4) merged.push([a, b]);
+      else if (b > merged[merged.length - 1][1]) merged[merged.length - 1][1] = b;
+    }
+    return merged.slice(0, 60);
+  };
+
   return { viewport: { width, height }, layoutViewport: { width: innerWidth, height: innerHeight }, document: { width: root.scrollWidth, height: root.scrollHeight },
-    fit, findings, advisory, truncated, discoveredStates: { hasDarkTheme: hasDarkCss || hasThemeToggle, tabs }, coverage: { textNodes: textCount, complexBackgroundsSkipped: complexBackgrounds },
+    fit, findings, advisory, overflowCounts, truncated, discoveredStates: { hasDarkTheme: hasDarkCss || hasThemeToggle, tabs }, coverage: { textNodes: textCount, complexBackgroundsSkipped: complexBackgrounds },
     compositionProfile,
+    visualZones: {
+      complexText: mergeIntervals(complexTextZones),
+      svgs: mergeIntervals(svgZones),
+      tables: mergeIntervals(tableZones),
+    },
     regionRects,
     fontSamples: [...fontSamples.values()], fontFaces: [...document.fonts].map(f => ({ family: f.family, status: f.status, weight: f.weight })),
     fontFaceSources,

@@ -1,8 +1,8 @@
 # craft-design
 
-A design studio plugin for Codex and Claude Code (plus native Antigravity `PreToolUse`
-hooks and first-class portable `--no-guard` support for generic runtimes without hooks
-such as OpenCode, Qwen, OpenRouter or standalone CLI agents). The agent designs any
+A design studio plugin for all compatible agent platforms — including Claude Code, Codex,
+Antigravity (with native `PreToolUse` hooks), and any hookless runtime via first-class
+portable `--no-guard` support (OpenCode, Qwen, OpenRouter, standalone CLI agents). The agent designs any
 visual artifact from brief to finished, verified result (app and product screens,
 prototypes, landing and marketing pages, dashboards, documents and print, posters and
 cards, brand kits, motion frames), and the user watches it in a live preview. No daemon,
@@ -24,45 +24,46 @@ codex plugin add craft-design@maggnus
 Before authoring, the agent locks one of **three art-direction regimes (`regime`)**
 in `decide` so operational software rules never suffocate atmospheric brand design:
 
-- **`editorial`** (*Cinema, texture & theater*): clubs, hospitality, cultural venues,
-  studios, portfolios, flagship products and brands — full-bleed photography (unified
-  3–5 frame photo series under a 5-line Lighting Bible), monumental poster scale,
-  intentional tonal chapters, domain-native interaction, zero alien SaaS widgets or
-  header theme toggles, and collected `3–5` act pacing (`~2200–3600px`) with zero dead voids.
-- **`instrument`** (*Quiet scalpel*): dashboards, B2B consoles, analytics, calculators
-  and design systems — 80/20 proven ergonomics, dense ruled ledgers, live operational
+- **`editorial`** (*Brand & cultural experience*): clubs, hospitality, cultural venues,
+  studios, portfolios, flagship products and brands — cohesive visual staging, intentional
+  photography or typographic/specimen art direction, domain-native interaction, cohesive
+  single polarity or earned contrast chapters, and zero alien SaaS widgets or unrequested
+  header theme toggles.
+- **`instrument`** (*Operational tool*): dashboards, B2B consoles, analytics, calculators
+  and design systems — ~80% proven ergonomics, dense ruled ledgers, live operational
   surfaces above the fold, and dual-theme support.
-- **`publication`** (*Typographic monograph*): long-form essays, magazines, reports
-  and print/PDF — effortless reading measure paired with editorial plates and margin notes.
+- **`publication`** (*Long-form reading*): essays, articles, documentation, reports
+  and print/PDF — effortless `58–68ch` reading measure paired with editorial plates and margin notes.
 
-For new artifacts without a fixed brand/system, the author writes a **5-line Director's
-Treatment**, sketches two contrasting concepts across **11 visual worlds**
-(`library/directions.md`), and builds through a **Two-Stage Live Canvas Loop**:
+For new artifacts without a fixed brand/system, the author compares two contrasting worlds
+across **11 visual directions** (`library/directions.md`), completes a **Two-Pass Adversarial
+Design Plan** (4-part system draft + uniqueness self-check), and builds through a **Two-Stage
+Live Canvas Loop**:
 
-1. **Stage 1 — Canvas Sketch (`--stage sketch`):** build a lean visual skeleton of all
-   acts (`~300–500` lines: real photo series, color bands, tonal breaks, display scale
-   and focal object, before heavy JS/forms), capture the whole-page contact sheet
-   **`overview-1440.png`** + `frame-1440-s1.png`, and recut voids or monotony early.
-2. **Stage 2 — Full Craft & Verify (`--stage full`):** add domain interactivity and
-   polished tokens, pass strict technical verification, and clear **5 binary
-   art-director kill tests** on `overview-1440.png`, 1:1 strips and `compositionProfile`
-   (catching both 2024 AI gloss and **Sterile Slop 2.0**: oatmeal Monocle stencils,
-   alien SaaS organs, single-postcard boxes and dead empty voids).
+1. **Stage 1 — Canvas Sketch (`--stage sketch`):** build a lean visual skeleton (`~250–450`
+   lines: real local `img/` assets, grounds/tonal breaks, display scale, focal centerpiece),
+   inspect `overview-1440.png`, `frame-1440-s1.png`, and `frame-390.png`, and recut framing,
+   scale, or dead voids early.
+2. **Stage 2 — Full Craft & Verify (`--stage full`):** add interactivity and polished tokens,
+   pass strict technical verification, and run the **5-Step Art-Director Critique** (Squint,
+   Thumb-Over-Name, Remove 15–20%, Material/Photo cohesion, Read-Aloud copy) on tiered captures.
 
-In `editorial` briefs with an authorized host image generator and image viewer,
-**visual concepts & unified photo-series direction** (`visualPath: "generated"`) is
-the default path—without bundling any image model, service or credentials.
+In open `editorial` briefs where photography strengthens the world and an authorized image
+generator + viewer are available, **visual concepts & Lighting Bible direction**
+(`visualPath: "generated"`) transfers and optimizes frames locally via `images.mjs import` —
+without bundling any image model, service, or credentials.
 See [visual concepts](skills/craft-design/references/visual-concepts.md).
 
 ## How it saves context
 
 Only one skill is registered: [SKILL.md](skills/craft-design/SKILL.md), a compact router.
 Before authoring a new artifact, `craft-guide.mjs` delivers the capability map, concise
-charter and craft rules (`capability-map + charter.md + charter-craft.md`) in **1 compact
-base packet** (`<= 36 KB`), without duplicating base references into detail packets (full
-packet text is also written to `.craft-guide-packet.md` beside the state file for hosts
-that truncate long stdout). Each `next` call acknowledges the receipt at the end of the
-previous packet. Conditional guides
+charter, and craft rules (`capability-map + charter.md + charter-craft.md`) in **1 compact
+base packet** (`<= 36 KB`), without duplicating base references into detail packets. Whenever
+a packet exceeds `7.5 KB`, `craft-guide.mjs` writes full rules (including `Receipt:`) to
+`.craft-guide-packet.md` beside the state file by default and prints a compact card to stdout
+(`--inline` opts back into full stdout), avoiding host stdout truncation. Each `next` call
+acknowledges the receipt inside the packet. Conditional guides
 (`references/visual-concepts.md`, `references/conventions.md`) load after `decide` only
 when the chosen route/entry requires them; split skills can pull only needed sections via
 `entrySections` or `read --path skills/<id>/sections/ --pick 01,02`, and
@@ -75,10 +76,9 @@ delivers **1 compact refinement and verification briefing** and transitions imme
 
 Supporting resources:
 
-- `references/charter.md` and `charter-craft.md` — regime-aware creative direction,
-  anti-dead-void discipline, Live Canvas workflow and operational craft rules (`<= 23 KB`
-  combined), packed with the capability map into **1 compact base packet** (`<= 36 KB`)
-  before a new artifact;
+- `references/charter.md` and `charter-craft.md` — studio posture, regime taxonomy,
+  Two-Pass Adversarial Design Plan, copywriting/motion discipline, and 6-step art-director critique
+  (`<= 16 KB` combined), packed with the capability map into **1 compact base packet**;
 - `references/visual-concepts.md` and `references/conventions.md` — loaded conditionally
   after `decide` (`visual-concepts.md` when `visualPath !== "direct"` or `editorial` with
   generation available; `conventions.md` when the chosen entry needs it or `components` is
@@ -124,13 +124,13 @@ refuses an incomplete guide (accepting both full and `--mode refine` `READY` sta
 strict token and render checks in a shared Chromium session, and saves logs, PNGs and
 `summary.json` in `.craft-verification` next to the state (auto-rotating older runs for the
 same stage unless `--keep-history` is passed). It validates source, PNG and strip hashes,
-checks responsive widths together (default `1440,390` at heights `900,844`), emits the
-whole-page contact sheets **`overview-1440.png`** and **`overview-390.png`** (4–5 columns
-for narrow mobile strips), 1:1 viewport `strips` (`frame-*-s*.png`), `compositionProfile`
-(`whitespaceStats`, `mobile.viewportRatio`, `sectionBackgrounds`, `images`), grouped
-`stdout` diagnostics/reviews (with full unfiltered details in `summary.json`), dark/tab
-state captures in `--stage full`, and `repeatCommand`. Pass `--only tokens` for a fast
-token + dark-token check without PNG capture or `inspect`.
+checks responsive widths together (default `1440,390` at heights `900,844`), emits tiered
+contact sheets (**`overview-1440.png`**, **`overview-390.png`**, plus `overview-dark-*.png`
+and `overview-tabs.png` when dark mode or tabs are tested), 1:1 `strips` (`frame-*-s*.png`),
+`flaggedStrips`, `compositionProfile` (`whitespaceStats`, `mobile.viewportRatio`,
+`sectionBackgrounds`, `images`), a compact `<= 6.5 KB` stdout summary (with full details in
+`summary.json`), and `repeatCommand`. Pass `--only tokens` for a fast token + dark-token
+check without PNG capture or `inspect`.
 
 Findings are separated into three tiers:
 
@@ -147,17 +147,19 @@ Findings are separated into three tiers:
 `small-target` (`< 44×44px` on `<= 768px`) follows WCAG 2.5.8 for flowing inline links;
 photo-hero scrims, scoped `.on-dark` chapters and decorative `aria-hidden="true"` bleed
 typography are handled cleanly without false blocks. `passed` and `clean` never replace
-inspecting `overview-1440.png`, every final PNG and the brief.
+tiered visual inspection (`overview-1440.png`, `overview-390.png`, opening frames,
+dark/tab overviews, and `flaggedStrips`).
 
 `scripts/preview.mjs` serves a dependency-free read-only live preview board bound to
 `127.0.0.1` (paired widths or `design.json`, pan/zoom, `8px` grid, live reload, `/view/<file>`).
 `scripts/shot.mjs` captures exact viewports; `scripts/inspect.mjs` adds structured render
 findings (`--fit`, `--strict`, `--contract`, `--scenario`, `--mode desktop`; see
 [render inspection](skills/craft-design/references/inspection.md)). `scripts/tokens.mjs`
-closes the design-system loop (`import`, `check --project-css`, `extract`, `sync`,
+closes the design-system loop (`import`, `check --project-css --out`, `extract`, `sync`,
 `export --format css|dtcg|tailwind-v4`). `scripts/images.mjs` localizes licensed
-Wikimedia/Openverse photos into `img/` with `img/CREDITS.md`; `scripts/brand-kit.mjs`
-renders a brand-kit page from `brand.json`.
+Wikimedia/Openverse photos and imports/optimizes host-generated images (`images.mjs import`)
+into `img/` with `img/CREDITS.md`; `scripts/brand-kit.mjs` renders a brand-kit page from
+`brand.json`.
 
 Requirements: Node.js 22 or newer; a Chromium-family browser for screenshots; network
 access for image search.
@@ -167,7 +169,7 @@ access for image search.
 The bundled library is a curated, lightweight collection: 41 focused design skills and
 templates (including `design-system` for multi-theme token monographs and DTCG/Tailwind v4
 export), 12 craft rule files (`library/craft/`, led by `composition.md`, `anti-ai-slop.md`
-with Sterile Slop 2.0 + Anti-Dead-Void rules, `color.md`, and typography/optics craft),
+covering the 5 AI calibration traps + copy/CTA hygiene, `color.md`, and typography/optics craft),
 35 curated design systems (`DESIGN.md` and `tokens.css`), **11 contrasting visual
 directions** (`library/directions.md`, led by `nocturnal-tactile` and `editorial-cinema`,
 plus `chromatic-swiss`, `atmospheric-spatial`, `tactile-architectural`, `dark-precision`,

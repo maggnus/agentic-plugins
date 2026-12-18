@@ -1,8 +1,10 @@
-# Claude/Codex plugins
+# Agentic plugins
 
-Personal plugin repository (`maggnus`) for exactly two platforms: Claude Code and Codex.
-All plugins share one release version, are packaged for both platforms, and are installed from
-the remote marketplace pinned to an immutable release tag.
+Personal plugin repository (`maggnus`) targeting all compatible agent platforms
+(Claude Code, Codex, Antigravity, and other runtimes supporting Agent Skills / plugins).
+All plugins share one release version, ship required Claude Code and Codex manifests alongside
+portable skill/hook support, and are installed from the remote marketplace pinned to an
+immutable release tag.
 A local directory, a moving branch, or an unpinned marketplace is not a valid installation source.
 
 ## `brief`
@@ -129,8 +131,8 @@ codex plugin add open-design@maggnus
 ## `craft-design`
 
 A design studio and closed-loop design-system plugin for coding agents that designs any visual
-artifact from brief to verified production tokens: a design charter, 40 curated skills and
-templates, 35 curated design systems, 11 craft rules, 5 visual directions and 5 device frames
+artifact from brief to verified production tokens: a design charter, 41 curated skills and
+templates, 35 curated design systems, 12 craft rules, 11 visual directions and 5 device frames
 loaded on demand from one router skill, plus a read-only local live preview board, headless
 screenshots, token import (`--project-css` / DTCG / Style Dictionary), multi-screen sync and
 direct export to CSS, W3C DTCG JSON and Tailwind v4 `@theme inline`. Supports Codex and

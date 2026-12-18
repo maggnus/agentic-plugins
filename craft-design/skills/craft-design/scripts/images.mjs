@@ -1,22 +1,24 @@
 #!/usr/bin/env node
-// craft-design images: find freely licensed photos and localize them with credits.
+// craft-design images: find freely licensed photos or import local generated images with credits.
 //
 //   node images.mjs search "<query>" [--source commons|openverse] [--limit 8] [--min-width 1000]
 //   node images.mjs get <ref> <artifact-dir> [--name <file-stem>] [--max 1600]
+//   node images.mjs import <source-file> <artifact-dir> [--name <stem>] [--max 1600] [--format jpg|webp|keep] [--source generated]
 //
 // search prints one line per result: ref, size, license, author, title, page.
 // get downloads the image as <artifact-dir>/img/<name>.<ext>, at most --max px
 // wide, prints its path and size, and appends the credit to img/CREDITS.md.
-// <ref> is a ref printed by search (commons:File:…, openverse:<id>) or a direct
-// image URL you already know the license of (credit then needs filling by hand).
+// import copies, resizes (<= --max px wide) and compresses a local image (e.g.
+// from a sandboxed image-generator directory) into <artifact-dir>/img/<stem>.<ext>
+// and records provenance in img/CREDITS.md.
 // Only licenses that allow commercial use and modification are kept: CC0,
 // public domain, CC BY, CC BY-SA.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import { join, resolve } from 'node:path';
+import { basename, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const UA = 'craft-design/1.0 (https://github.com/maggnus/agentic-plugins)';
@@ -367,11 +369,171 @@ async function get(ref, dir, opts) {
   if (item.license && !/^(cc0|public domain|pd)/i.test(item.license)) console.log(`  visible credit required: ${item.author}, ${item.license}`);
 }
 
+function tryCmd(cmd, argv) {
+  try {
+    execFileSync(cmd, argv, { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeImageStem(raw, fallback = 'image') {
+  const leaf = String(raw ?? '').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
+  const cleaned = leaf
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return cleaned || fallback;
+}
+
+const IMPORTABLE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'avif', 'heic', 'tif', 'tiff', 'bmp']);
+
+function upsertCreditLine(creditsPath, rel, line) {
+  if (!existsSync(creditsPath)) {
+    writeFileSync(creditsPath, `# Image credits\n\n${line}`);
+    return;
+  }
+  const existing = readFileSync(creditsPath, 'utf8');
+  const escaped = rel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const lineRe = new RegExp(`^- \`${escaped}\`[^\\n]*\\n?`, 'm');
+  if (lineRe.test(existing)) {
+    writeFileSync(creditsPath, existing.replace(lineRe, line));
+  } else {
+    appendFileSync(creditsPath, (existing.endsWith('\n') || !existing ? '' : '\n') + line);
+  }
+}
+
+export function importImage(sourceFile, dir, opts = {}) {
+  const { nameFlag = null, max = 1600, format = 'jpg', source = 'generated', silent = false } = opts;
+  if (!sourceFile || !dir) throw fatalError('import requires <source-file> and <artifact-dir>');
+  if (!['jpg', 'webp', 'keep'].includes(format)) throw fatalError(`invalid --format "${format}"; expected jpg, webp, or keep`);
+  if (!Number.isFinite(max) || max < 1) throw fatalError(`invalid --max "${max}"`);
+
+  const srcPath = resolve(sourceFile);
+  if (!existsSync(srcPath)) throw fatalError(`source file not found: ${srcPath}`);
+  const srcStat = statSync(srcPath);
+  if (!srcStat.isFile()) throw fatalError(`source path is not a regular file: ${srcPath}`);
+  if (srcStat.size > MAX_IMAGE_BYTES) throw fatalError(`source file exceeds ${Math.round(MAX_IMAGE_BYTES / (1024 * 1024))} MB limit`);
+
+  const rawExt = extname(srcPath).toLowerCase().replace(/^\./, '');
+  if (!IMPORTABLE_EXTS.has(rawExt)) {
+    throw fatalError(`unsupported image extension ".${rawExt || '(none)'}" for ${basename(srcPath)}`);
+  }
+  const origNormExt = rawExt === 'jpeg' ? 'jpg' : rawExt;
+  const isSvg = rawExt === 'svg';
+
+  const imgDir = join(resolve(dir), 'img');
+  mkdirSync(imgDir, { recursive: true });
+  const imgDirResolved = resolve(imgDir);
+
+  const stem = nameFlag ? sanitizeImageStem(nameFlag) : sanitizeImageStem(basename(srcPath, extname(srcPath)));
+  let targetExt = isSvg ? 'svg' : (format === 'keep' ? origNormExt : format);
+
+  const pickDest = ext => {
+    let dest = join(imgDirResolved, `${stem}.${ext}`);
+    if (!nameFlag) {
+      for (let n = 2; existsSync(dest); n++) dest = join(imgDirResolved, `${stem}-${n}.${ext}`);
+    }
+    if (!resolve(dest).startsWith(imgDirResolved + sep)) {
+      throw fatalError(`refusing unsafe output path: ${dest}`);
+    }
+    if (existsSync(dest)) {
+      const dstStat = statSync(dest);
+      if (dstStat.dev === srcStat.dev && dstStat.ino === srcStat.ino) {
+        throw fatalError(`source and destination are the same file: ${dest}`);
+      }
+    }
+    return dest;
+  };
+
+  const srcSize = isSvg ? null : dimensions(srcPath);
+  const needsResize = Boolean(srcSize && srcSize[0] > max);
+
+  let destPath = pickDest(targetExt);
+  let tmpPath = `${destPath}.part-${process.pid}-${Date.now()}`;
+  let converted = false;
+  let fellBackToCopy = false;
+
+  try {
+    if (isSvg || format === 'keep') {
+      copyFileSync(srcPath, tmpPath);
+      if (!isSvg && needsResize) shrink(tmpPath, srcSize[0], max);
+      converted = true;
+    } else if (targetExt === 'jpg') {
+      const sipsArgs = ['-s', 'format', 'jpeg', '-s', 'formatOptions', '82', ...(needsResize ? ['--resampleWidth', String(max)] : []), srcPath, '--out', tmpPath];
+      const imArgs = [srcPath, ...(needsResize ? ['-resize', `${max}x>`] : []), '-quality', '82', tmpPath];
+      converted =
+        tryCmd('sips', sipsArgs) ||
+        tryCmd('magick', imArgs) ||
+        tryCmd('convert', imArgs);
+    } else if (targetExt === 'webp') {
+      const cwebpArgs = ['-q', '82', ...(needsResize ? ['-resize', String(max), '0'] : []), srcPath, '-o', tmpPath];
+      const imArgs = [srcPath, ...(needsResize ? ['-resize', `${max}x>`] : []), '-quality', '82', tmpPath];
+      converted =
+        tryCmd('cwebp', cwebpArgs) ||
+        tryCmd('magick', imArgs) ||
+        tryCmd('convert', imArgs);
+    }
+
+    if (!converted || !existsSync(tmpPath) || statSync(tmpPath).size === 0) {
+      try { if (existsSync(tmpPath)) unlinkSync(tmpPath); } catch {}
+      targetExt = origNormExt;
+      destPath = pickDest(targetExt);
+      tmpPath = `${destPath}.part-${process.pid}-${Date.now()}`;
+      copyFileSync(srcPath, tmpPath);
+      if (!isSvg && needsResize) shrink(tmpPath, srcSize[0], max);
+      fellBackToCopy = true;
+    }
+
+    renameSync(tmpPath, destPath);
+  } catch (err) {
+    try { if (existsSync(tmpPath)) unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+
+  const finalSize = isSvg ? null : (dimensions(destPath) ?? srcSize);
+  const finalBytes = statSync(destPath).size;
+  const rel = `img/${basename(destPath)}`;
+  const sourceLabel = String(source || 'generated').replace(/[\r\n]+/g, ' ').trim() || 'generated';
+  const creditsPath = join(imgDirResolved, 'CREDITS.md');
+  const creditLine = `- \`${rel}\` — local import (${sourceLabel}) from \`${basename(srcPath)}\`\n`;
+  upsertCreditLine(creditsPath, rel, creditLine);
+
+  if (!silent) {
+    const dimLabel = finalSize ? `${finalSize[0]}x${finalSize[1]}` : (isSvg ? 'vector' : 'size unknown');
+    const kb = Math.max(1, Math.round(finalBytes / 1024));
+    const srcKb = Math.max(1, Math.round(srcStat.size / 1024));
+    console.log(rel);
+    console.log(`  ${dimLabel}, ${kb} KB (source: ${sourceLabel}; from ${basename(srcPath)}, ${srcKb} KB${fellBackToCopy ? '; copied original format' : ''})`);
+  }
+
+  return {
+    path: destPath,
+    relativePath: rel,
+    width: finalSize?.[0] ?? null,
+    height: finalSize?.[1] ?? null,
+    bytes: finalBytes,
+    format: targetExt,
+    source: sourceLabel,
+    creditsPath,
+    fellBackToCopy,
+  };
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
+  const USAGE_TEXT = 'usage: node images.mjs search "<query>" [--source commons|openverse] [--limit 8] [--min-width 1000]\n'
+    + '       node images.mjs get <ref|url> <artifact-dir> [--name <file-stem>] [--max 1600]\n'
+    + '       node images.mjs import <source-file> <artifact-dir> [--name <stem>] [--max 1600] [--format jpg|webp|keep] [--source generated]';
+  if (args[0] === '--help' || args[0] === '-h' || args[0] === 'help' || args.includes('--help') || args.includes('-h')) {
+    console.log(USAGE_TEXT);
+    process.exit(0);
+  }
   const usage = () => {
-    console.error('usage: node images.mjs search "<query>" [--source commons|openverse] [--limit 8] [--min-width 1000]\n'
-      + '       node images.mjs get <ref|url> <artifact-dir> [--name <file-stem>] [--max 1600]');
+    console.error(USAGE_TEXT);
     process.exit(2);
   };
   const flag = (name, fallback) => {
@@ -383,15 +545,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     }
     return args.splice(i, 2)[1];
   };
-  const source = flag('--source', 'commons');
+  const sourceFlag = flag('--source', null);
   const limit = Number(flag('--limit', 8));
   const minWidth = Number(flag('--min-width', 1000));
   const max = Number(flag('--max', 1600));
   const nameFlag = flag('--name');
+  const formatFlag = flag('--format', 'jpg');
   const unknown = args.filter(a => a.startsWith('--'));
+  const [command, ...rest] = args;
+  const source = sourceFlag ?? (command === 'import' ? 'generated' : 'commons');
   if (
     unknown.length ||
-    !['commons', 'openverse'].includes(source) ||
+    (command === 'search' && !['commons', 'openverse'].includes(source)) ||
+    (command === 'import' && !['jpg', 'webp', 'keep'].includes(formatFlag)) ||
     !Number.isFinite(limit) || limit < 1 ||
     !Number.isFinite(minWidth) || minWidth < 0 ||
     !Number.isFinite(max) || max < 1
@@ -399,10 +565,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (unknown.length) console.error(`unknown option: ${unknown.join(' ')}`);
     usage();
   }
-  const [command, ...rest] = args;
   try {
     if (command === 'search' && rest[0]) await search(rest.join(' '), { source, limit, minWidth, max });
     else if (command === 'get') await get(rest[0], rest[1], { nameFlag, max, usage });
+    else if (command === 'import') {
+      if (!rest[0] || !rest[1] || rest.length > 2) usage();
+      importImage(rest[0], rest[1], { nameFlag, max, format: formatFlag, source });
+    }
     else usage();
   } catch (err) {
     console.error(`images: ${err.message}`);

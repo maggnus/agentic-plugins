@@ -5,9 +5,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {curriculum,splitText,capabilities,requireReady,validatePlan,skillRoot,PAGE_BYTES,PACKET_FILENAME,PACKET_FILE_THRESHOLD_BYTES,packetFilePath,searchCatalog,libraryResource,parseCraftRequires,parseCoreSections,sectionsForEntry} from '../skills/craft-design/scripts/craft-guide.mjs';
-import {verify} from '../skills/craft-design/scripts/verify.mjs';
-import {issueInvocation,consumeInvocation} from '../skills/craft-design/scripts/guide-runtime.mjs';
+import {curriculum,splitText,capabilities,requireReady,validatePlan,skillRoot,PAGE_BYTES,PACKET_FILENAME,PACKET_STDOUT_THRESHOLD,PACKET_FILE_THRESHOLD_BYTES,packetFilePath,searchCatalog,libraryResource,parseCraftRequires,parseCoreSections,sectionsForEntry} from '../skills/craft-design/scripts/craft-guide.mjs';
+import {verify,VERIFY_STDOUT_BUDGET_BYTES} from '../skills/craft-design/scripts/verify.mjs';
+import {issueInvocation,consumeInvocation,statelessPacketDirectory} from '../skills/craft-design/scripts/guide-runtime.mjs';
 import {words} from '../hooks/guard.mjs';
 
 assert.deepEqual([...new Set(capabilities.flatMap(c=>c.commands))].sort(),readdirSync(join(skillRoot,'scripts')).filter(p=>p.endsWith('.mjs')).sort(),'every script has a capability-map home');
@@ -56,10 +56,16 @@ issueInvocation(skillRoot,dir,['decide','--state',absoluteArgs[2],'--plan','plan
 assert.throws(()=>consumeInvocation(skillRoot,otherCwd,['decide','--state',absoluteArgs[2],'--plan','plan.json'],proofData),/did not observe/,'relative plan remains cwd-sensitive');
 
 const run=(...args)=>{issueInvocation(skillRoot,process.cwd(),args);return spawnSync(process.execPath,[script,...args],{encoding:'utf8'});};
+const readFullOut=(statePath,stdout)=>{
+ const m=stdout.match(/^Packet file: (.+?) \(\d+ bytes\)$/m);
+ if(m&&existsSync(m[1]))return readFileSync(m[1],'utf8');
+ return stdout;
+};
 const finishPackets=(statePath,firstOut,extraArgs=[])=>{
  let out=firstOut;
  while(true){
-  const m=out.match(/Receipt: ([0-9a-f-]+)/);
+  const full=readFullOut(statePath,out);
+  const m=full.match(/Receipt: ([0-9a-f-]+)/);
   if(!m)break;
   const nr=run('next','--state',statePath,'--receipt',m[1],...extraArgs);
   assert.equal(nr.status,0,nr.stderr);
@@ -85,7 +91,8 @@ assert.equal(run('status','--state',state).status,0);
 assert.equal(run('next','--state',state,'--receipt','wrong').status,2,'wrong receipt rejected');
 const catalogRowsInit=readFileSync(join(skillRoot,'library/catalog.tsv'),'utf8').trim().split('\n').slice(1).map(l=>l.split('\t'));
 const allDirectionIds=catalogRowsInit.filter(c=>c[0]==='direction').map(c=>c[1]);
-const baseDone=finishPackets(state,r.stdout);
+const baseDoneRaw=finishPackets(state,r.stdout);
+const baseDone=readFullOut(state,baseDoneRaw);
 assert.match(baseDone,/BASE COMPLETE/,'next loop reaches BASE COMPLETE');
 assert.match(baseDone,/saas-landing/,'begin --query surfaces catalog matches at BASE COMPLETE');
 assert.match(baseDone,/"regime":"editorial\|instrument\|publication"/,'choose prompt documents regime field');
@@ -94,11 +101,11 @@ for(const dId of allDirectionIds){
  assert.ok(baseDone.includes(`direction ${dId} `),`choose with --query displays direction ${dId} before decide`);
 }
 assert.equal(JSON.parse(readFileSync(state)).phase,'choose','completed base packets land in choose');
-assert.ok(baseDone.includes(script+' read --path skills/ID/'),'selection names the absolute library reader');
+assert.ok(baseDone.includes(script+' read --path skills/ID/ --state '+state),'selection names the absolute library reader with --state propagated');
 
 const quickState=join(dir,'quick-state.json');
 r=run('begin','--state',quickState);assert.equal(r.status,0,r.stderr);
-const noQueryChoose=finishPackets(quickState,r.stdout);
+const noQueryChoose=readFullOut(quickState,finishPackets(quickState,r.stdout));
 for(const dId of allDirectionIds){
  assert.ok(noQueryChoose.includes(`direction ${dId} `),`choose without --query also displays direction ${dId} before decide`);
 }
@@ -117,50 +124,78 @@ assert.match(r.stdout,/library\/skills\/saas-landing\/ENTRY\.md/,'status for com
 assert.match(r.stdout,/read --path skills\/saas-landing\//,'status for compact use:[library] includes read --path hint');
 assert.ok(!r.stdout.includes('USAGE.md'),'status omits absent USAGE.md for library-system');
 
-// Packet file mirroring (> 8.5 KB inline notice in head & tail, exact full text, auto-cleanup on READY/cancel,
-// --packet-file compact stdout <= 1.8 KB, catalog/entry/read --state support, and symlink write refusal).
+// Default compact-card + packet-file delivery (> 7.5 KB threshold), --inline opt-in, persisted packetMode,
+// Receipt ONLY inside .craft-guide-packet.md (never in compact stdout), stateless temp packet files, and symlink refusal.
 {
+ assert.equal(PACKET_STDOUT_THRESHOLD,7500,'PACKET_STDOUT_THRESHOLD is 7500 B');
+ assert.equal(PACKET_FILE_THRESHOLD_BYTES,7500,'PACKET_FILE_THRESHOLD_BYTES aliases PACKET_STDOUT_THRESHOLD');
  const head500=s=>Buffer.from(s,'utf8').subarray(0,500).toString('utf8');
  const tail500=s=>{const b=Buffer.from(s,'utf8');return b.subarray(Math.max(0,b.length-500)).toString('utf8');};
 
- // 1) Default inline mode (> 8.5 KB): begin & decide mirror full packet to .craft-guide-packet.md,
- //    print notice in first 500 bytes and last 500 bytes of stdout, and auto-delete on READY.
- const inlineDir=join(dir,'packet-inline');mkdirSync(inlineDir,{recursive:true});
- const inlineState=join(inlineDir,'.craft-guide.json');
- const inlinePacket=packetFilePath(inlineState);
- assert.equal(inlinePacket,join(inlineDir,PACKET_FILENAME));
- let pr=run('begin','--state',inlineState);
+ // 1) Default auto mode (> 7.5 KB): compact stdout <= 1800 B, Receipt ONLY in .craft-guide-packet.md, auto-cleanup on READY.
+ const defDir=join(dir,'packet-default');mkdirSync(defDir,{recursive:true});
+ const defState=join(defDir,'.craft-guide.json');
+ const defPacket=packetFilePath(defState);
+ assert.equal(defPacket,join(defDir,PACKET_FILENAME));
+ let pr=run('begin','--state',defState,'--query','saas landing');
  assert.equal(pr.status,0,pr.stderr);
- assert.equal(existsSync(inlinePacket),true,'begin (>8.5 KB) writes .craft-guide-packet.md alongside state');
+ assert.equal(existsSync(defPacket),true,'default begin (>7.5 KB) writes .craft-guide-packet.md alongside state');
  if(process.platform!=='win32'){
-  assert.equal(statSync(inlinePacket).mode&0o777,0o600,'.craft-guide-packet.md is written with mode 0o600');
+  assert.equal(statSync(defPacket).mode&0o777,0o600,'.craft-guide-packet.md is written with mode 0o600');
  }
- const baseSaved=JSON.parse(readFileSync(inlineState,'utf8'));
- const baseFullFromFile=readFileSync(inlinePacket,'utf8');
- assert.ok(Buffer.byteLength(baseFullFromFile,'utf8')>PACKET_FILE_THRESHOLD_BYTES,'base packet exceeds 8.5 KB threshold');
+ assert.ok(Buffer.byteLength(pr.stdout,'utf8')<=1800,`default begin stdout stays <= 1800 B (got ${Buffer.byteLength(pr.stdout,'utf8')} B)`);
+ const baseSaved=JSON.parse(readFileSync(defState,'utf8'));
+ assert.equal(baseSaved.packetMode,'auto','default begin persists packetMode: auto');
+ assert.ok(!pr.stdout.includes('Receipt:'),'default compact stdout NEVER prints Receipt:');
+ assert.ok(!pr.stdout.includes(baseSaved.pending),'default compact stdout NEVER prints literal receipt UUID');
+ assert.ok(pr.stdout.includes(defPacket),'default compact stdout prints absolute packet path');
+ const baseFullFromFile=readFileSync(defPacket,'utf8');
+ assert.ok(Buffer.byteLength(baseFullFromFile,'utf8')>PACKET_STDOUT_THRESHOLD,'base packet exceeds 7.5 KB threshold');
  assert.ok(baseFullFromFile.startsWith('CRAFT GUIDE 1/'),'packet file starts with exact packet header');
  assert.ok(baseFullFromFile.includes(readFileSync(join(skillRoot,'references/charter.md'),'utf8')),'packet file contains full verbatim charter.md');
  assert.ok(baseFullFromFile.includes(readFileSync(join(skillRoot,'references/charter-craft.md'),'utf8')),'packet file contains full verbatim charter-craft.md');
- assert.ok(baseFullFromFile.includes(`Receipt: ${baseSaved.pending}`),'packet file contains receipt');
+ assert.ok(baseFullFromFile.includes(`Receipt: ${baseSaved.pending}`),'packet file contains real Receipt: UUID');
  assert.ok(!baseFullFromFile.includes('[Packet file:'),'packet file stores pure packet body without notice wrapper');
- assert.ok(pr.stdout.includes(baseFullFromFile.trimEnd()),'default inline stdout preserves full packet text verbatim');
- assert.ok(head500(pr.stdout).includes(`[Packet file: ${inlinePacket}`),'packet file link appears in first 500 bytes of begin stdout');
- assert.ok(tail500(pr.stdout).includes(`[Packet file: ${inlinePacket}`),'packet file link appears in last 500 bytes of begin stdout');
- finishPackets(inlineState,pr.stdout);
+ const defChooseOut=finishPackets(defState,pr.stdout);
+ assert.ok(Buffer.byteLength(defChooseOut,'utf8')<=7500,`default choose stdout stays <= 7500 B (got ${Buffer.byteLength(defChooseOut,'utf8')} B)`);
 
+ pr=run('decide','--state',defState,'--json',JSON.stringify(quickPlan));
+ assert.equal(pr.status,0,pr.stderr);
+ assert.equal(existsSync(defPacket),true,'default decide (>7.5 KB) writes detail packet to .craft-guide-packet.md');
+ assert.ok(Buffer.byteLength(pr.stdout,'utf8')<=1800,`default decide stdout stays <= 1800 B (got ${Buffer.byteLength(pr.stdout,'utf8')} B)`);
+ const detailSaved=JSON.parse(readFileSync(defState,'utf8'));
+ assert.ok(!pr.stdout.includes('Receipt:')&&!pr.stdout.includes(detailSaved.pending),'default decide compact stdout hides receipt UUID');
+ const detail1Text=readFileSync(defPacket,'utf8');
+ assert.ok(detail1Text.includes(`Receipt: ${detailSaved.pending}`),'detail packet file contains real Receipt: UUID');
+ const defDone=finishPackets(defState,pr.stdout);
+ assert.match(defDone,/READY\./,'default compact packet flow reaches READY');
+ assert.match(defDone,/overview-1440\.png.*overview-390\.png.*flaggedStrips/,'READY guidance uses tiered visual inspection contract');
+ assert.equal(existsSync(defPacket),false,'READY automatically removes .craft-guide-packet.md');
+
+ // 1b) --inline opt-in mode: persists packetMode: 'inline' in state, emits full inline stdout across begin/status/decide.
+ const inlineDir=join(dir,'packet-inline');mkdirSync(inlineDir,{recursive:true});
+ const inlineState=join(inlineDir,'.craft-guide.json');
+ const inlinePacket=packetFilePath(inlineState);
+ pr=run('begin','--state',inlineState,'--inline');
+ assert.equal(pr.status,0,pr.stderr);
+ assert.equal(JSON.parse(readFileSync(inlineState,'utf8')).packetMode,'inline','--inline persists packetMode: inline');
+ assert.equal(existsSync(inlinePacket),true,'--inline (>7.5 KB) still mirrors .craft-guide-packet.md');
+ assert.ok(pr.stdout.includes(readFileSync(inlinePacket,'utf8').trimEnd()),'--inline stdout prints full packet verbatim');
+ assert.ok(head500(pr.stdout).includes(`[Packet file: ${inlinePacket}`)&&tail500(pr.stdout).includes(`[Packet file: ${inlinePacket}`),'--inline shows packet file notice in head and tail');
+ // Subsequent status WITHOUT --inline honors persisted packetMode: inline.
+ const inlineStatus=run('status','--state',inlineState);
+ assert.equal(inlineStatus.status,0,inlineStatus.stderr);
+ assert.ok(inlineStatus.stdout.includes(readFileSync(inlinePacket,'utf8').trimEnd()),'persisted packetMode: inline keeps full inline output on status without repeating --inline');
+ finishPackets(inlineState,pr.stdout);
  pr=run('decide','--state',inlineState,'--json',JSON.stringify(quickPlan));
  assert.equal(pr.status,0,pr.stderr);
- assert.equal(existsSync(inlinePacket),true,'decide (>8.5 KB) writes detail packet to .craft-guide-packet.md');
- const detail1Text=readFileSync(inlinePacket,'utf8');
- assert.ok(Buffer.byteLength(detail1Text,'utf8')>PACKET_FILE_THRESHOLD_BYTES,'detail packet 1 exceeds 8.5 KB');
- assert.ok(pr.stdout.includes(detail1Text.trimEnd()),'decide inline stdout matches full detail packet');
- assert.ok(head500(pr.stdout).includes(`[Packet file: ${inlinePacket}`),'packet file link appears in first 500 bytes of decide stdout');
- assert.ok(tail500(pr.stdout).includes(`[Packet file: ${inlinePacket}`),'packet file link appears in last 500 bytes of decide stdout');
+ assert.ok(pr.stdout.includes(readFileSync(inlinePacket,'utf8').trimEnd()),'persisted packetMode: inline keeps full inline output on decide');
  const inlineDone=finishPackets(inlineState,pr.stdout);
- assert.match(inlineDone,/READY\./,'inline packet flow reaches READY');
- assert.equal(existsSync(inlinePacket),false,'READY automatically removes .craft-guide-packet.md');
+ assert.match(inlineDone,/READY\./);
+ assert.equal(existsSync(inlinePacket),false,'--inline READY removes .craft-guide-packet.md');
+ assert.equal(run('begin','--state',join(dir,'both-flags.json'),'--inline','--packet-file').status,2,'cannot combine --inline and --packet-file');
 
- // Single large detail packet (> 8.5 KB, e.g. scenarios) also writes packet file and cleans up on READY.
+ // Single large detail packet (> 7.5 KB, e.g. scenarios) also writes packet file and cleans up on READY.
  const singleLargeDir=join(dir,'packet-single-large');mkdirSync(singleLargeDir,{recursive:true});
  const singleLargeState=join(singleLargeDir,'.craft-guide.json');
  const singleLargePacket=packetFilePath(singleLargeState);
@@ -169,8 +204,8 @@ assert.ok(!r.stdout.includes('USAGE.md'),'status omits absent USAGE.md for libra
  const scenPlan={visualPath:'direct',reason:'Single large detail packet test',tools:{generation:{status:'unknown',evidence:'not checked'},viewing:{status:'available',evidence:'shot.mjs'}},visualContract:{source:'project-brand',brandSource:'app.css'},use:['scenarios']};
  pr=run('decide','--state',singleLargeState,'--json',JSON.stringify(scenPlan));
  assert.equal(pr.status,0,pr.stderr);
- assert.equal(existsSync(singleLargePacket),true,'single >8.5 KB detail packet writes .craft-guide-packet.md before READY');
- assert.ok(head500(pr.stdout).includes(`[Packet file: ${singleLargePacket}`)&&tail500(pr.stdout).includes(`[Packet file: ${singleLargePacket}`),'single large detail packet shows packet file notice in head and tail');
+ assert.equal(existsSync(singleLargePacket),true,'single >7.5 KB detail packet writes .craft-guide-packet.md before READY');
+ assert.ok(Buffer.byteLength(pr.stdout,'utf8')<=1800,'single >7.5 KB detail packet emits compact stdout <= 1800 B');
  const singleLargeDone=finishPackets(singleLargeState,pr.stdout);
  assert.match(singleLargeDone,/READY\./,'single large detail packet reaches READY after receipt');
  assert.equal(existsSync(singleLargePacket),false,'single large detail packet cleans up .craft-guide-packet.md on READY');
@@ -186,48 +221,53 @@ assert.ok(!r.stdout.includes('USAGE.md'),'status omits absent USAGE.md for libra
  assert.equal(pr.status,0,pr.stderr);
  assert.equal(existsSync(cancelPacket),false,'cancel automatically removes .craft-guide-packet.md');
 
- // 3) --packet-file compact mode: stdout <= 1.8 KB, full packet in .craft-guide-packet.md, full begin -> decide -> next -> READY flow.
+ // 3) --packet-file explicit alias: persists packetMode: 'packet-file', stdout <= 1.8 KB even on small choose, Receipt ONLY in file.
  const pfDir=join(dir,'packet-compact');mkdirSync(pfDir,{recursive:true});
  const pfState=join(pfDir,'.craft-guide.json');
  const pfPacket=packetFilePath(pfState);
  pr=run('begin','--state',pfState,'--packet-file');
  assert.equal(pr.status,0,pr.stderr);
+ assert.equal(JSON.parse(readFileSync(pfState,'utf8')).packetMode,'packet-file','--packet-file persists packetMode: packet-file');
  assert.ok(Buffer.byteLength(pr.stdout,'utf8')<=1800,`begin --packet-file stdout stays <= 1800 B (got ${Buffer.byteLength(pr.stdout,'utf8')})`);
  assert.ok(pr.stdout.includes(pfPacket),'begin --packet-file stdout prints absolute packet path');
+ assert.ok(!pr.stdout.includes('Receipt:'),'begin --packet-file stdout hides Receipt:');
  assert.match(pr.stdout,/^Next: .*--packet-file/m,'begin --packet-file Next propagates --packet-file');
  assert.equal(existsSync(pfPacket),true,'begin --packet-file writes .craft-guide-packet.md');
  assert.ok(readFileSync(pfPacket,'utf8').includes(readFileSync(join(skillRoot,'references/charter-craft.md'),'utf8')),'begin --packet-file writes complete base packet');
- const pfChooseOut=finishPackets(pfState,pr.stdout,['--packet-file']);
- assert.ok(Buffer.byteLength(pfChooseOut,'utf8')<=1800,`choose --packet-file stdout stays <= 1800 B (got ${Buffer.byteLength(pfChooseOut,'utf8')})`);
- assert.match(pfChooseOut,/BASE COMPLETE/,'choose --packet-file header announces BASE COMPLETE');
- assert.ok(readFileSync(pfPacket,'utf8').includes('Directions (all available'),'choose --packet-file writes full directions & route prompt');
- pr=run('decide','--state',pfState,'--json',JSON.stringify(quickPlan),'--packet-file');
+ // Step WITHOUT repeating --packet-file to verify persisted packetMode keeps compact card mode!
+ const pfChooseOut=finishPackets(pfState,pr.stdout);
+ assert.ok(Buffer.byteLength(pfChooseOut,'utf8')<=1800,`persisted packetMode keeps choose stdout <= 1800 B even without repeating --packet-file (got ${Buffer.byteLength(pfChooseOut,'utf8')})`);
+ assert.match(pfChooseOut,/BASE COMPLETE/,'choose compact header announces BASE COMPLETE');
+ assert.ok(readFileSync(pfPacket,'utf8').includes('Directions (all available'),'choose packet writes full directions & route prompt');
+ pr=run('decide','--state',pfState,'--json',JSON.stringify(quickPlan));
  assert.equal(pr.status,0,pr.stderr);
- assert.ok(Buffer.byteLength(pr.stdout,'utf8')<=1800,`decide --packet-file stdout stays <= 1800 B (got ${Buffer.byteLength(pr.stdout,'utf8')})`);
- assert.ok(readFileSync(pfPacket,'utf8').includes('library/design-systems/stripe/DESIGN.md'),'decide --packet-file writes full detail packet');
+ assert.ok(Buffer.byteLength(pr.stdout,'utf8')<=1800,`persisted packetMode keeps decide stdout <= 1800 B (got ${Buffer.byteLength(pr.stdout,'utf8')})`);
+ assert.ok(readFileSync(pfPacket,'utf8').includes('library/design-systems/stripe/DESIGN.md'),'decide writes full detail packet');
  let pfOut=pr.stdout, pfStepCount=0;
  while(true){
-  const m=pfOut.match(/Receipt: ([0-9a-f-]+)/);
+  const full=readFullOut(pfState,pfOut);
+  const m=full.match(/Receipt: ([0-9a-f-]+)/);
   if(!m)break;
   pfStepCount++;
-  const nr=run('next','--state',pfState,'--receipt',m[1],'--packet-file');
+  const nr=run('next','--state',pfState,'--receipt',m[1]);
   assert.equal(nr.status,0,nr.stderr);
-  assert.ok(Buffer.byteLength(nr.stdout,'utf8')<2500,`next --packet-file step ${pfStepCount} stdout stays compact (${Buffer.byteLength(nr.stdout,'utf8')} B)`);
+  assert.ok(Buffer.byteLength(nr.stdout,'utf8')<2500,`next step ${pfStepCount} stdout stays compact (${Buffer.byteLength(nr.stdout,'utf8')} B)`);
   pfOut=nr.stdout;
  }
- assert.ok(pfStepCount>=2,'--packet-file stepped through detail packets via receipts');
+ assert.ok(pfStepCount>=1,'--packet-file stepped through detail packets via receipts');
  assert.match(pfOut,/READY\./,'--packet-file flow reaches READY');
  assert.equal(requireReady(pfState).phase,'ready','--packet-file state passes requireReady');
  assert.equal(existsSync(pfPacket),false,'--packet-file cleans up .craft-guide-packet.md on READY');
 
- // 4) catalog, entry, and read with --state and --packet-file.
+ // 4) catalog, entry, and read with --state, --packet-file, AND stateless oversized reads (>7.5 KB) writing managed temp packet files.
  const auxDir=join(dir,'packet-aux');mkdirSync(auxDir,{recursive:true});
  const auxState=join(auxDir,'.craft-guide.json');
  const auxPacket=packetFilePath(auxState);
  pr=run('entry','--id','emil-design-eng','--state',auxState);
  assert.equal(pr.status,0,pr.stderr);
- assert.equal(existsSync(auxPacket),true,'entry --state (>8.5 KB) writes .craft-guide-packet.md');
- assert.ok(head500(pr.stdout).includes(`[Packet file: ${auxPacket}`)&&tail500(pr.stdout).includes(`[Packet file: ${auxPacket}`),'entry --state shows packet notice in head and tail');
+ assert.equal(existsSync(auxPacket),true,'entry --state (>7.5 KB) writes .craft-guide-packet.md');
+ assert.ok(Buffer.byteLength(pr.stdout,'utf8')<=1800,'entry --state (>7.5 KB) emits compact stdout <= 1800 B');
+ assert.ok(readFileSync(auxPacket,'utf8').includes('## Review Checklist'),'entry --state packet contains full emil-design-eng');
  pr=run('read','--path','skills/taste-skill/sections/','--pick','01,02,05,15','--state',auxState,'--packet-file');
  assert.equal(pr.status,0,pr.stderr);
  assert.ok(Buffer.byteLength(pr.stdout,'utf8')<=1800,'read --pick --state --packet-file stdout <= 1800 B');
@@ -237,6 +277,30 @@ assert.ok(!r.stdout.includes('USAGE.md'),'status omits absent USAGE.md for libra
  assert.ok(Buffer.byteLength(pr.stdout,'utf8')<=1800,'catalog --state --packet-file stdout <= 1800 B');
  assert.ok(readFileSync(auxPacket,'utf8').includes('saas-landing'),'catalog --packet-file writes full catalog output');
  assert.equal(run('read','--path','references/inspection.md','--packet-file').status,2,'--packet-file without --state is rejected');
+
+ // Stateless oversized entry & read WITHOUT --state: stdout <= 1800 B (< 8 KB) and full body written to join(tmpdir(), 'craft-guide-packets').
+ const managedDir=statelessPacketDirectory();
+ for(const [label,cmdArgs,expectedNeedle] of [
+  ['entry emil-design-eng',['entry','--id','emil-design-eng'],'## Review Checklist'],
+  ['read references/inspection.md',['read','--path','references/inspection.md'],'--resolutions'],
+  ['read taste-skill --pick all',['read','--path','skills/taste-skill/sections/','--pick','all'],'=== skills/taste-skill/sections/15-'],
+ ]){
+  const sr=run(...cmdArgs);
+  assert.equal(sr.status,0,`${label}: ${sr.stderr}`);
+  assert.ok(Buffer.byteLength(sr.stdout,'utf8')<=1800,`${label} stateless stdout stays <= 1800 B (got ${Buffer.byteLength(sr.stdout,'utf8')} B)`);
+  const pm=sr.stdout.match(/^Packet file: (.+?) \(\d+ bytes\)$/m);
+  assert.ok(pm,`${label} prints managed Packet file path`);
+  assert.ok(pm[1].startsWith(managedDir),`${label} writes into ${managedDir} (got ${pm[1]})`);
+  assert.equal(existsSync(pm[1]),true,`${label} managed packet file exists`);
+  if(process.platform!=='win32'){
+   assert.equal(statSync(pm[1]).mode&0o777,0o600,`${label} managed packet file has mode 0o600`);
+  }
+  assert.ok(readFileSync(pm[1],'utf8').includes(expectedNeedle),`${label} managed packet file contains full body`);
+ }
+ // Stateless with --inline still returns full inline stdout.
+ const inlineStatelessRef=run('read','--path','references/inspection.md','--inline');
+ assert.equal(inlineStatelessRef.status,0,inlineStatelessRef.stderr);
+ assert.ok(inlineStatelessRef.stdout.startsWith('LIBRARY references/inspection.md 1/')&&inlineStatelessRef.stdout.includes('--resolutions'),'stateless read --inline returns full inline body');
 
  // 5) Symlink refusal when writing .craft-guide-packet.md.
  const symDir=join(dir,'packet-symlink');mkdirSync(symDir,{recursive:true});
@@ -343,7 +407,7 @@ assert.equal(top('дизайн-система токены')[0],'design-system',
 assert.equal(top('библиотека компонентов')[0],'design-system','Russian component library query resolves to design-system skill');
 const dsEntryOut=run('entry','--id','design-system');
 assert.equal(dsEntryOut.status,0,dsEntryOut.stderr);
-assert.match(dsEntryOut.stdout,/Design System Skill/,'entry --id design-system returns design-system ENTRY.md');
+assert.match(readFullOut(null,dsEntryOut.stdout),/Design System Skill/,'entry --id design-system returns design-system ENTRY.md');
 const dsListOut=run('read','--path','skills/design-system/');
 assert.equal(dsListOut.status,0,dsListOut.stderr);
 assert.match(dsListOut.stdout,/skills\/design-system\/references\/checklist\.md/,'design-system includes checklist.md');
@@ -357,7 +421,7 @@ assert.ok(searchCatalog('инвойс').groups.some(g=>g.includes('invoice')),'R
 assert.deepEqual(searchCatalog('стать').unknown,['стать'],'Russian verb стать does not falsely match article');
 assert.ok(searchCatalog('статья').groups.some(g=>g.includes('article')),'Russian noun статья maps to article');
 assert.ok(top('кофейня лендинг',3).includes('saas-landing') && top('кофейня лендинг',5).includes('starbucks'),'partial matches still surface');
-r=run('catalog','--query','кофейня лендинг');assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/coffee\/cafe \+ landing/);assert.ok(r.stdout.includes(script+' entry --id ID'),'printed follow-up commands are absolute');
+r=run('catalog','--query','кофейня лендинг');assert.equal(r.status,0,r.stderr);const ruCatText=readFullOut(null,r.stdout);assert.match(ruCatText,/coffee\/cafe \+ landing/);assert.ok(ruCatText.includes(script+' entry --id ID'),'printed follow-up commands are absolute');
 for(const args of [[],['--query','   '],['--query','для страницы']])assert.equal(run('catalog',...args).status,2,'no searchable query is an explicit error');
 r=run('catalog','--query','фотограф');assert.equal(r.status,2);assert.match(r.stderr,/unmapped: фотограф/,'unmapped words are reported, not guessed');
 assert.deepEqual(searchCatalog('презентация слайды').unknown,['презентация','слайды'],'out-of-scope deck/slides words remain unmapped');
@@ -372,20 +436,23 @@ const multiPageTarget='design-systems/starbucks/DESIGN.md';
 const resource=libraryResource(multiPageTarget);
 assert.ok(resource.pages.length>1,'multi-page fixture spans > 1 page at PAGE_BYTES=36000');
 assert.equal(resource.pages.join(''),readFileSync(join(skillRoot,'library',multiPageTarget),'utf8'),'pages reassemble the whole file');
-r=run('read','--path','library/'+multiPageTarget,'--page','2');assert.equal(r.status,0,r.stderr);assert.ok(r.stdout.startsWith(`LIBRARY ${multiPageTarget} 2/${resource.pages.length}\n${resource.pages[1]}\nEND PAGE 2/`),'library/ prefix accepted; page body complete');
+r=run('read','--path','library/'+multiPageTarget,'--page','2');assert.equal(r.status,0,r.stderr);assert.ok(readFullOut(null,r.stdout).startsWith(`LIBRARY ${multiPageTarget} 2/${resource.pages.length}\n${resource.pages[1]}\nEND PAGE 2/`),'library/ prefix accepted; page body complete');
 assert.equal(run('read','--path',multiPageTarget,'--page',String(resource.pages.length+1)).status,2);
 
 // Batch read --pick on skills/<id>/sections/ and library/skills/<id>/sections/ in a single call.
 r=run('read','--path','skills/taste-skill/sections/','--pick','01,02');
 assert.equal(r.status,0,r.stderr);
-assert.ok(r.stdout.startsWith('LIBRARY skills/taste-skill/sections/ [pick=01,02] 1/1\n'),'read --pick 01,02 returns 1/1 in a single call');
-assert.match(r.stdout,/=== skills\/taste-skill\/sections\/01-/,'batch read includes section 01');
-assert.match(r.stdout,/=== skills\/taste-skill\/sections\/02-/,'batch read includes section 02');
-assert.ok(!r.stdout.includes('=== skills/taste-skill/sections/05-'),'batch read excludes unpicked section 05');
+const pick0102=readFullOut(null,r.stdout);
+assert.ok(pick0102.startsWith('LIBRARY skills/taste-skill/sections/ [pick=01,02] 1/1\n'),'read --pick 01,02 returns 1/1 in a single call');
+assert.match(pick0102,/=== skills\/taste-skill\/sections\/01-/,'batch read includes section 01');
+assert.match(pick0102,/=== skills\/taste-skill\/sections\/02-/,'batch read includes section 02');
+assert.ok(!pick0102.includes('=== skills/taste-skill/sections/05-'),'batch read excludes unpicked section 05');
 r=run('read','--path','library/skills/taste-skill/sections/','--pick','01,02,05,15');
 assert.equal(r.status,0,r.stderr);
-assert.ok(r.stdout.startsWith('LIBRARY skills/taste-skill/sections/ [pick=01,02,05,15] 1/1\n'),'read --pick with library/ prefix returns 4 sections in 1 call');
-for(const pfx of ['01-','02-','05-','15-'])assert.ok(r.stdout.includes(`=== skills/taste-skill/sections/${pfx}`),`batch read includes ${pfx}`);
+assert.ok(Buffer.byteLength(r.stdout,'utf8')<=1800,'oversized read --pick emits compact stdout <= 1800 B');
+const pick4=readFullOut(null,r.stdout);
+assert.ok(pick4.startsWith('LIBRARY skills/taste-skill/sections/ [pick=01,02,05,15] 1/1\n'),'read --pick with library/ prefix returns 4 sections in 1 call');
+for(const pfx of ['01-','02-','05-','15-'])assert.ok(pick4.includes(`=== skills/taste-skill/sections/${pfx}`),`batch read includes ${pfx}`);
 assert.equal(run('read','--path','skills/taste-skill/sections/','--pick','99').status,2,'unknown section prefix rejected');
 assert.equal(run('read','--path','skills/taste-skill/sections/','--pick','../ENTRY.md').status,2,'path traversal in --pick rejected');
 assert.equal(run('read','--path','skills/taste-skill/ENTRY.md','--pick','01').status,2,'--pick on non-directory rejected');
@@ -394,9 +461,9 @@ assert.equal(run('read','--path','skills/taste-skill/ENTRY.md','--pick','01').st
 assert.equal(existsSync(join(skillRoot,'library/skills/emil-design-eng/sections')),false,'emil-design-eng sections/ removed after merge');
 const emilEntry=readFileSync(join(skillRoot,'library/skills/emil-design-eng/ENTRY.md'),'utf8');
 assert.ok(Buffer.byteLength(emilEntry)>25000&&emilEntry.includes('## Review Checklist'),'emil-design-eng ENTRY.md is complete and merged');
-r=run('entry','--id','emil-design-eng');assert.equal(r.status,0,r.stderr);assert.ok(!/split index/.test(r.stdout),'emil-design-eng is no longer a split index');
-assert.deepEqual(parseCoreSections(readFileSync(join(skillRoot,'library/skills/taste-skill/ENTRY.md'),'utf8')),['01','02','05','10'],'parseCoreSections reads taste-skill core_sections');
-r=run('entry','--id','taste-skill');assert.match(r.stdout,/Craft-Design Precedence & Overrides/,'taste-skill ENTRY.md includes precedence overlay');assert.match(r.stdout,/auto-delivers core sections \(01, 02, 05, 10\)/,'entry --id taste-skill describes auto-delivered core sections');assert.ok(r.stdout.includes(script+' read --path skills/taste-skill/'));
+r=run('entry','--id','emil-design-eng');assert.equal(r.status,0,r.stderr);assert.ok(!/split index/.test(readFullOut(null,r.stdout)),'emil-design-eng is no longer a split index');
+assert.deepEqual(parseCoreSections(readFileSync(join(skillRoot,'library/skills/taste-skill/ENTRY.md'),'utf8')),['01','02'],'parseCoreSections reads taste-skill core_sections');
+r=run('entry','--id','taste-skill');const tasteEntryText=readFullOut(null,r.stdout);assert.match(tasteEntryText,/Craft-Design Precedence & Overrides/,'taste-skill ENTRY.md includes precedence overlay');assert.match(tasteEntryText,/auto-delivers core sections \(01, 02\)/,'entry --id taste-skill describes auto-delivered core sections');assert.ok(tasteEntryText.includes(script+' read --path skills/taste-skill/'));
 
 // Synthetic small split skill (<= 32768 bytes) auto-delivers all sections.
 {
@@ -415,12 +482,15 @@ for(const refPath of ['references/inspection.md','references/conventions.md','re
 }
 r=run('read','--path','references/inspection.md');
 assert.equal(r.status,0,r.stderr);
-assert.ok(r.stdout.startsWith('LIBRARY references/inspection.md 1/'),'guarded read --path references/inspection.md succeeds');
-assert.ok(r.stdout.includes(readFileSync(join(skillRoot,'references/inspection.md'),'utf8').slice(0,200)),'guarded read returns references/inspection.md body');
+assert.ok(Buffer.byteLength(r.stdout,'utf8')<=1800,'guarded read references/inspection.md emits compact stdout <= 1800 B');
+const guardedInspText=readFullOut(null,r.stdout);
+assert.ok(guardedInspText.startsWith('LIBRARY references/inspection.md 1/'),'guarded read --path references/inspection.md succeeds');
+assert.ok(guardedInspText.includes(readFileSync(join(skillRoot,'references/inspection.md'),'utf8').slice(0,200)),'guarded read returns references/inspection.md body');
 const noGuardRef=spawnSync(process.execPath,[script,'--no-guard','read','--path','references/inspection.md'],{encoding:'utf8'});
 assert.equal(noGuardRef.status,0,noGuardRef.stderr);
-assert.ok(noGuardRef.stdout.startsWith('LIBRARY references/inspection.md 1/'),'--no-guard read --path references/inspection.md succeeds');
-assert.ok(noGuardRef.stdout.includes('--resolutions'),'--no-guard read returns references/inspection.md content');
+const noGuardInspText=readFullOut(null,noGuardRef.stdout);
+assert.ok(noGuardInspText.startsWith('LIBRARY references/inspection.md 1/'),'--no-guard read --path references/inspection.md succeeds');
+assert.ok(noGuardInspText.includes('--resolutions'),'--no-guard read returns references/inspection.md content');
 for(const badRef of ['references/../SKILL.md','references/../../README.md','references/capabilities.json','references/missing.md','references/','references']){
  assert.throws(()=>libraryResource(badRef),Error,`libraryResource rejects ${badRef}`);
  assert.equal(run('read','--path',badRef).status,2,`CLI read rejects ${badRef} with exit 2`);
@@ -459,21 +529,22 @@ const catRes=searchCatalog('fintech dashboard');
 assert.ok(Array.isArray(catRes.systems)&&catRes.systems.length>=3,'searchCatalog returns systems');
 assert.deepEqual(catRes.directions.map(d=>d.id).sort(),[...allDirectionIds].sort(),'searchCatalog returns ALL directions from catalog.tsv (not truncated to 2)');
 const catOut=run('catalog','--query','fintech dashboard');
-assert.match(catOut.stdout,/Design systems \(use in visualContract\.systemId\):/,'catalog --query prints Design systems section');
-for(const dId of allDirectionIds)assert.ok(catOut.stdout.includes(`direction ${dId} `),`catalog --query output includes direction ${dId}`);
+const catOutText=readFullOut(null,catOut.stdout);
+assert.match(catOutText,/Design systems \(use in visualContract\.systemId\):/,'catalog --query prints Design systems section');
+for(const dId of allDirectionIds)assert.ok(catOutText.includes(`direction ${dId} `),`catalog --query output includes direction ${dId}`);
 assert.throws(()=>validatePlan({...plan,capabilities:{}}),/every/);
 plan.capabilities.inspection.choice='use';
 plan.capabilities.library.choice='use';plan.entryId='dashboard';
 assert.throws(()=>validatePlan({...plan,entryId:'../../outside'}),/catalog/);
 const dashPlanExtra=validatePlan(plan);
-assert.equal(dashPlanExtra[dashPlanExtra.indexOf('library/skills/dashboard/ENTRY.md')+1],'library/craft/composition.md','dashboard delivers composition.md first in coreCraft');
-assert.ok(dashPlanExtra.includes('library/craft/typography.md'),'dashboard plan includes typography.md');
-assert.ok(dashPlanExtra.includes('library/craft/typography-hierarchy.md'),'dashboard plan includes typography-hierarchy.md');
+assert.equal(dashPlanExtra[dashPlanExtra.indexOf('library/skills/dashboard/ENTRY.md')+1],'library/craft/anti-ai-slop.md','dashboard delivers anti-ai-slop.md first in lean coreCraft');
+assert.ok(!dashPlanExtra.includes('library/craft/composition.md'),'dashboard keeps deep composition.md on demand instead of auto-bloating');
 assert.ok(!dashPlanExtra.includes('library/craft/typography-hierarchy-editorial.md'),'dashboard plan excludes editorial hierarchy');
-assert.ok(dashPlanExtra.includes('library/craft/color.md'),'dashboard plan includes color.md');
 assert.ok(dashPlanExtra.includes('library/craft/state-coverage.md'));
+assert.ok(dashPlanExtra.includes('library/craft/accessibility-baseline.md'));
 const dsPlanExtra=validatePlan({...plan,entryId:'design-system'});
-assert.equal(dsPlanExtra[dsPlanExtra.indexOf('library/skills/design-system/ENTRY.md')+1],'library/craft/composition.md','design-system delivers composition.md first in coreCraft');
+assert.equal(dsPlanExtra[dsPlanExtra.indexOf('library/skills/design-system/ENTRY.md')+1],'library/craft/anti-ai-slop.md','design-system delivers anti-ai-slop.md first in coreCraft');
+assert.ok(dsPlanExtra.includes('library/craft/composition.md'),'design-system still loads its explicitly required composition.md');
 assert.ok(dsPlanExtra.includes('library/craft/state-coverage.md'),'design-system includes state-coverage.md');
 assert.ok(dsPlanExtra.includes('library/craft/animation-discipline.md'),'design-system includes opt-in animation-discipline.md');
 assert.ok(dsPlanExtra.includes('library/craft/accessibility-baseline.md'),'design-system includes accessibility-baseline.md');
@@ -483,23 +554,32 @@ for(const interactiveId of ['web-prototype','mobile-app']){
 for(const staticId of ['invoice','poster-hero']){
  assert.ok(!validatePlan({...plan,entryId:staticId}).includes('library/craft/animation-discipline.md'),`${staticId} keeps animation-discipline.md opt-in`);
 }
-const saasPlanExtra=validatePlan({...plan,entryId:'saas-landing'});
-assert.equal(saasPlanExtra[saasPlanExtra.indexOf('library/skills/saas-landing/ENTRY.md')+1],'library/craft/composition.md','saas-landing delivers composition.md first in coreCraft');
-assert.ok(saasPlanExtra.includes('library/craft/typography-hierarchy-editorial.md'),'saas-landing includes editorial hierarchy');
-assert.ok(!saasPlanExtra.includes('library/craft/typography-hierarchy.md'),'saas-landing deduplicates typography-hierarchy.md when editorial hierarchy is present');
+const saasPlanExtra=validatePlan({...plan,regime:'editorial',entryId:'saas-landing'});
+assert.equal(saasPlanExtra[saasPlanExtra.indexOf('library/skills/saas-landing/ENTRY.md')+1],'library/craft/anti-ai-slop.md','saas-landing delivers anti-ai-slop.md first in lean coreCraft');
+assert.ok(!saasPlanExtra.includes('library/craft/laws-of-ux.md'),'editorial landing saas-landing keeps laws-of-ux.md on demand');
+assert.ok(!saasPlanExtra.includes('library/craft/typography-hierarchy-editorial.md'),'editorial landing saas-landing does NOT load typography-hierarchy-editorial.md');
 assert.ok(!saasPlanExtra.includes('references/conventions.md'),'adapted saas-landing omits legacy conventions.md');
 assert.ok(!saasPlanExtra.includes('references/inspection.md'),'normal inspection capability omits inspection.md');
+const pubLandingExtra=validatePlan({...plan,regime:'publication',entryId:'saas-landing'});
+assert.ok(pubLandingExtra.includes('library/craft/typography-hierarchy-editorial.md')&&!pubLandingExtra.includes('library/craft/typography-hierarchy.md'),'regime:publication loads typography-hierarchy-editorial.md');
+for(const pubId of ['blog-post','docs-page','clinical-case-report','pm-spec','eng-runbook','meeting-notes','data-report','finance-report','release-notes-one-pager','writing-guidelines']){
+ const pubEx=validatePlan({...plan,entryId:pubId});
+ assert.ok(pubEx.includes('library/craft/typography-hierarchy-editorial.md')&&!pubEx.includes('library/craft/typography-hierarchy.md'),`publication reading skill ${pubId} loads typography-hierarchy-editorial.md`);
+}
 const blogPlanExtra=validatePlan({...plan,entryId:'blog-post'});
 assert.ok(blogPlanExtra.includes('references/conventions.md'),'legacy template referencing active DESIGN.md conditionally loads conventions.md');
 assert.ok(blogPlanExtra.includes('library/craft/typography-hierarchy-editorial.md')&&!blogPlanExtra.includes('library/craft/typography-hierarchy.md'),'blog-post deduplicates typography-hierarchy.md');
 
-// taste-skill auto-delivery of core_sections + entrySections overrides + full editorial packet budget (<= 4 packets).
+// taste-skill auto-delivery of core_sections ([01, 02]) + entrySections overrides + full editorial packet budget (<= 4 packets).
 const tasteDefaultExtra=validatePlan({...plan,regime:'editorial',entryId:'taste-skill'});
 assert.ok(tasteDefaultExtra.includes('library/skills/taste-skill/ENTRY.md'));
-for(const pfx of ['01-','02-','05-','10-']){
+for(const pfx of ['01-','02-']){
  assert.ok(tasteDefaultExtra.some(p=>p.startsWith(`library/skills/taste-skill/sections/${pfx}`)),`taste-skill without entrySections auto-delivers core section ${pfx}`);
 }
+assert.ok(!tasteDefaultExtra.some(p=>p.startsWith('library/skills/taste-skill/sections/05-')),'taste-skill default core_sections omits non-core section 05');
+assert.ok(!tasteDefaultExtra.some(p=>p.startsWith('library/skills/taste-skill/sections/10-')),'taste-skill default core_sections omits non-core section 10');
 assert.ok(!tasteDefaultExtra.some(p=>p.startsWith('library/skills/taste-skill/sections/12-')),'taste-skill default core_sections omits non-core section 12');
+assert.ok(!tasteDefaultExtra.includes('library/craft/typography-hierarchy-editorial.md'),'editorial taste-skill does not load publication hierarchy');
 assert.ok(!tasteDefaultExtra.includes('references/conventions.md'),'taste-skill omits legacy conventions.md');
 const tasteCustomSecs=validatePlan({...plan,regime:'editorial',entryId:'taste-skill',entrySections:['01','12']});
 assert.ok(tasteCustomSecs.some(p=>p.startsWith('library/skills/taste-skill/sections/01-')),'entrySections:[01,12] delivers section 01');
@@ -513,7 +593,7 @@ assert.throws(()=>validatePlan({...plan,entryId:'taste-skill',entrySections:'ban
 // End-to-end editorial run with taste-skill: regime saved, overlay + core sections delivered, total packets <= 4!
 const edState=join(dir,'editorial-taste-state.json');
 r=run('begin','--state',edState,'--query','editorial landing');assert.equal(r.status,0,r.stderr);
-const edChoose=finishPackets(edState,r.stdout);
+const edChoose=readFullOut(edState,finishPackets(edState,r.stdout));
 for(const dId of allDirectionIds)assert.ok(edChoose.includes(`direction ${dId} `),`editorial choose shows all directions including ${dId}`);
 const edPlan={
  regime:'editorial',
@@ -536,17 +616,24 @@ assert.ok(edGuide.baseCount>=1&&edGuide.baseCount<=2,`begin base packets (${edGu
 assert.ok(edGuide.pages.length<=4,`typical full editorial run with taste-skill fits in <= 4 packets (got ${edGuide.pages.length})`);
 assert.equal(edSaved.acknowledged,edGuide.pages.length,'editorial run acknowledged every packet');
 assert.match(edDone,/READY\./,'editorial taste-skill run reaches READY');
-assert.match(edDone,/sections: 01, 02, 05, 10/,'READY names auto-delivered taste-skill core sections');
+assert.match(edDone,/sections: 01, 02/,'READY names auto-delivered taste-skill core sections');
 assert.match(edDone,/read --path skills\/taste-skill\/sections\/ --pick/,'READY shows batch --pick hint');
 const edDetailText=edGuide.pages.slice(edGuide.baseCount).map(p=>p.body).join('\n');
 assert.match(edDetailText,/Craft-Design Precedence & Overrides/,'delivered taste-skill ENTRY.md contains precedence overlay');
 assert.match(edDetailText,/0\. BRIEF INFERENCE/,'delivered taste-skill contains section 01');
 assert.match(edDetailText,/1\. THE THREE DIALS/,'delivered taste-skill contains section 02');
-assert.match(edDetailText,/4\. DESIGN ENGINEERING DIRECTIVES/,'delivered taste-skill contains section 05');
-assert.match(edDetailText,/9\. AI TELLS/,'delivered taste-skill contains section 10');
-assert.ok(!edSaved.extra.includes('references/inspection.md'),'editorial run excludes 18.6KB inspection.md noise');
+assert.ok(!edSaved.extra.includes('references/inspection.md'),'editorial run excludes inspection.md noise');
 assert.ok(!edSaved.extra.includes('references/conventions.md'),'editorial run excludes legacy conventions.md');
-assert.ok(!edSaved.extra.includes('library/craft/typography-hierarchy.md'),'editorial run deduplicates typography-hierarchy.md');
+assert.ok(!edSaved.extra.includes('library/craft/typography-hierarchy-editorial.md'),'editorial landing run excludes publication hierarchy');
+assert.ok(!edSaved.extra.includes('library/craft/composition.md'),'editorial landing keeps deep composition.md on demand');
+// Regression: directions.md#<id> extraction delivers the FULL section body (not just the ### heading line),
+// including when inspiredBy contrasts against a second direction.
+const dirExtractExtra=validatePlan({...edPlan,visualContract:{...edPlan.visualContract,inspiredBy:'directions.md#tactile-architectural (contrasted against directions.md#nocturnal-tactile)'}});
+assert.ok(dirExtractExtra.includes('library/directions.md#tactile-architectural'),'inspiredBy extracts primary direction id');
+const dirExtractGuide=curriculum(dirExtractExtra);
+const dirExtractBody=dirExtractGuide.pages.slice(dirExtractGuide.baseCount).map(p=>p.body).join('\n');
+assert.match(dirExtractBody,/=== library\/directions\.md#tactile-architectural ===\n### [^\n]*`\(id: tactile-architectural\)`\n[\s\S]*\*\*Mood:\*\*[\s\S]*:root\s*\{[\s\S]*\*\*Posture:\*\*[\s\S]*\*\*Authentic vs\. parody:\*\*/,'directions.md#tactile-architectural delivers full mood, tokens, posture, and authentic-vs-parody body');
+assert.ok(!dirExtractBody.includes('`(id: nocturnal-tactile)`'),'directions.md#tactile-architectural stops cleanly before next direction section');
 
 // Directions in catalog.tsv match directions.md dynamically (compatible with Stream 3 adding new directions).
 const catalogRows=readFileSync(join(skillRoot,'library/catalog.tsv'),'utf8').trim().split('\n').slice(1).map(l=>l.split('\t'));
@@ -561,11 +648,12 @@ const t0=Date.now();
 for(const id of allSkillIds){
  const out=validatePlan({...plan,entryId:id});
  const craftOut=out.filter(p=>p.startsWith('library/craft/'));
- assert.equal(craftOut[0],'library/craft/composition.md',`${id} delivers composition.md first in coreCraft`);
+ assert.equal(craftOut[0],'library/craft/anti-ai-slop.md',`${id} delivers anti-ai-slop.md first in lean coreCraft`);
  const hasStd=out.includes('library/craft/typography-hierarchy.md');
  const hasEd=out.includes('library/craft/typography-hierarchy-editorial.md');
- assert.ok(hasStd!==hasEd,`${id} includes exactly one of typography-hierarchy or typography-hierarchy-editorial (deduplicated)`);
- if(id==='saas-landing')assert.ok(hasEd,'saas-landing includes editorial hierarchy');
+ assert.ok(!(hasStd&&hasEd),`${id} never loads both typography-hierarchy and typography-hierarchy-editorial together`);
+ if(id==='saas-landing')assert.ok(!hasEd,'saas-landing excludes publication typography-hierarchy-editorial');
+ if(id==='blog-post')assert.ok(hasEd&&!hasStd,'blog-post uses publication typography-hierarchy-editorial');
 }
 assert.ok(Date.now()-t0<500,`validatePlan across all ${allSkillIds.length} skills completed in <500ms`);
 writeFileSync(planFile,JSON.stringify(plan));
@@ -579,8 +667,9 @@ const good=readFileSync(state,'utf8');const broken=JSON.parse(good);broken.editi
 const html=join(dir,'index.html');writeFileSync(html,'<!doctype html><p>fixture</p>');
 const calls=[];
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
-let latest;
-const capture=console.log;console.log=value=>{latest=JSON.parse(value);};
+let latest, latestRaw='';
+const capture=console.log;console.log=value=>{latestRaw=String(value);latest=JSON.parse(latestRaw);};
+const readDiskSummary=()=>JSON.parse(readFileSync(latest.report,'utf8'));
 const evidence=(options={})=>(_cmd,args)=>{
  calls.push(args);
  const rawSource=args[0].endsWith('/tokens.mjs')?args[2]:args[1];
@@ -607,9 +696,10 @@ const evidence=(options={})=>(_cmd,args)=>{
 };
 try{
  assert.equal(verify([html,'--state',state,'--width','1440','--fit'],evidence({tokenExit:1,tokenWarnings:true})),1,'warnings cannot pass');
+ assert.ok(Buffer.byteLength(latestRaw,'utf8')<=VERIFY_STDOUT_BUDGET_BYTES,'verify stdout <= 6500 B');
  assert.equal(calls.length,2,'render still runs when tokens fail');
  assert.equal(latest.counts.tokenWarnings,1);assert.equal(latest.counts.renderErrors,0);
- assert.equal(latest.diagnostics[0].code,'literal');assert.ok(latest.diagnostics[0].repair);assert.match(latest.repeatCommand,/--fit/);
+ assert.equal(latest.topFindings[0].code,'literal');assert.ok(latest.topFindings[0].repair);assert.match(latest.repeatCommand,/--fit/);
  assert.ok(calls.every(a=>a.includes('--strict')));assert.ok(calls[1].includes('--fit'));
  assert.equal(latest.status,'failed','validation findings fail without counting as a check failure');assert.equal(latest.counts.checkFailures,0);
  assert.ok(!calls[1].includes('--full'),'a fixed --fit frame is not widened to the whole document');
@@ -630,7 +720,7 @@ try{
   {code:'possible-occlusion',selector:'#cta',width:390,resolution:'verified-after-scroll',rationale:'Verified in mobile full-page and strip PNGs that sticky header clears on scroll.',evidence:'frame-390-s2.png shows #cta unobstructed'},
  ]}));
  assert.equal(verify([html,'--state',state,'--resolutions',resFile],evidence({review:true})),0,'valid --resolutions with explicit selector and width unblocks pass');
- assert.equal(latest.passed,true);assert.equal(latest.technicalPassed,true);assert.equal(latest.reviewResolved,true);assert.equal(latest.clean,false);assert.equal(latest.status,'passed');assert.equal(latest.counts.unresolvedReviews,0);assert.equal(latest.acceptedReviews.length,2);
+ assert.equal(latest.passed,true);assert.equal(latest.technicalPassed,true);assert.equal(latest.reviewResolved,true);assert.equal(latest.clean,false);assert.equal(latest.status,'passed');assert.equal(latest.counts.unresolvedReviews,0);assert.equal(latest.acceptedReviewCount,2);assert.equal(readDiskSummary().acceptedReviews.length,2);
  assert.match(latest.repeatCommand,/--resolutions/,'repeatCommand retains --resolutions');
  // --mode refine state is accepted by verify.mjs.
  assert.equal(verify([html,'--state',refineState,'--width','1440'],evidence()),0,'--mode refine state is accepted by verify.mjs');
@@ -646,7 +736,7 @@ try{
  assert.equal(latest.clean,true);assert.deepEqual(latest.counts,{tokenWarnings:0,renderErrors:0,renderReviews:0,unresolvedReviews:0,checkFailures:0});
  assert.ok(calls.every(a=>a.includes('1440,390')),'default viewports match across checks');
  assert.ok(calls.every(a=>a.filter(x=>x==='--strict').length===1),'strict is normalized');
- assert.equal(latest.status,'passed');assert.ok(calls[1].includes('--full'),'ordinary pages capture the whole document');assert.ok(latest.repeatCommand.includes('--full'));
+ assert.equal(latest.status,'passed');assert.ok(calls[1].includes('--full'),'ordinary pages capture the whole document');assert.match(latest.repeatCommand,/'--stage' 'full'/,'full-stage repeatCommand emits --stage full');assert.ok(!latest.repeatCommand.includes("'--full'"),'repeatCommand avoids redundant auto-injected --full');
  calls.length=0;verify([html,'--state',state,'--at','#detail'],evidence());assert.ok(!calls[1].includes('--full'),'an explicit --at target keeps its requested capture');
  await assert.rejects(()=>verify([html,'--state',state,'--out',html]),/owns/,'cannot overwrite input');
  await assert.rejects(()=>verify([html,'--state',state,'--width','390,390']),/distinct/);
@@ -665,15 +755,18 @@ try{
  calls.length=0;
  assert.equal(verify([html,'--state',state,'--stage','calibrate','--width','1440,390'],evidence({tokenExit:1,tokenCodes:['unused-token','mutation-no-effect']})),0,'calibrate defers unused-token and mutation-no-effect');
  assert.equal(latest.stage,'calibrate');
- assert.equal(latest.deferredInCalibrate.length,2);
+ assert.equal(latest.deferredInCalibrateCount,2);
+ assert.equal(readDiskSummary().deferredInCalibrate.length,2);
  assert.ok(!calls[1].includes('--full'),'calibrate captures first screen without --full');
  assert.match(latest.repeatCommand,/'--stage' 'calibrate'/,'calibrate repeatCommand retains --stage calibrate');
  assert.equal(verify([html,'--state',state,'--stage','calibrate'],evidence({tokenExit:1,tokenCodes:['literal']})),1,'literal remains blocking in calibrate');
 
  // Strips propagation and isolated subdirs in .craft-verification.
  assert.equal(verify([html,'--state',state,'--width','1440'],evidence({withStrips:true})),0);
- assert.equal(latest.frames[0].strips.length,1);
- assert.ok(existsSync(latest.frames[0].strips[0].screenshot));
+ assert.equal(latest.frames[0].stripCount,1);
+ assert.ok(existsSync(latest.frames[0].firstStrip));
+ assert.equal(readDiskSummary().frames[0].strips.length,1);
+ assert.ok(existsSync(readDiskSummary().frames[0].strips[0].screenshot));
  const firstReportPath=latest.report;
  const otherHtml=join(dir,'pricing.html');writeFileSync(otherHtml,'<!doctype html><p>pricing</p>');
  assert.equal(verify([otherHtml,'--state',state,'--width','1440'],evidence()),0);

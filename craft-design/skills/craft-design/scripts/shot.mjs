@@ -68,10 +68,16 @@ export function parseShotArgs(argv) {
   const contractPath = flag('--contract');
   const scenarioPath = flag('--scenario');
   const overview = flag('--overview');
+  const overviewPrefix = flag('--overview-prefix');
+  const overviewSheet = flag('--overview-sheet');
   const out = flag('--out');
   const target = args[0];
   const unknown = args.filter(a => a.startsWith('--'));
   if (unknown.length) throw cliError(`unknown option: ${unknown.join(' ')}`, 2);
+  if (overviewSheet) {
+    if (!out || args.length > 0) throw cliError('usage: node shot.mjs --overview-sheet <spec.json> --out <overview.png>', 2);
+    return { overviewSheet, out };
+  }
   if (
     !target || args.length > 1 ||
     widths.some(w => !(Number.isFinite(w) && w > 0)) ||
@@ -102,6 +108,7 @@ export function parseShotArgs(argv) {
     contractPath,
     scenarioPath,
     overview,
+    overviewPrefix,
     out,
   };
 }
@@ -192,6 +199,16 @@ const CLICK_REGION_EXPR = selector => `(() => {
   if (!Number.isFinite(minY) || !Number.isFinite(maxY) || maxY <= minY) return null;
   return { minY, maxY };
 })()`;
+
+const FINISH_FINITE_ANIMATIONS = `new Promise(ok => requestAnimationFrame(() => {
+  for (const a of document.getAnimations?.() ?? []) {
+    const end = a.effect?.getComputedTiming?.().endTime;
+    if (Number.isFinite(end)) {
+      try { a.finish(); } catch {}
+    }
+  }
+  requestAnimationFrame(ok);
+}))`;
 
 // After a click or a #fragment, wait for the transitions and animations it started (finite
 // ones only, at most 3 s), so the shot shows the state and not the motion.
@@ -528,22 +545,29 @@ export async function renderOverviewSheet(cdpOrOptions, strips, meta = {}, outPa
 
   const pageWidth = Number(meta?.width) || items[0].width || 1440;
   const docHeight = Number(meta?.documentHeight) || items.reduce((m, s) => Math.max(m, (s.y || 0) + (s.height || 0)), 0) || items[0].height || 900;
-  const isNarrowMobile = pageWidth <= 500;
-  const cols = isNarrowMobile
-    ? (items.length <= 1 ? 1 : items.length === 2 ? 2 : items.length === 3 ? 3 : items.length === 4 ? 4 : items.length === 5 ? 5 : items.length <= 8 ? 4 : 5)
-    : (items.length === 1 ? 1 : items.length === 2 ? 2 : 3);
+  const isNarrowMobile = !meta?.columns && pageWidth <= 500;
+  const cols = Number.isInteger(meta?.columns) && meta.columns >= 1
+    ? meta.columns
+    : isNarrowMobile
+      ? (items.length <= 1 ? 1 : items.length === 2 ? 2 : items.length === 3 ? 3 : items.length === 4 ? 4 : items.length === 5 ? 5 : items.length <= 8 ? 4 : 5)
+      : (items.length === 1 ? 1 : items.length === 2 ? 2 : 3);
   const sheetWidth = isNarrowMobile
     ? (cols === 1 ? 520 : cols === 2 ? 920 : cols === 3 ? 1280 : 1440)
     : (cols === 1 ? 1000 : cols === 2 ? 1320 : 1440);
   const gridGap = cols >= 4 ? 14 : 18;
   const sourceLabel = meta?.sourceName ? escapeHtmlText(meta.sourceName) : 'page';
+  const headerTitle = meta?.title ? escapeHtmlText(meta.title) : `OVERVIEW · ${sourceLabel}`;
+  const statsLabel = meta?.statsLabel
+    ? escapeHtmlText(meta.statsLabel)
+    : `${pageWidth} × ${Math.round(docHeight)} px · ${items.length} strip${items.length === 1 ? '' : 's'}`;
   const cardsHtml = items.map((st, i) => {
     const idx = st.index ?? (i + 1);
     const y = Math.round(st.y ?? 0);
     const h = st.height ? Math.round(st.height) : null;
-    const rangeTxt = h ? `y=${y}..${y + h}` : `y=${y}`;
+    const rangeTxt = st.meta ? escapeHtmlText(st.meta) : (h ? `y=${y}..${y + h}` : `y=${y}`);
+    const tagTxt = st.label ? escapeHtmlText(st.label) : `S${idx}`;
     const srcUrl = pathToFileURL(resolve(st.screenshot)).href;
-    return `<figure class="tile"><figcaption><span class="tag">S${idx}</span><span class="meta">(${rangeTxt})</span></figcaption><div class="frame"><img src="${escapeHtmlText(srcUrl)}" alt="S${idx}"></div></figure>`;
+    return `<figure class="tile"><figcaption><span class="tag">${tagTxt}</span><span class="meta">(${rangeTxt})</span></figcaption><div class="frame"><img src="${escapeHtmlText(srcUrl)}" alt="${tagTxt}"></div></figure>`;
   }).join('\n');
 
   const sheetHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>
@@ -562,8 +586,8 @@ export async function renderOverviewSheet(cdpOrOptions, strips, meta = {}, outPa
     img{display:block;width:100%;height:auto}
   </style></head><body><main class="sheet">
     <header class="hdr">
-      <div class="title">OVERVIEW · ${sourceLabel}</div>
-      <div class="stats">${pageWidth} × ${Math.round(docHeight)} px · ${items.length} strip${items.length === 1 ? '' : 's'}</div>
+      <div class="title">${headerTitle}</div>
+      <div class="stats">${statsLabel}</div>
     </header>
     <section class="grid">${cardsHtml}</section>
   </main></body></html>`;
@@ -634,6 +658,13 @@ export async function renderOverviewSheet(cdpOrOptions, strips, meta = {}, outPa
 }
 
 export async function runShot(rawOpts, sharedBrowser = null) {
+  if (rawOpts?.overviewSheet) {
+    const spec = JSON.parse(readFileSync(resolve(rawOpts.overviewSheet), 'utf8'));
+    const info = await renderOverviewSheet(sharedBrowser, spec.tiles ?? [], spec.meta ?? {}, rawOpts.out);
+    const log = rawOpts.logger?.log ?? ((...a) => console.log(...a));
+    log(`overview: ${info.path}`);
+    return { exitCode: 0, inspectionFailed: false, frames: [], overview: info };
+  }
   const opts = {
     widths: [1440],
     height: undefined,
@@ -652,6 +683,7 @@ export async function runShot(rawOpts, sharedBrowser = null) {
     contractPath: undefined,
     scenarioPath: undefined,
     overview: undefined,
+    overviewPrefix: undefined,
     skipHoverContrast: false,
     skipTabKeyboard: false,
     out: undefined,
@@ -660,7 +692,7 @@ export async function runShot(rawOpts, sharedBrowser = null) {
   };
   const log = opts.logger?.log ?? ((...a) => console.log(...a));
   const logErr = opts.logger?.error ?? ((...a) => console.error(...a));
-  const { target, widths, height: heightFlag, wait, at, clicks, full, strips: stripsFlag, stripsNearClick, inspect, fit, strict, projectCss, mode, theme, contractPath, scenarioPath, overview, skipHoverContrast, skipTabKeyboard, out: outFlag } = opts;
+  const { target, widths, height: heightFlag, wait, at, clicks, full, strips: stripsFlag, stripsNearClick, inspect, fit, strict, projectCss, mode, theme, contractPath, scenarioPath, overview, overviewPrefix, skipHoverContrast, skipTabKeyboard, out: outFlag } = opts;
 
   let contract = null, contractBytes;
   try {
@@ -692,7 +724,7 @@ export async function runShot(rawOpts, sharedBrowser = null) {
 
   // A report named like its contract would otherwise destroy the expectations.
   // Also refuse aliases/hardlinks to either input, before launching the browser.
-  if (outFlag || overview) {
+  if (outFlag || overview || overviewPrefix) {
     const inputs = [...(sourceFile ? [sourceFile] : []), ...(contractPath ? [contractPath] : []), ...(scenarioPath ? [scenarioPath] : [])];
     const sameFile = (a, b) => {
       if (resolve(a) === resolve(b)) return true;
@@ -704,6 +736,14 @@ export async function runShot(rawOpts, sharedBrowser = null) {
       const ovResolved = resolve(overview);
       if (inputs.some(input => sameFile(ovResolved, input))) {
         throw cliError(`output would overwrite an input: ${ovResolved}`, 2);
+      }
+    }
+    if (overviewPrefix) {
+      for (const width of widths) {
+        const ovResolved = resolve(`${overviewPrefix}-${width}.png`);
+        if (inputs.some(input => sameFile(ovResolved, input))) {
+          throw cliError(`output would overwrite an input: ${ovResolved}`, 2);
+        }
       }
     }
     if (outFlag) {
@@ -778,6 +818,7 @@ export async function runShot(rawOpts, sharedBrowser = null) {
       if (nav.errorText) throw new Error(`${nav.errorText} (${url})`);
       await loaded.catch(() => {});
       await s('Runtime.evaluate', { expression: 'document.fonts ? Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 5000))]).then(() => true) : true', awaitPromise: true });
+      await s('Runtime.evaluate', { expression: FINISH_FINITE_ANIMATIONS, awaitPromise: true });
 
       let themeSwitch = null, themeToggleSelector = null;
       if (theme) {
@@ -919,6 +960,7 @@ export async function runShot(rawOpts, sharedBrowser = null) {
         if (missing) throw new Error(missing);
         await new Promise(ok => setTimeout(ok, 100));
       }
+      await s('Runtime.evaluate', { expression: FINISH_FINITE_ANIMATIONS, awaitPromise: true });
       const hoverFindings = inspect && !skipHoverContrast ? await checkHoverContrast(s) : [];
       const metrics = JSON.parse((await s('Runtime.evaluate', { expression: MEASURE(width), returnByValue: true })).result.value);
       const params = { format: 'png' };
@@ -936,7 +978,8 @@ export async function runShot(rawOpts, sharedBrowser = null) {
       const uncoveredIntervals = [];
       let stripScope = null;
       const overviewWidth = widths.includes(1440) ? 1440 : widths[0];
-      if (full && (stripsFlag || stripsNearClick || inspect || (overview && width === overviewWidth))) {
+      const targetOverview = overviewPrefix ? `${overviewPrefix}-${width}.png` : (overview && width === overviewWidth ? overview : null);
+      if (full && (stripsFlag || stripsNearClick || inspect || Boolean(targetOverview))) {
         const captureHeight = Math.min(metrics.page, MAX_CAPTURE_HEIGHT);
         if (captureHeight > height * 1.35) {
           const MAX_STRIPS = 24;
@@ -1003,20 +1046,26 @@ export async function runShot(rawOpts, sharedBrowser = null) {
       }
 
       let overviewInfo = null;
-      if (overview && width === overviewWidth) {
-        overviewInfo = await renderOverviewSheet(
-          browser,
-          strips,
-          {
-            width,
-            height,
-            documentHeight: metrics.page,
-            sourceName: sourceFile ? basename(sourceFile) : target,
-            fallbackScreenshot: out,
-          },
-          overview,
-        );
-        log(`overview: ${overviewInfo.path}`);
+      let overviewError = null;
+      if (targetOverview) {
+        try {
+          overviewInfo = await renderOverviewSheet(
+            browser,
+            strips,
+            {
+              width,
+              height,
+              documentHeight: metrics.page,
+              sourceName: sourceFile ? basename(sourceFile) : target,
+              fallbackScreenshot: out,
+            },
+            targetOverview,
+          );
+          log(`overview: ${overviewInfo.path}`);
+        } catch (err) {
+          overviewError = err?.message ?? String(err);
+          logErr(`warning: overview sheet failed (${targetOverview}): ${overviewError}`);
+        }
       }
 
       let evidence;
@@ -1030,6 +1079,7 @@ export async function runShot(rawOpts, sharedBrowser = null) {
           capturedAt: new Date().toISOString(),
           screenshot: out,
           ...(overviewInfo ? { overview: overviewInfo.path } : {}),
+          ...(overviewError ? { overviewError } : {}),
           strips,
           ...(stripScope ? { stripScope } : {}),
           uncoveredIntervals,
@@ -1055,6 +1105,9 @@ export async function runShot(rawOpts, sharedBrowser = null) {
       let reportPath = null;
       let finalReport = null;
       if (inspect) {
+        // Ensure any finite CSS animation re-triggered by captureBeyondViewport screenshots
+        // settles cleanly to its resting state before layout/rect inspection.
+        await s('Runtime.evaluate', { expression: FINISH_FINITE_ANIMATIONS, awaitPromise: true });
         // Defer tabKeyboard until AFTER contract expectations so keyboard focus/click probes cannot perturb contract evaluation.
         const report = await inspectPage(s, { fit, width, height, skipTabKeyboard: true, networkFailures });
         if (sourceFile && !report.discoveredStates.hasDarkTheme) {

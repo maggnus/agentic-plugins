@@ -5,7 +5,7 @@ import {resolve,join,basename,dirname,isAbsolute,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {skillRoot,loadState} from '../skills/craft-design/scripts/craft-guide.mjs';
-import {guardDirectory,issueInvocation,resolveGuidePath,expandHome} from '../skills/craft-design/scripts/guide-runtime.mjs';
+import {guardDirectory,issueInvocation,resolveGuidePath,expandHome,statelessPacketDirectory,STATELESS_PACKET_FILE_RE,isSecureManagedStat} from '../skills/craft-design/scripts/guide-runtime.mjs';
 
 // Deliberately narrow: exactly one literal command, never shell expansion/code.
 export function words(command) {
@@ -48,6 +48,10 @@ const READ_PATH_KEYS=['file_path','path','Path','AbsolutePath','absolute_path'];
 const STEP_OUTPUT_RE=/\/\.system_generated\/steps\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/output\.txt$/;
 const SHELL_TOOLS=/^(Bash|shell|shell_command|exec_command|run_command|terminal)$/i;
 const realpathOrResolve=p=>{try{return realpathSync(p);}catch{return resolve(p);}};
+const isGuideScriptPath=(cwd,rawArg,root)=>{
+  if(!rawArg)return false;
+  return realpathOrResolve(resolveGuidePath(cwd,rawArg))===realpathOrResolve(join(root,'scripts/craft-guide.mjs'));
+};
 
 function extractReadTargetPath(input) {
   if(!input||typeof input!=='object'||Array.isArray(input))return null;
@@ -106,11 +110,29 @@ function hasSymlinkStepSegment(resolved) {
   return false;
 }
 
-// Narrow read-only exception during reading/choose phases: allow read_file/Read/view_file ONLY
-// on the active .craft-guide-packet.md or Antigravity truncated stdout step output.txt.
-export function isAllowedGuideReadTool(toolName,input,cwd,root,activeState) {
-  if(!READ_FILE_TOOLS.test(toolName)||!activeState)return false;
-  const rawPath=extractReadTargetPath(input);
+function isManagedStatelessPacketFile(resolved,real,stat) {
+  const leaf=basename(resolved);
+  if(!STATELESS_PACKET_FILE_RE.test(leaf)||basename(real)!==leaf)return false;
+  if(!stat||!isSecureManagedStat(stat))return false;
+  const managedDirRaw=statelessPacketDirectory();
+  try {
+    const dirSt=lstatSync(managedDirRaw);
+    if(!isSecureManagedStat(dirSt,{isDir:true}))return false;
+  } catch {
+    return false;
+  }
+  const managedDirReal=realpathOrResolve(managedDirRaw);
+  if(dirname(real)!==managedDirReal)return false;
+  try {
+    const parentSt=lstatSync(dirname(resolved));
+    if(!isSecureManagedStat(parentSt,{isDir:true}))return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function classifyAllowedPacketPath(rawPath,cwd,root,activeState,{allowStepOutput=false}={}) {
   if(!rawPath||rawPath.includes('\0'))return false;
   const rawNorm=rawPath.replaceAll('\\','/');
   if(rawNorm.split('/').includes('..'))return false;
@@ -132,12 +154,81 @@ export function isAllowedGuideReadTool(toolName,input,cwd,root,activeState) {
   }
   const expectedPacketReal=join(dirname(stateReal),'.craft-guide-packet.md');
   if(basename(resolved)==='.craft-guide-packet.md'&&real===expectedPacketReal)return true;
-  if(isAbsolute(expandHome(rawPath))) {
+  if(isManagedStatelessPacketFile(resolved,real,stat))return true;
+  if(allowStepOutput&&isAbsolute(expandHome(rawPath))) {
     const normResolved=resolved.replaceAll('\\','/');
     const normReal=real.replaceAll('\\','/');
     if(STEP_OUTPUT_RE.test(normResolved)&&STEP_OUTPUT_RE.test(normReal)&&!hasSymlinkStepSegment(resolved))return true;
   }
   return false;
+}
+
+// Narrow read-only exception during reading/choose phases: allow read_file/Read/view_file ONLY
+// on the active .craft-guide-packet.md, managed stateless packet files, or Antigravity step output.txt.
+export function isAllowedGuideReadTool(toolName,input,cwd,root,activeState) {
+  if(!READ_FILE_TOOLS.test(toolName)||!activeState)return false;
+  const rawPath=extractReadTargetPath(input);
+  return classifyAllowedPacketPath(rawPath,cwd,root,activeState,{allowStepOutput:true});
+}
+
+// Codex CLI compatibility during reading/choose: allow safe single-file cat/head/tail/sed -n
+// ONLY on active .craft-guide-packet.md or managed stateless packet files under tmpdir/craft-guide-packets.
+export function isAllowedPacketShellRead(argv,cwd,root,activeState) {
+  if(!Array.isArray(argv)||argv.length<2||!activeState)return false;
+  if(!/^(\/(?:usr\/(?:local\/)?|opt\/homebrew\/)?bin\/)?(cat|head|tail|sed)$/.test(argv[0]))return false;
+  const cmd=basename(argv[0]);
+  const rest=argv.slice(1);
+  const files=[];
+  if(cmd==='cat') {
+    let endOpts=false;
+    for(const a of rest) {
+      if(!endOpts&&a==='--'){endOpts=true;continue;}
+      if(!endOpts&&a.startsWith('-')&&a.length>1) {
+        if(/^-[nbsvetuAET]+$/.test(a)||['--number','--number-nonblank','--squeeze-blank','--show-ends','--show-tabs','--show-nonprinting','--show-all'].includes(a))continue;
+        return false;
+      }
+      files.push(a);
+    }
+  } else if(cmd==='head'||cmd==='tail') {
+    let endOpts=false;
+    const isCount=v=>typeof v==='string'&&/^[+-]?\d+[bkmKMGTPEZY]?$/.test(v);
+    for(let i=0;i<rest.length;i++) {
+      const a=rest[i];
+      if(!endOpts&&a==='--'){endOpts=true;continue;}
+      if(!endOpts&&a.startsWith('-')&&a.length>1) {
+        if(a==='-q'||a==='--quiet'||a==='--silent')continue;
+        if(/^-\d+$/.test(a))continue;
+        if(a==='-n'||a==='-c'||a==='--lines'||a==='--bytes') {
+          const v=rest[++i];
+          if(!isCount(v))return false;
+          continue;
+        }
+        if(/^-(?:n|c)[+-]?\d+[bkmKMGTPEZY]?$/.test(a))continue;
+        if(/^--(?:lines|bytes)=[+-]?\d+[bkmKMGTPEZY]?$/.test(a))continue;
+        return false;
+      }
+      files.push(a);
+    }
+  } else if(cmd==='sed') {
+    let hasQuiet=false,endOpts=false;
+    const exprs=[];
+    for(let i=0;i<rest.length;i++) {
+      const a=rest[i];
+      if(!endOpts&&a==='--'){endOpts=true;continue;}
+      if(!endOpts&&a.startsWith('-')&&a.length>1) {
+        if(a==='-n'||a==='--quiet'||a==='--silent'){hasQuiet=true;continue;}
+        if(a==='-e'||a==='--expression'){const v=rest[++i];if(v===undefined)return false;exprs.push(v);continue;}
+        if(a.startsWith('--expression=')){exprs.push(a.slice('--expression='.length));continue;}
+        return false;
+      }
+      if(!exprs.length)exprs.push(a);else files.push(a);
+    }
+    if(!hasQuiet||!exprs.length||!exprs.every(isSafeSedPrintExpr))return false;
+  } else {
+    return false;
+  }
+  if(files.length!==1||files[0]==='-')return false;
+  return classifyAllowedPacketPath(files[0],cwd,root,activeState,{allowStepOutput:false});
 }
 const isSafeSedPrintExpr=expr=>{
   if(typeof expr!=='string'||!expr.trim())return false;
@@ -343,7 +434,7 @@ export function attemptsGuide(command,cwd,root,depth=0) {
   for(const piece of segments) {
     let args;try{args=words(piece);}catch{continue;}
     if(args[0]==='cd' && args.length===2){directory=resolveGuidePath(directory,args[1]);continue;}
-    if(basename(args[0]??'')==='node' && resolveGuidePath(directory,args[1]??'')===join(root,'scripts/craft-guide.mjs') && ['begin','next','status','decide','cancel'].includes(args[2]))return true;
+    if(basename(args[0]??'')==='node' && isGuideScriptPath(directory,args[1]??'',root) && ['begin','next','status','decide','cancel'].includes(args[2]))return true;
     if(['sh','bash','zsh'].includes(basename(args[0]??'')) && ['-c','-lc'].includes(args[1]) && args.length===3 && attemptsGuide(args[2],directory,root,depth+1))return true;
   }
   return false;
@@ -389,11 +480,11 @@ export function guard(event,{root=skillRoot,data=guardDirectory()}={}) {
     const attempted=!active&&!activeCorrupt&&attemptsGuide(command,cwd,root);
     if(attempted)markPending();
     const prefix=command.match(/(?:^|[;&]\s*)\s*['"]?[^\s'"]*node['"]?\s+['"]?([^\s'"]*guide\.mjs)/);
-    const targetsGuide=prefix && resolveGuidePath(cwd,prefix[1])===join(root,'scripts/craft-guide.mjs');
+    const targetsGuide=prefix && isGuideScriptPath(cwd,prefix[1],root);
     if(active || activeCorrupt || targetsGuide)return deny(parseError.message+' Run the printed guide command alone.');
     return allow;
   }
-  const isGuide=argv && basename(argv[0]??'')==='node' && resolveGuidePath(cwd,argv[1]??'')===join(root,'scripts/craft-guide.mjs');
+  const isGuide=argv && basename(argv[0]??'')==='node' && isGuideScriptPath(cwd,argv[1]??'',root);
   if(isGuide) {
     if(argv.includes('--no-guard'))return deny('--no-guard cannot be used when the host guard is active.');
     const verb=argv[2],i=argv.indexOf('--state'),state=i>=0&&argv[i+1]&&!argv[i+1].startsWith('--')?resolveGuidePath(cwd,argv[i+1]):null;
@@ -413,6 +504,7 @@ export function guard(event,{root=skillRoot,data=guardDirectory()}={}) {
     if(activeCorrupt && verb!=='--help')return deny('Guard registry is corrupted. Run node '+join(root,'scripts/craft-guide.mjs')+' cancel --state FILE --reason TEXT to clear it.');
     if(verb!=='--help' && i>=0 && !state)return deny('--state requires a file path.');
     if(verb!=='--help' && argv.includes('--packet-file') && !state)return deny('--packet-file requires --state FILE.');
+    if(verb!=='--help' && argv.includes('--packet-file') && argv.includes('--inline'))return deny('Cannot combine --inline and --packet-file.');
     if(verb==='begin') {
       if(!state)return deny('begin requires --state.');
       mkdirSync(data,{recursive:true,mode:0o700});writeFileSync(registry,JSON.stringify({state,root}),{mode:0o600});
@@ -454,7 +546,10 @@ export function guard(event,{root=skillRoot,data=guardDirectory()}={}) {
   let state;
   try{state=loadState(active.state).state;}catch(error){return deny(error.message);}
   if(state.phase==='ready'||state.phase==='cancelled'){clearRegistry();return allow;}
-  if((state.phase==='reading'||state.phase==='choose')&&isAllowedGuideReadTool(toolName,input,cwd,root,active.state))return allow;
+  if(state.phase==='reading'||state.phase==='choose') {
+    if(isAllowedGuideReadTool(toolName,input,cwd,root,active.state))return allow;
+    if(argv && (SHELL_TOOLS.test(toolName) || (!toolName && typeof command==='string')) && isAllowedPacketShellRead(argv,cwd,root,active.state))return allow;
+  }
   // During route selection the author may inspect entries, read project brand files and discover tools.
   // Shell writes and arbitrary execution stay blocked; use decide --json.
   if(state.phase==='choose') {
@@ -463,7 +558,7 @@ export function guard(event,{root=skillRoot,data=guardDirectory()}={}) {
   }
   return deny(`Instructions are incomplete (${state.phase}). Run node ${join(root,'scripts/craft-guide.mjs')} status --state ${active.state} alone, then its next command. At BASE COMPLETE use catalog, entry and read for library files, then decide --json. Do not shorten output or start authoring.`);
 }
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
+if(process.argv[1]&&realpathOrResolve(process.argv[1])===realpathOrResolve(fileURLToPath(import.meta.url))) {
   let raw='';
   try{raw=readFileSync(0,'utf8');console.log(JSON.stringify(guard(JSON.parse(raw))));}
   catch(error){

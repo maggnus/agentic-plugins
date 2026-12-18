@@ -14,8 +14,8 @@ import { inspectHtml, runTokensCheck, exportTokens, importTokens } from '../skil
 import { capabilities, validatePlan, curriculum } from '../skills/craft-design/scripts/craft-guide.mjs';
 import { findBrowser, launchBrowser, collectLocalAssets, resolveLocalAssetPath } from '../skills/craft-design/scripts/cdp.mjs';
 import { parseShotArgs, runShot } from '../skills/craft-design/scripts/shot.mjs';
-import { verify, detectTabLayoutShifts } from '../skills/craft-design/scripts/verify.mjs';
-import { assertSafeUrl, fetchSafe, isBlockedIp, validateOpenverseId, MAX_IMAGE_BYTES } from '../skills/craft-design/scripts/images.mjs';
+import { verify, detectTabLayoutShifts, fitStdoutPayload, VERIFY_STDOUT_BUDGET_BYTES } from '../skills/craft-design/scripts/verify.mjs';
+import { assertSafeUrl, fetchSafe, isBlockedIp, validateOpenverseId, importImage, sanitizeImageStem, MAX_IMAGE_BYTES } from '../skills/craft-design/scripts/images.mjs';
 import { waitForExpectations } from '../skills/craft-design/scripts/contract.mjs';
 import { guard, words } from '../hooks/guard.mjs';
 
@@ -246,10 +246,11 @@ try {
   const mockSha = sha(readFileSync(mockHtml));
 
   const runMockVerify = (extraArgs, opts = {}) => {
+    let rawOut = '';
     let out = null;
     const recordedCalls = [];
     const origLog = console.log;
-    console.log = v => { out = JSON.parse(v); };
+    console.log = v => { rawOut = String(v); out = JSON.parse(rawOut); };
     try {
       const mockRunner = (_cmd, args) => {
         recordedCalls.push([...args]);
@@ -281,7 +282,10 @@ try {
         return { status: 0, stdout: 'captured' };
       };
       const status = verify([mockHtml, '--state', state, ...extraArgs], mockRunner);
-      return { status, data: out, calls: recordedCalls };
+      const bytes = Buffer.byteLength(rawOut, 'utf8');
+      assert.ok(bytes <= VERIFY_STDOUT_BUDGET_BYTES, `mocked verify stdout <= ${VERIFY_STDOUT_BUDGET_BYTES} B (got ${bytes})`);
+      const summary = out?.report && existsSync(out.report) ? JSON.parse(readFileSync(out.report, 'utf8')) : null;
+      return { status, data: out, summary, bytes, calls: recordedCalls };
     } finally {
       console.log = origLog;
     }
@@ -321,7 +325,8 @@ try {
   }));
   const darkResolved = runMockVerify(['--width', '1440,390', '--resolutions', darkRes], { hasDarkTheme: true, darkFindings: darkFinding });
   assert.equal(darkResolved.status, 0, 'explicit state:dark-theme resolution closes dark-theme finding');
-  assert.equal(darkResolved.data.acceptedReviews.length, 2);
+  assert.equal(darkResolved.data.acceptedReviewCount, 2);
+  assert.equal(darkResolved.summary.acceptedReviews.length, 2);
 
   // (4) Bulk waiver without width is rejected at schema validation.
   const bulkNoWidthRes = join(work, 'bulk-no-width.json');
@@ -358,8 +363,9 @@ try {
     defaultFindings: [{ code: 'small-target', severity: 'review', selector: '#ok-btn', message: 'Too small' }],
   });
   assert.equal(targetedFp.status, 0, 'targeted false-positive with explicit selector and width is accepted');
-  assert.equal(targetedFp.data.acceptedReviews.length, 1);
-  assert.equal(targetedFp.data.acceptedReviews[0].resolution, 'false-positive');
+  assert.equal(targetedFp.data.acceptedReviewCount, 1);
+  assert.equal(targetedFp.summary.acceptedReviews.length, 1);
+  assert.equal(targetedFp.summary.acceptedReviews[0].resolution, 'false-positive');
 
   // (7) Mocked verifyWithRunner: tab captures receive --strips-near-click and omit --contract (N1).
   {
@@ -625,12 +631,16 @@ try {
       return { status, stdout: lines.join('\n'), stderr, report: existsSync(repFile) ? JSON.parse(readFileSync(repFile, 'utf8')) : null };
     };
     const runVerify = async (options = []) => {
+      let rawOut = '';
       let latest = null;
       const origLog = console.log;
-      console.log = v => { latest = JSON.parse(v); };
+      console.log = v => { rawOut = String(v); latest = JSON.parse(rawOut); };
       try {
         const status = await verify([html, '--state', state, '--width', '1440,390', '--wait', '0', ...options]);
-        return { status, stdout: JSON.stringify(latest), stderr: '', data: latest };
+        const bytes = Buffer.byteLength(rawOut, 'utf8');
+        assert.ok(bytes <= VERIFY_STDOUT_BUDGET_BYTES, `verify stdout must stay <= ${VERIFY_STDOUT_BUDGET_BYTES} B (got ${bytes} B)`);
+        const summary = latest?.report && existsSync(latest.report) ? JSON.parse(readFileSync(latest.report, 'utf8')) : null;
+        return { status, stdout: rawOut, bytes, stderr: '', data: latest, summary };
       } finally {
         console.log = origLog;
       }
@@ -897,6 +907,13 @@ try {
         assert.equal(singleWidthMedia.status, 0, 'single-width inactive @media(max-width) defers cleanly: ' + singleWidthMedia.stdout);
         assert.equal(singleWidthMedia.data.frames[0].results.find(x => x.token === '--text-mobile')?.deferredToInteractiveState, true);
         assert.equal(singleWidthMedia.data.frames[0].results.find(x => x.token === '--space-mob')?.deferredToInteractiveState, true);
+
+        // Responsive desktop-only token + @container + dynamic empty .form-status[data-state="ok"] -> 0 false mutation-no-effect.
+        const dynStatusTheme = ':root{--bg:#ffffff;--fg:#111111;--ok-ink:#166534;--space-8:64px;--space-4:16px;--font-body:sans-serif}';
+        const dynStatusCss = 'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}.deck{container-type:inline-size;padding:var(--space-4)}@media(min-width:900px){.deck{padding:var(--space-8)}}@container (min-width:500px){.deck h1{margin:0}}.form-status:empty{display:none}.form-status[data-state="ok"]{color:var(--ok-ink)}input::-webkit-inner-spin-button{margin:0}';
+        const dynStatusRes = await runTokens(wrap(dynStatusTheme, dynStatusCss, '<main class="deck"><h1>Acoustic Study</h1><span class="form-status" role="status"></span></main>'), { widths: [1440, 390] });
+        assert.equal(dynStatusRes.status, 0, 'responsive --space-8 + @container + empty .form-status[data-state="ok"] passes with 0 mutation-no-effect: ' + dynStatusRes.stdout);
+        assert.equal(dynStatusRes.data.findings.length, 0);
       }
 
       // possible-duplicate suppression: margin-inline: auto / margin: 0 auto AND token-bound border/outline shorthands,
@@ -1071,9 +1088,9 @@ try {
       writeFileSync(html, wrap(theme, styles + 'main{min-height:1800px;display:flex;flex-direction:column}#pricing{margin-top:auto}@media(max-width:600px){#pricing{display:none}}', '<main><h1>Long page</h1><p>Visible start</p><section id="pricing"><h2>Pricing</h2><p>£24 per month</p></section></main>'));
       const full = await runVerify();
       assert.equal(full.status, 0, full.stdout + full.stderr);
-      assert.equal(full.data.coverage.content, 'not checked: compare required facts across every frame');
-      assert.equal(full.data.coverage.screenshots, 'full documents');
-      for (const frame of full.data.frames) {
+      assert.equal(full.summary.coverage.content, 'not checked: compare required facts across every frame');
+      assert.equal(full.summary.coverage.screenshots, 'full documents');
+      for (const frame of full.summary.frames) {
         const png = readFileSync(frame.screenshot);
         assert.equal(png.subarray(1, 4).toString(), 'PNG');
         assert.equal(png.readUInt32BE(20), frame.capture.documentHeight, 'actual PNG covers the whole measured document');
@@ -1090,29 +1107,37 @@ try {
 
       writeFileSync(html, wrap(theme, styles + 'html,body{height:100%;overflow:hidden;box-sizing:border-box}main{height:100%;overflow:auto}section{min-height:1400px}', '<main><section><h1>Internal scroll</h1></section><section>Required footer</section></main>'));
       const nested = await runVerify();
-      assert.ok(nested.data.frames.every(f => f.capture.internalScrollRegions > 0 && !f.capture.fullDocument));
-      assert.match(nested.data.coverage.screenshots, /internal scroll regions/);
+      assert.ok(nested.summary.frames.every(f => f.capture.internalScrollRegions > 0 && !f.capture.fullDocument));
+      assert.match(nested.summary.coverage.screenshots, /internal scroll regions/);
 
       writeFileSync(html, wrap(theme, styles + 'html{height:100%;overflow:hidden}body{height:100%;overflow:auto;box-sizing:border-box}section{min-height:1400px}', '<section><h1>Body scroll region</h1></section><section>Offscreen footer</section>'));
       const bodyScroll = await runVerify();
-      assert.ok(bodyScroll.data.frames.every(f => f.capture.internalScrollRegions > 0 && !f.capture.fullDocument));
-      assert.match(bodyScroll.data.coverage.screenshots, /internal scroll regions/);
+      assert.ok(bodyScroll.summary.frames.every(f => f.capture.internalScrollRegions > 0 && !f.capture.fullDocument));
+      assert.match(bodyScroll.summary.coverage.screenshots, /internal scroll regions/);
 
-      // Auto-check of [data-theme="dark"] and inactive [role="tab"] across 1440 and 390 + keyboard arrows.
+      // Auto-check of [data-theme="dark"] and inactive [role="tab"] across 1440 and 390 + keyboard arrows + dark/tab overviews.
       const themedTabsTheme = ':root{--bg:#f8fafc;--surface:#ffffff;--fg:#0f172a;--border:#cbd5e1;--accent:#1d4ed8;--accent-on:#ffffff;--font-body:system-ui,sans-serif}[data-theme="dark"]{--bg:#0f172a;--surface:#1e293b;--fg:#f1f5f9;--border:#334155;--accent:#60a5fa;--accent-on:#0f172a}';
       const themedTabsCss = 'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:24px}.tabs{display:flex;gap:8px;margin-bottom:16px}[role="tab"]{min-height:44px;min-width:88px;padding:10px 16px;border:1px solid var(--border);background:var(--surface);color:var(--fg)}[role="tab"][aria-selected="true"]{background:var(--accent);color:var(--accent-on)}.panel{padding:20px;background:var(--surface);border:1px solid var(--border)}[hidden]{display:none}';
       const themedTabsBody = `<main><div role="tablist" class="tabs"><button role="tab" id="t1" aria-selected="true" aria-controls="p1">Overview</button><button role="tab" id="t2" aria-selected="false" aria-controls="p2">Details</button></div><section id="p1" class="panel"><h1>Overview</h1><p>Primary panel content with readable contrast.</p></section><section id="p2" class="panel" hidden><h2>Details</h2><p>Secondary tab panel content.</p></section></main><script>const tabs=[...document.querySelectorAll('[role=tab]')];const activate=b=>{for(const x of tabs){const on=x===b;x.setAttribute('aria-selected',String(on));document.getElementById(x.getAttribute('aria-controls')).hidden=!on;}};for(const b of tabs){b.onclick=()=>activate(b);b.onkeydown=e=>{const i=tabs.indexOf(b);if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const n=tabs[(i+(e.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length];n.focus();activate(n);}};}</script>`;
       writeFileSync(html, wrap(themedTabsTheme, themedTabsCss, themedTabsBody));
       const goodStates = await runVerify();
       assert.equal(goodStates.status, 0, 'page with valid dark theme and 2 tabs passes: ' + goodStates.stdout);
-      assert.equal(goodStates.data.stateCoverage.darkTheme.declared, true);
-      assert.equal(goodStates.data.stateCoverage.darkTheme.checked, true);
-      assert.equal(goodStates.data.stateCoverage.tabs.total, 2);
-      assert.equal(goodStates.data.stateCoverage.tabs.checked, 2);
-      assert.equal(goodStates.data.stateCoverage.tabs.keyboard?.passed, true);
-      assert.deepEqual(goodStates.data.stateCoverage.tabs.perWidth, [{ width: 1440, total: 2, inactive: 1, checked: 1 }, { width: 390, total: 2, inactive: 1, checked: 1 }]);
-      assert.ok(goodStates.data.stateCoverage.tabs.frames.some(f => f.width === 1440 && f.screenshot.endsWith('state-tab-1-1440.png')));
-      assert.ok(goodStates.data.stateCoverage.tabs.frames.some(f => f.width === 390 && f.screenshot.endsWith('state-tab-1-390.png')));
+      assert.equal(goodStates.summary.stateCoverage.darkTheme.declared, true);
+      assert.equal(goodStates.summary.stateCoverage.darkTheme.checked, true);
+      assert.equal(goodStates.summary.stateCoverage.tabs.total, 2);
+      assert.equal(goodStates.summary.stateCoverage.tabs.checked, 2);
+      assert.equal(goodStates.summary.stateCoverage.tabs.keyboard?.passed, true);
+      assert.deepEqual(goodStates.summary.stateCoverage.tabs.perWidth, [{ width: 1440, total: 2, inactive: 1, checked: 1 }, { width: 390, total: 2, inactive: 1, checked: 1 }]);
+      assert.ok(goodStates.summary.stateCoverage.tabs.frames.some(f => f.width === 1440 && f.screenshot.endsWith('state-tab-1-1440.png')));
+      assert.ok(goodStates.summary.stateCoverage.tabs.frames.some(f => f.width === 390 && f.screenshot.endsWith('state-tab-1-390.png')));
+      assert.ok(goodStates.data.overviews?.darkDesktop && existsSync(goodStates.data.overviews.darkDesktop), 'overview-dark-1440.png generated for dark theme');
+      assert.ok(goodStates.data.overviews?.darkMobile && existsSync(goodStates.data.overviews.darkMobile), 'overview-dark-390.png generated for dark theme');
+      assert.ok(goodStates.data.overviews?.tabs && existsSync(goodStates.data.overviews.tabs), 'overview-tabs.png generated for tab states');
+      for (const ovFile of [goodStates.data.overviews.darkDesktop, goodStates.data.overviews.darkMobile, goodStates.data.overviews.tabs]) {
+        const b = readFileSync(ovFile);
+        assert.equal(b.subarray(1, 4).toString(), 'PNG', `${ovFile} is a valid PNG`);
+        assert.ok(b.readUInt32BE(16) <= 1440 && b.readUInt32BE(20) > 0, `${ovFile} dimensions fit <= 1440px`);
+      }
 
       // Long page with tabs + --contract targeting default panel #p1: verifyInProcess scopes tab strips (--strips-near-click)
       // and does not forward --contract into tab-state captures (N1).
@@ -1123,8 +1148,8 @@ try {
       writeFileSync(tabContract, JSON.stringify({ version: 1, checks: [{ selector: '#p1', textIncludes: 'Primary panel content' }] }));
       const longTabsVerify = await runVerify(['--contract', tabContract]);
       assert.equal(longTabsVerify.status, 0, 'long page with default-panel --contract and tabs passes verifyInProcess: ' + longTabsVerify.stdout);
-      const base1440 = longTabsVerify.data.frames.find(f => f.width === 1440);
-      const tab1440 = longTabsVerify.data.stateFrames.find(f => f.state === 'tab-1' && f.width === 1440);
+      const base1440 = longTabsVerify.summary.frames.find(f => f.width === 1440);
+      const tab1440 = longTabsVerify.summary.stateFrames.find(f => f.state === 'tab-1' && f.width === 1440);
       assert.ok(base1440.strips.length >= 4, 'baseline 1440 frame keeps full-page strips');
       assert.equal(tab1440.stripScope, 'click-region', 'tab state frame records stripScope: click-region');
       assert.ok(tab1440.strips.length >= 1 && tab1440.strips.length < base1440.strips.length, `tab strips (${tab1440.strips.length}) are fewer than full-page strips (${base1440.strips.length})`);
@@ -1134,13 +1159,13 @@ try {
       writeFileSync(html, wrap(themedTabsTheme.replace('--fg:#f1f5f9', '--fg:#1e293b'), themedTabsCss, themedTabsBody));
       const badDark = await runVerify();
       assert.equal(badDark.status, 1, 'low contrast in dark theme fails verify');
-      assert.ok(badDark.data.diagnostics.some(d => d.code === 'text-contrast' && d.state === 'dark-theme'));
+      assert.ok(badDark.data.topFindings.some(d => d.code === 'text-contrast' && d.state === 'dark-theme'));
 
       // Runtime error on 2nd tab fails verify.
       writeFileSync(html, wrap(themedTabsTheme, themedTabsCss, themedTabsBody.replace('document.getElementById(x.getAttribute(\'aria-controls\')).hidden=!on;', 'if(b.id==="t2")throw new Error("tab2 boom");document.getElementById(x.getAttribute("aria-controls")).hidden=!on;')));
       const badTab = await runVerify();
       assert.equal(badTab.status, 1, 'runtime error on 2nd tab fails verify');
-      assert.ok(badTab.data.diagnostics.some(d => d.code === 'runtime-error' && d.state === 'tab-1'));
+      assert.ok(badTab.data.topFindings.some(d => d.code === 'runtime-error' && d.state === 'tab-1'));
 
       // Calm restrained light interface passes cleanly (0 errors, 0 reviews, no tabs keyboard tested=false).
       writeFileSync(html, wrap(':root{--bg:#f8f9fa;--surface:#ffffff;--fg:#111827;--muted:#4b5563;--border:#d1d5db;--accent:#1d4ed8;--accent-on:#ffffff;--font-body:system-ui,sans-serif;--text-hero:34px;--text-body:16px}',
@@ -1152,8 +1177,8 @@ try {
       assert.equal(calmVerify.data.clean, true);
       assert.equal(calmVerify.data.counts.renderErrors, 0);
       assert.equal(calmVerify.data.counts.renderReviews, 0);
-      assert.equal(calmVerify.data.stateCoverage.tabs.keyboard.tested, false);
-      assert.equal(calmVerify.data.stateCoverage.tabs.keyboard.passed, null);
+      assert.equal(calmVerify.summary.stateCoverage.tabs.keyboard.tested, false);
+      assert.equal(calmVerify.summary.stateCoverage.tabs.keyboard.passed, null);
 
       // internal-horizontal-scroll at 390px (clean on 1440px, vertical scroll unaffected).
       writeFileSync(html, wrap(':root{--bg:#ffffff;--fg:#111111;--border:#cbd5e1}',
@@ -1161,9 +1186,9 @@ try {
         '<main><h1>Schedule</h1><div class="tbl-wrap"><table><thead><tr><th>Stage</th><th>Metric</th><th>Target</th><th>Notes</th></tr></thead><tbody><tr><td>Build</td><td>120ms</td><td>150ms</td><td>Optimal</td></tr></tbody></table></div><div class="vscroll"><p>Row 1</p><p>Row 2</p><p>Row 3</p><p>Row 4</p></div></main>'));
       const hScrollRes = await runVerify();
       assert.equal(hScrollRes.status, 1, 'internal-horizontal-scroll at 390px triggers needs-review');
-      assert.ok(hScrollRes.data.diagnostics.some(d => d.code === 'internal-horizontal-scroll' && d.width === 390));
-      assert.ok(!hScrollRes.data.diagnostics.some(d => d.code === 'internal-horizontal-scroll' && d.width === 1440));
-      assert.ok(!hScrollRes.data.diagnostics.some(d => d.code === 'internal-horizontal-scroll' && /vscroll/.test(d.selector ?? '')));
+      assert.ok(hScrollRes.data.topFindings.some(d => d.code === 'internal-horizontal-scroll' && d.width === 390));
+      assert.ok(!hScrollRes.data.topFindings.some(d => d.code === 'internal-horizontal-scroll' && d.width === 1440));
+      assert.ok(!hScrollRes.summary.diagnostics.some(d => d.code === 'internal-horizontal-scroll' && /vscroll/.test(d.selector ?? '')));
 
       // Missing / one-way ArrowRight/ArrowLeft keyboard navigation on [role="tablist"].
       const oneWayTabHtml = wrap(':root{--bg:#ffffff;--fg:#111111;--border:#cbd5e1;--font-body:sans-serif}',
@@ -1172,19 +1197,25 @@ try {
       writeFileSync(html, oneWayTabHtml);
       const oneWayRes = await runVerify();
       assert.equal(oneWayRes.status, 1, 'one-way arrow navigation fails tab-keyboard-navigation');
-      assert.equal(oneWayRes.data.stateCoverage.tabs.keyboard.passed, false);
-      assert.ok(oneWayRes.data.diagnostics.some(d => d.code === 'tab-keyboard-navigation'));
+      assert.equal(oneWayRes.summary.stateCoverage.tabs.keyboard.passed, false);
+      assert.ok(oneWayRes.data.topFindings.some(d => d.code === 'tab-keyboard-navigation'));
       assert.match(oneWayRes.data.next, /references\/inspection\.md/, 'failed/needs-review verify hints reading references/inspection.md');
       // B1: Execute the exact command printed in verify.mjs's next hint (both --no-guard and guarded via guard.mjs)
-      // plus negative path traversal test.
+      // plus negative path traversal test. Oversized stateless reads emit compact card <= 1800 B pointing to managed packet.
       {
         const hintMatch = oneWayRes.data.next.match(/via:\s*(node\s+.+?read\s+--path\s+references\/inspection\.md)/);
         assert.ok(hintMatch, 'B1: verify.mjs next contains runnable read command');
         const hintCmd = hintMatch[1];
         const hintArgv = words(hintCmd);
+        const readMaybePacket = out => {
+          const pm = out.match(/^Packet file: (.+?) \(\d+ bytes\)$/m);
+          return pm && existsSync(pm[1]) ? readFileSync(pm[1], 'utf8') : out;
+        };
         const noGuardHint = spawnSync(process.execPath, [hintArgv[1], '--no-guard', ...hintArgv.slice(2)], { encoding: 'utf8' });
         assert.equal(noGuardHint.status, 0, 'B1: --no-guard hint command exits 0: ' + noGuardHint.stderr);
-        assert.ok(noGuardHint.stdout.includes('# Render inspection') && noGuardHint.stdout.includes('--resolutions'), 'B1: --no-guard hint returns references/inspection.md content');
+        assert.ok(Buffer.byteLength(noGuardHint.stdout, 'utf8') <= 1800, 'B1: --no-guard hint emits compact stdout <= 1800 B');
+        const noGuardBody = readMaybePacket(noGuardHint.stdout);
+        assert.ok(noGuardBody.includes('# Render inspection') && noGuardBody.includes('--resolutions'), 'B1: --no-guard hint packet contains references/inspection.md content');
         const guardTmp = join(work, 'b1-guard-tmp');
         const guardData = join(guardTmp, 'craft-guide-guards-' + (process.getuid?.() ?? 'user'));
         mkdirSync(guardTmp, { recursive: true });
@@ -1192,7 +1223,9 @@ try {
         assert.notEqual(guardDecision.hookSpecificOutput?.permissionDecision, 'deny', 'B1: guard.mjs allows verify.mjs hint command');
         const guardedHint = spawnSync(process.execPath, hintArgv.slice(1), { cwd: work, encoding: 'utf8', env: { ...process.env, TMPDIR: guardTmp } });
         assert.equal(guardedHint.status, 0, 'B1: guarded hint command exits 0: ' + guardedHint.stderr);
-        assert.ok(guardedHint.stdout.includes('# Render inspection') && guardedHint.stdout.includes('--resolutions'), 'B1: guarded hint returns references/inspection.md content');
+        assert.ok(Buffer.byteLength(guardedHint.stdout, 'utf8') <= 1800, 'B1: guarded hint emits compact stdout <= 1800 B');
+        const guardedBody = readMaybePacket(guardedHint.stdout);
+        assert.ok(guardedBody.includes('# Render inspection') && guardedBody.includes('--resolutions'), 'B1: guarded hint packet contains references/inspection.md content');
         const travAttempt = spawnSync(process.execPath, [hintArgv[1], '--no-guard', 'read', '--path', 'references/../SKILL.md'], { encoding: 'utf8' });
         assert.equal(travAttempt.status, 2, 'B1: path traversal references/../SKILL.md rejected with exit 2');
       }
@@ -1223,12 +1256,15 @@ try {
         edition: chapterGuide.edition, acknowledged: chapterGuide.pages.length,
       }));
       const runChapterVerify = async (options = []) => {
+        let rawOut = '';
         let latest = null;
         const origLog = console.log;
-        console.log = v => { latest = JSON.parse(v); };
+        console.log = v => { rawOut = String(v); latest = JSON.parse(rawOut); };
         try {
           const status = await verify([html, '--state', chapterState, '--width', '1440,390', '--wait', '0', ...options]);
-          return { status, stdout: JSON.stringify(latest), data: latest };
+          assert.ok(Buffer.byteLength(rawOut, 'utf8') <= VERIFY_STDOUT_BUDGET_BYTES, `chapter verify stdout <= ${VERIFY_STDOUT_BUDGET_BYTES} B`);
+          const summary = latest?.report && existsSync(latest.report) ? JSON.parse(readFileSync(latest.report, 'utf8')) : null;
+          return { status, stdout: rawOut, data: latest, summary };
         } finally {
           console.log = origLog;
         }
@@ -1268,10 +1304,10 @@ try {
       const sketchOvBuf = readFileSync(sketchRes.data.overview);
       assert.equal(sketchOvBuf.subarray(1, 4).toString(), 'PNG');
       assert.ok(sketchOvBuf.readUInt32BE(16) <= 1440 && sketchOvBuf.readUInt32BE(20) > 0);
-      assert.ok(!sketchRes.data.checks.some(c => c.name === 'tokens' || c.name === 'tokens-dark' || c.name === 'inspect-dark' || c.name.startsWith('inspect-tab-')), '--stage sketch skips tokens, dark theme and tab clicks');
-      assert.ok(sketchRes.data.compositionProfile?.whitespaceStats?.maxVerticalGapPx >= 140, 'sketch compositionProfile reports whitespaceStats');
-      assert.equal(sketchRes.data.compositionProfile.images.generationTool, 'available');
-      assert.match(sketchRes.data.compositionProfile.declaredFonts ?? '', /Instrument Serif/);
+      assert.ok(!sketchRes.summary.checks.some(c => c.name === 'tokens' || c.name === 'tokens-dark' || c.name === 'inspect-dark' || c.name.startsWith('inspect-tab-')), '--stage sketch skips tokens, dark theme and tab clicks');
+      assert.ok(sketchRes.summary.compositionProfile?.whitespaceStats?.maxVerticalGapPx >= 140, 'sketch compositionProfile reports whitespaceStats');
+      assert.equal(sketchRes.summary.compositionProfile.images.generationTool, 'available');
+      assert.match(sketchRes.summary.compositionProfile.declaredFonts ?? '', /Instrument Serif/);
       assert.match(sketchRes.data.next, /overview-1440\.png/, 'sketch next reminds to review overview-1440.png');
       assert.ok(sketchMs < 15000, `sketch completed promptly (${sketchMs}ms)`);
 
@@ -1280,11 +1316,12 @@ try {
       assert.equal(fullChapterRes.status, 0, 'full verify with svg-colors and planned-chapter-missing passes (both advisory): ' + fullChapterRes.stdout);
       assert.equal(fullChapterRes.data.passed, true);
       assert.equal(fullChapterRes.data.counts.tokenWarnings, 0, 'svg-colors is not counted in blocking tokenWarnings');
-      assert.ok(fullChapterRes.data.advisories.some(a => a.code === 'svg-colors' && a.severity === 'advisory'), 'svg-colors routed to advisories[]');
-      assert.ok(fullChapterRes.data.advisories.some(a => a.code === 'planned-chapter-missing' && a.severity === 'advisory'), 'planned-chapter-missing emitted as non-blocking advisory');
+      assert.ok(fullChapterRes.summary.advisories.some(a => a.code === 'svg-colors' && a.severity === 'advisory'), 'svg-colors routed to advisories[]');
+      assert.ok(fullChapterRes.summary.advisories.some(a => a.code === 'planned-chapter-missing' && a.severity === 'advisory'), 'planned-chapter-missing emitted as non-blocking advisory');
       assert.ok(fullChapterRes.data.overview && existsSync(fullChapterRes.data.overview), 'full verify generates overview-1440.png');
       assert.equal(fullChapterRes.data.frames[0].overview, fullChapterRes.data.overview);
       assert.ok(typeof fullChapterRes.data.compositionSummary === 'string' && fullChapterRes.data.compositionSummary.includes('1440×'));
+      assert.ok(Array.isArray(fullChapterRes.data.flaggedStrips) && fullChapterRes.data.flaggedStrips.length > 0, 'large vertical gaps flag intersecting strips in flaggedStrips');
 
       // (c) Adding the promised .on-dark chapter clears planned-chapter-missing AND passes tokens + tokens-dark cleanly.
       const withDarkChapterHtml = flatSectionsHtml
@@ -1295,7 +1332,7 @@ try {
       writeFileSync(html, withDarkChapterHtml);
       const fulfilledChapterRes = await runChapterVerify();
       assert.equal(fulfilledChapterRes.status, 0, 'page with fulfilled .on-dark chapter + [data-theme=dark] passes full verify: ' + fulfilledChapterRes.stdout);
-      assert.ok(!fulfilledChapterRes.data.advisories.some(a => a.code === 'planned-chapter-missing'), 'planned-chapter-missing clears once contrasting chapter is present');
+      assert.ok(!fulfilledChapterRes.summary.advisories.some(a => a.code === 'planned-chapter-missing'), 'planned-chapter-missing clears once contrasting chapter is present');
 
       // C1: .chapter-paper / paper spread / Russian бумажная глава recognition in checkPlannedChapterDrift.
       {
@@ -1321,7 +1358,8 @@ try {
           console.log = v => { latest = JSON.parse(v); };
           try {
             const status = await verify([html, '--state', st, '--width', '1440', '--wait', '0', '--stage', 'sketch', ...extraOpts]);
-            return { status, data: latest };
+            const summary = latest?.report && existsSync(latest.report) ? JSON.parse(readFileSync(latest.report, 'utf8')) : null;
+            return { status, data: latest, summary };
           } finally {
             console.log = origLog;
           }
@@ -1335,19 +1373,19 @@ try {
         const paperStateEn = makePaperState('paper-en', 'Dark nocturnal ground with one .chapter-paper spread for the manifesto');
         const paperMissEn = await runWithState(paperStateEn);
         assert.equal(paperMissEn.status, 0);
-        assert.ok(paperMissEn.data.advisories.some(a => a.code === 'planned-chapter-missing'), 'C1: .chapter-paper promise emits planned-chapter-missing when flat');
+        assert.ok(paperMissEn.summary.advisories.some(a => a.code === 'planned-chapter-missing'), 'C1: .chapter-paper promise emits planned-chapter-missing when flat');
         const paperStateRu = makePaperState('paper-ru', 'Тёмная основа и одна бумажная глава для каталога');
         const paperMissRu = await runWithState(paperStateRu);
         assert.equal(paperMissRu.status, 0);
-        assert.ok(paperMissRu.data.advisories.some(a => a.code === 'planned-chapter-missing'), 'C1: Russian бумажная глава promise emits planned-chapter-missing when flat');
+        assert.ok(paperMissRu.summary.advisories.some(a => a.code === 'planned-chapter-missing'), 'C1: Russian бумажная глава promise emits planned-chapter-missing when flat');
         const paperNegState = makePaperState('paper-neg', 'Dark nocturnal ground without .chapter-paper or paper spread');
         const paperNegRes = await runWithState(paperNegState);
         assert.equal(paperNegRes.status, 0);
-        assert.ok(!paperNegRes.data.advisories.some(a => a.code === 'planned-chapter-missing'), 'C1: explicit negation without .chapter-paper does not emit planned-chapter-missing');
+        assert.ok(!paperNegRes.summary.advisories.some(a => a.code === 'planned-chapter-missing'), 'C1: explicit negation without .chapter-paper does not emit planned-chapter-missing');
         writeFileSync(html, flatDarkHtml.replace('h1{font-size:var(--text-hero);margin:0 0 12px}', 'h1{font-size:var(--text-hero);margin:0 0 12px}.chapter-paper{background:#f3f2ec;color:#111412}').replace('<section><h2>Manifesto</h2>', '<section class="chapter-paper"><h2>Manifesto</h2>'));
         const paperFulfilled = await runWithState(paperStateEn);
         assert.equal(paperFulfilled.status, 0);
-        assert.ok(!paperFulfilled.data.advisories.some(a => a.code === 'planned-chapter-missing'), 'C1: fulfilled .chapter-paper section clears planned-chapter-missing');
+        assert.ok(!paperFulfilled.summary.advisories.some(a => a.code === 'planned-chapter-missing'), 'C1: fulfilled .chapter-paper section clears planned-chapter-missing');
       }
 
       // v17.4 P1: overview-390.png + compositionProfile.mobile.viewportRatio + tall mobile scroll hint (non-blocking).
@@ -1369,46 +1407,106 @@ try {
         const mobOvBytes = readFileSync(tallMobVerify.data.overviewMobile);
         assert.equal(mobOvBytes.subarray(1, 4).toString(), 'PNG', 'overview-390.png is a valid PNG');
         assert.ok(mobOvBytes.readUInt32BE(16) <= 1440 && mobOvBytes.readUInt32BE(20) > 0, 'overview-390.png fits <= 1440px wide');
-        const mobProf = tallMobVerify.data.compositionProfile?.mobile;
+        const mobProf = tallMobVerify.summary.compositionProfile?.mobile;
         assert.ok(mobProf && mobProf.width === 390 && mobProf.documentHeight > 5600 && mobProf.viewportRatio > 6.5, `compositionProfile.mobile populated (${JSON.stringify(mobProf)})`);
         assert.match(tallMobVerify.data.compositionSummary ?? '', /mobile 390×\d+px \(\d+(?:\.\d+)?x vh\)/, 'compositionSummary includes mobile dimensions and vh ratio');
         assert.match(tallMobVerify.data.compositionSummary ?? '', /> 6\.5x vh/, 'compositionSummary includes soft hint when mobile viewportRatio > 6.5');
       }
 
-      // v17.4 P1: stdout grouping collapses 32 identical small-target findings in one data-craft-id
-      // while keeping a separate colophon finding visible in stdout AND preserving all raw items in summary.json.
+      // Stress regression: 256 distinct-craftId small-target warnings + 4 unique colophon text-contrast + dark + tabs
+      // -> inspect.mjs must NOT set truncated:true or drop text-contrast; verify.mjs stdout MUST stay <= 6,500 B,
+      // deduplicate findings into topFindings (count: 256 for small-target), surface text-contrast, and generate
+      // dark + tab overview sheets and flaggedStrips.
       {
-        const boardBtns = Array.from({ length: 32 }, (_, i) => `<button id="sq-${i + 1}" class="sq-btn" type="button">${i + 1}</button>`).join('');
-        const groupedHtml = wrap(
-          ':root{--bg:#ffffff;--fg:#111111;--faint:#e5e5e5;--border:#cbd5e1;--font-body:system-ui,sans-serif;--text-xs:12px}',
-          '*{box-sizing:border-box}body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font-family:var(--font-body)}.board{display:grid;grid-template-columns:repeat(8,28px);gap:4px}.sq-btn{width:24px;height:24px;padding:0;border:1px solid var(--border);background:var(--bg);color:var(--fg);font-size:var(--text-xs)}#colophon-note{color:var(--faint);margin-top:24px}',
-          `<main><h1>Board</h1><div class="board" data-craft-id="board">${boardBtns}</div><footer data-craft-id="colophon"><p id="colophon-note">Colophon low contrast</p></footer></main>`
+        const boardBtns = Array.from({ length: 256 }, (_, i) => `<button id="sq-${i + 1}" data-craft-id="cell-${i + 1}" class="sq-btn" type="button">${i + 1}</button>`).join('');
+        const stressHtml = wrap(
+          ':root{--bg:#ffffff;--fg:#111111;--surface:#f8fafc;--faint:#e5e5e5;--border:#cbd5e1;--accent:#1d4ed8;--accent-on:#ffffff;--font-body:system-ui,sans-serif;--text-xs:12px}[data-theme="dark"]{--bg:#0f172a;--fg:#f1f5f9;--surface:#1e293b;--faint:#1e293b;--border:#334155;--accent:#60a5fa;--accent-on:#0f172a}',
+          '*{box-sizing:border-box}body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font-family:var(--font-body)}.board{display:flex;flex-wrap:wrap;gap:2px;max-width:340px}.sq-btn{width:20px;height:20px;padding:0;border:1px solid var(--border);background:var(--bg);color:var(--fg);font-size:var(--text-xs)}.tabs{display:flex;gap:8px;margin:20px 0}[role="tab"]{min-height:44px;min-width:88px;padding:8px 14px;border:1px solid var(--border);background:var(--surface);color:var(--fg)}[role="tab"][aria-selected="true"]{background:var(--accent);color:var(--accent-on)}[hidden]{display:none !important}.colophon-note{color:var(--faint);margin:6px 0}section{min-height:600px}',
+          `<main>
+             <section><h1>256-Cell Board</h1><div class="board">${boardBtns}</div></section>
+             <section>
+               <div role="tablist" class="tabs">
+                 <button role="tab" id="st1" aria-selected="true" aria-controls="sp1">Live</button>
+                 <button role="tab" id="st2" aria-selected="false" aria-controls="sp2">Archive</button>
+               </div>
+               <div id="sp1" role="tabpanel"><p>Live games view.</p></div>
+               <div id="sp2" role="tabpanel" hidden><p>Archived games view.</p></div>
+             </section>
+             <section>
+               <table style="width:100%;border-collapse:collapse"><thead><tr><th>Board</th><th>Result</th></tr></thead><tbody><tr><td>1</td><td>1-0</td></tr></tbody></table>
+             </section>
+             <footer>
+               <p id="col-1" data-craft-id="colophon-1" class="colophon-note">Colophon contrast 1</p>
+               <p id="col-2" data-craft-id="colophon-2" class="colophon-note">Colophon contrast 2</p>
+               <p id="col-3" data-craft-id="colophon-3" class="colophon-note">Colophon contrast 3</p>
+               <p id="col-4" data-craft-id="colophon-4" class="colophon-note">Colophon contrast 4</p>
+             </footer>
+           </main>
+           <script>const ts=[...document.querySelectorAll('[role=tab]')];const act=b=>{ts.forEach(x=>{const on=x===b;x.setAttribute('aria-selected',String(on));document.getElementById(x.getAttribute('aria-controls')).hidden=!on;});};ts.forEach((b,i)=>{b.onclick=()=>act(b);b.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const n=ts[(i+(e.key==='ArrowRight'?1:-1)+ts.length)%ts.length];n.focus();act(n);}};});</script>`
         );
-        writeFileSync(html, groupedHtml);
-        let rawStdout = '';
-        const origLog = console.log;
-        console.log = v => { rawStdout = v; };
-        let grpStatus;
+        writeFileSync(html, stressHtml);
+        const stressRes = await runVerify();
+        assert.equal(stressRes.status, 1, '256-cell stress page fails with needs-review');
+        assert.equal(stressRes.data.status, 'needs-review', 'per-code cap avoids false incomplete/truncated status');
+        assert.equal(stressRes.data.counts.checkFailures, 0, 'zero checkFailures even with 256 small-target warnings');
+        assert.ok(stressRes.bytes <= VERIFY_STDOUT_BUDGET_BYTES, `stress stdout stays <= 6500 B (got ${stressRes.bytes} B)`);
+        const smallGroup = stressRes.data.topFindings.find(f => f.code === 'small-target' && f.width === 390 && !f.state);
+        assert.ok(smallGroup, 'topFindings groups all 256 distinct-craftId small-target warnings into one group');
+        assert.equal(smallGroup.count, 256, `small-target group reports full count 256 including overflowCounts (got ${smallGroup.count})`);
+        assert.equal(smallGroup.cappedInInspect, 216, 'small-target group reports cappedInInspect: 216');
+        assert.ok(stressRes.data.topFindings.some(f => f.code === 'text-contrast'), 'unique text-contrast findings are NEVER buried by 256 small-target warnings');
+        assert.ok(stressRes.data.overviews?.darkDesktop && existsSync(stressRes.data.overviews.darkDesktop), 'stress run generates overview-dark-1440.png');
+        assert.ok(stressRes.data.overviews?.darkMobile && existsSync(stressRes.data.overviews.darkMobile), 'stress run generates overview-dark-390.png');
+        assert.ok(stressRes.data.overviews?.tabs && existsSync(stressRes.data.overviews.tabs), 'stress run generates overview-tabs.png');
+        assert.ok(Array.isArray(stressRes.data.flaggedStrips) && stressRes.data.flaggedStrips.length > 0, 'stress run computes non-empty flaggedStrips');
+        assert.equal(new Set(stressRes.data.flaggedStrips).size, stressRes.data.flaggedStrips.length, 'flaggedStrips is deduplicated');
+        assert.equal(stressRes.summary.frames.find(f => f.width === 390)?.overflowCounts?.['small-target'], 216, 'summary.json records overflowCounts on 390px frame');
+      }
+
+      // non-local-image error in verify.mjs + images.mjs import end-to-end remediation.
+      {
+        const leakArtDir = join(work, 'img-import-e2e');
+        mkdirSync(leakArtDir, { recursive: true });
+        const leakHtmlPath = join(leakArtDir, 'index.html');
+        const leakCss = ':root{--bg:#ffffff;--fg:#111111;--font-body:system-ui,sans-serif}';
+        const leakStyles = 'body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font-family:var(--font-body)}img{display:block;max-width:100%;height:auto}';
+        writeFileSync(leakHtmlPath, wrap(leakCss, leakStyles, '<main><h1>Photo</h1><img src="/Users/sandbox/.gemini/brain/generated-hero.png" width="320" height="200" alt="Leaked"></main>'));
+        let rawLeak = '', leakData = null;
+        const origLogLeak = console.log;
+        console.log = v => { rawLeak = String(v); leakData = JSON.parse(rawLeak); };
+        let leakStatus;
         try {
-          grpStatus = await verify([html, '--state', state, '--width', '390', '--wait', '0']);
+          leakStatus = await verify([leakHtmlPath, '--state', state, '--width', '1440', '--wait', '0']);
         } finally {
-          console.log = origLog;
+          console.log = origLogLeak;
         }
-        assert.equal(grpStatus, 1, 'board + colophon defects fail verify with needs-review');
-        const grpData = JSON.parse(rawStdout);
-        assert.equal(grpData.status, 'needs-review');
-        assert.ok(Buffer.byteLength(rawStdout, 'utf8') < 16000, `grouped stdout stays compact (got ${Buffer.byteLength(rawStdout, 'utf8')} bytes)`);
-        const boardRevGroup = grpData.unresolvedReviews.find(r => r.code === 'small-target' && r.craftId === 'board');
-        assert.ok(boardRevGroup, 'stdout unresolvedReviews contains grouped small-target for board');
-        assert.equal(boardRevGroup.count, 32, 'stdout unresolvedReviews groups all 32 small-target findings');
-        assert.deepEqual(boardRevGroup.groupedSelectors, ['#sq-1', '#sq-2', '...'], 'groupedSelectors lists first, second, and ellipsis');
-        assert.ok(grpData.unresolvedReviews.some(r => r.code === 'text-contrast' && r.craftId === 'colophon'), 'colophon finding stays visible in stdout unresolvedReviews');
-        const boardDiagGroup = grpData.diagnostics.find(d => d.code === 'small-target' && d.craftId === 'board');
-        assert.equal(boardDiagGroup?.count, 32, 'stdout diagnostics groups all 32 small-target findings');
-        assert.ok(grpData.diagnostics.some(d => d.code === 'text-contrast' && d.craftId === 'colophon'), 'colophon finding stays visible in stdout diagnostics');
-        const diskSummary = JSON.parse(readFileSync(grpData.report, 'utf8'));
-        assert.equal(diskSummary.unresolvedReviews.filter(r => r.code === 'small-target' && r.craftId === 'board').length, 32, 'summary.json on disk preserves all 32 raw unresolvedReviews');
-        assert.equal(diskSummary.diagnostics.filter(d => d.code === 'small-target' && d.craftId === 'board').length, 32, 'summary.json on disk preserves all 32 raw diagnostics');
+        assert.equal(leakStatus, 1, 'non-local-image fails verify.mjs');
+        assert.equal(leakData.status, 'failed');
+        assert.ok(leakData.topFindings.some(f => f.code === 'non-local-image' && f.severity === 'error'), 'non-local-image surfaced in verify topFindings');
+
+        // Use a real PNG screenshot from that verify run as a generated source image, then import via images.mjs import!
+        const srcPng = leakData.frames[0].screenshot;
+        assert.ok(existsSync(srcPng), 'source PNG exists for images.mjs import test');
+        const impCli = spawnSync(process.execPath, [join(skill, 'scripts/images.mjs'), 'import', srcPng, leakArtDir, '--name', '../../Hero Shot!', '--max', '800', '--format', 'jpg', '--source', 'generated'], { encoding: 'utf8' });
+        assert.equal(impCli.status, 0, 'images.mjs import succeeds: ' + impCli.stderr);
+        const relImported = impCli.stdout.trim().split('\n')[0].trim();
+        assert.match(relImported, /^img\/hero-shot\.(?:jpg|png)$/, `sanitized relative path printed (got ${relImported})`);
+        assert.ok(impCli.stdout.trim().split('\n').length <= 3, 'images.mjs import prints crisp 2-3 line summary');
+        const importedAbs = join(leakArtDir, relImported);
+        assert.ok(existsSync(importedAbs), 'imported image exists inside artifact img/');
+        const creditsText = readFileSync(join(leakArtDir, 'img/CREDITS.md'), 'utf8');
+        assert.ok(creditsText.includes(relImported) && creditsText.includes('generated'), 'img/CREDITS.md records provenance');
+
+        writeFileSync(leakHtmlPath, wrap(leakCss, leakStyles, `<main><h1>Photo</h1><img src="${relImported}" width="320" height="200" alt="Imported"></main>`));
+        let fixedData = null;
+        console.log = v => { fixedData = JSON.parse(String(v)); };
+        let fixedStatus;
+        try {
+          fixedStatus = await verify([leakHtmlPath, '--state', state, '--width', '1440', '--wait', '0']);
+        } finally {
+          console.log = origLogLeak;
+        }
+        assert.equal(fixedStatus, 0, 'replacing leaked path with images.mjs import relative path passes verify cleanly: ' + JSON.stringify(fixedData));
       }
 
       // v17.4 P1: verify.mjs --only tokens runs tokens + tokens-dark without inspect/PNGs and exits cleanly.
@@ -1424,7 +1522,7 @@ try {
         assert.equal(tokOnlyRes.data.stage, 'tokens-only');
         assert.equal(tokOnlyRes.data.passed, true);
         assert.equal(tokOnlyRes.data.frames.length, 0, '--only tokens captures 0 render frames');
-        assert.deepEqual(tokOnlyRes.data.checks.map(c => c.name), ['tokens', 'tokens-dark'], '--only tokens runs tokens + tokens-dark only');
+        assert.deepEqual(tokOnlyRes.summary.checks.map(c => c.name), ['tokens', 'tokens-dark'], '--only tokens runs tokens + tokens-dark only');
         assert.equal(tokOnlyRes.data.next, 'Token-only check passed; run full verify.mjs (--width 1440,390 --full) and view final PNGs before delivery.');
         assert.match(tokOnlyRes.data.report, /index-tokens--[^/]+\/summary\.json$/, '--only tokens uses index-tokens-- dir prefix');
 
@@ -1433,7 +1531,7 @@ try {
         const tokOnlyFail = await runVerify(['--only', 'tokens']);
         assert.equal(tokOnlyFail.status, 1, '--only tokens catches dark-theme mutation-no-effect');
         assert.equal(tokOnlyFail.data.passed, false);
-        assert.ok(tokOnlyFail.data.diagnostics.some(d => d.check === 'tokens-dark' && d.code === 'mutation-no-effect'));
+        assert.ok(tokOnlyFail.data.topFindings.some(d => d.check === 'tokens-dark' && d.code === 'mutation-no-effect'));
       }
 
       // v17.5: tab-layout-shift catches stretched/jumping paired stages (with & without data-craft-id),
@@ -1479,12 +1577,13 @@ try {
         assert.equal(shiftFail.status, 1, 'stretched paired board triggers tab-layout-shift: ' + shiftFail.stdout);
         assert.equal(shiftFail.data.status, 'needs-review');
         assert.equal(shiftFail.data.passed, false);
-        assert.ok(shiftFail.data.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.width === 1440 && r.state === 'tab-1' && r.craftId === 'study-board'), 'catches paired study-board height shift on 1440');
-        assert.ok(!shiftFail.data.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.craftId === 'below-footer'), 'does not falsely flag footer strictly below tab section');
-        assert.ok(!shiftFail.data.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.width === 390), 'stacked 390px layout with unchanged top board has no false positive');
+        assert.ok(shiftFail.summary.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.width === 1440 && r.state === 'tab-1' && r.craftId === 'study-board'), 'catches paired study-board height shift on 1440');
+        assert.ok(shiftFail.data.topFindings.some(r => r.code === 'tab-layout-shift' && r.width === 1440 && r.state === 'tab-1'), 'tab-layout-shift surfaced in compact topFindings');
+        assert.ok(!shiftFail.summary.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.craftId === 'below-footer'), 'does not falsely flag footer strictly below tab section');
+        assert.ok(!shiftFail.summary.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.width === 390), 'stacked 390px layout with unchanged top board has no false positive');
 
         // (a2) Valid --resolutions accepts tab-layout-shift cleanly.
-        const shiftItem = shiftFail.data.unresolvedReviews.find(r => r.code === 'tab-layout-shift');
+        const shiftItem = shiftFail.summary.unresolvedReviews.find(r => r.code === 'tab-layout-shift');
         const shiftResPath = join(work, 'tab-shift-resolutions.json');
         writeFileSync(shiftResPath, JSON.stringify({
           version: 1,
@@ -1501,13 +1600,13 @@ try {
         }));
         const shiftWaived = await runVerify(['--resolutions', shiftResPath]);
         assert.equal(shiftWaived.status, 0, 'valid --resolutions accepts tab-layout-shift: ' + shiftWaived.stdout);
-        assert.ok(shiftWaived.data.acceptedReviews.some(r => r.code === 'tab-layout-shift' && r.width === 1440 && r.state === 'tab-1'));
+        assert.ok(shiftWaived.summary.acceptedReviews.some(r => r.code === 'tab-layout-shift' && r.width === 1440 && r.state === 'tab-1'));
 
         // (b) Paired sibling WITHOUT data-craft-id is still caught via flex/grid sibling detection.
         writeFileSync(html, tabShiftBase('stretch', 'space-between', false, false));
         const noIdShift = await runVerify();
         assert.equal(noIdShift.status, 1, 'paired sibling without data-craft-id still triggers tab-layout-shift');
-        assert.ok(noIdShift.data.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.width === 1440 && r.state === 'tab-1'), 'catches paired sibling without data-craft-id');
+        assert.ok(noIdShift.summary.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.width === 1440 && r.state === 'tab-1'), 'catches paired sibling without data-craft-id');
 
         // (c) Fixed with align-items: start + justify-content: flex-start -> passes cleanly on both 1440 and 390 even though footer below shifts.
         writeFileSync(html, tabShiftBase('start', 'flex-start', true, false));
@@ -1520,7 +1619,195 @@ try {
         writeFileSync(html, tabShiftBase('start', 'flex-start', true, true));
         const tablistJump = await runVerify();
         assert.equal(tablistJump.status, 1, 'jumping [role="tablist"] triggers tab-layout-shift: ' + tablistJump.stdout);
-        assert.ok(tablistJump.data.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.craftId === 'study-tabs'), 'catches jumping tablist');
+        assert.ok(tablistJump.summary.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.craftId === 'study-tabs'), 'catches jumping tablist');
+
+        // (e) R1-B1 regression: shorter first tab + taller second tab must NOT falsely flag a two-column card strictly below the tab section.
+        const b1BelowCardHtml = wrap(
+          ':root{--bg:#f5f2ea;--fg:#111412;--surface:#ffffff;--surface-2:#ece7dc;--border:#cfc8ba;--accent:#1f4f38;--accent-on:#ffffff;--font-body:system-ui,sans-serif;--text-hero:40px;--text-body:16px;--space-4:16px;--space-6:24px}',
+          `*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-body)}
+           main{padding:32px;max-width:1200px;margin:0 auto}h1{font-size:var(--text-hero);margin:0 0 16px}
+           .spread{display:grid;grid-template-columns:360px 1fr;gap:var(--space-6);align-items:start}
+           @media (max-width:768px){.spread,.below-grid{grid-template-columns:1fr}}
+           .board{background:var(--surface);border:1px solid var(--border);padding:var(--space-4);height:320px}
+           .sheet{background:var(--surface);border:1px solid var(--border);padding:var(--space-4)}
+           .tabs{display:flex;gap:8px;margin-bottom:12px}[role="tab"]{min-height:44px;min-width:96px;padding:8px 16px;border:1px solid var(--border);background:var(--surface-2);color:var(--fg)}
+           [role="tab"][aria-selected="true"]{background:var(--accent);color:var(--accent-on);border-color:var(--accent)}
+           .p-short{min-height:90px}.p-tall{min-height:520px}[hidden]{display:none !important}
+           .below-grid{display:grid;grid-template-columns:1fr 1fr;gap:var(--space-6);margin-top:24px}
+           .below-card{background:var(--surface);border:1px solid var(--border);padding:var(--space-4);min-height:180px}`,
+          `<main>
+             <h1>Growth Below Probe</h1>
+             <section class="spread" data-craft-id="top-spread">
+               <div class="board" data-craft-id="fixed-board"><p>Fixed board</p></div>
+               <div class="sheet" data-craft-id="growing-sheet">
+                 <div role="tablist" class="tabs"><button type="button" role="tab" id="b1-t1" aria-selected="true" aria-controls="b1-p1">Short</button><button type="button" role="tab" id="b1-t2" aria-selected="false" aria-controls="b1-p2">Tall</button></div>
+                 <div id="b1-p1" role="tabpanel" class="p-short"><p>Short initial panel.</p></div>
+                 <div id="b1-p2" role="tabpanel" class="p-tall" hidden><p>Tall second panel that pushes content below down.</p></div>
+               </div>
+             </section>
+             <section class="below-grid">
+               <article class="below-card" data-craft-id="below-left-card"><h2>Below Left</h2><p>Legitimately shifts down in normal flow.</p></article>
+               <article class="below-card" data-craft-id="below-right-card"><h2>Below Right</h2><p>Legitimately shifts down in normal flow.</p></article>
+             </section>
+           </main>
+           <script>const ts=[...document.querySelectorAll('[role=tab]')];const act=b=>{ts.forEach(x=>{const on=x===b;x.setAttribute('aria-selected',String(on));document.getElementById(x.getAttribute('aria-controls')).hidden=!on;});};ts.forEach((b,i)=>{b.onclick=()=>act(b);b.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const n=ts[(i+(e.key==='ArrowRight'?1:-1)+ts.length)%ts.length];n.focus();act(n);}};});</script>`
+        );
+        writeFileSync(html, b1BelowCardHtml);
+        const b1Res = await runVerify();
+        assert.equal(b1Res.status, 0, 'R1-B1: below-left-card strictly below expanding tab panel must not trigger tab-layout-shift: ' + b1Res.stdout);
+
+        // (f) R1-B2 regression: outer <section class="tabs" data-tabs> wrapping both tab-bar and tabpanels must not be misclassified as tablist.
+        const b2WrapperHtml = wrap(
+          ':root{--bg:#f5f2ea;--fg:#111412;--surface:#ffffff;--surface-2:#ece7dc;--border:#cfc8ba;--accent:#1f4f38;--accent-on:#ffffff;--font-body:system-ui,sans-serif;--text-hero:40px;--text-body:16px;--space-4:16px}',
+          `*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-body)}
+           main{padding:32px;max-width:960px;margin:0 auto}h1{font-size:var(--text-hero);margin:0 0 16px}
+           .tabs{background:var(--surface);border:1px solid var(--border);padding:var(--space-4)}
+           .tab-bar{display:flex;gap:8px;margin-bottom:12px}
+           .tab-bar button{min-height:44px;min-width:96px;padding:8px 16px;border:1px solid var(--border);background:var(--surface-2);color:var(--fg)}
+           .tab-bar button[aria-selected="true"]{background:var(--accent);color:var(--accent-on);border-color:var(--accent)}
+           .wp1{min-height:360px}.wp2{min-height:140px}[hidden]{display:none !important}`,
+          `<main>
+             <h1>Wrapper Tabs Probe</h1>
+             <section class="tabs" data-tabs data-craft-id="tabs-widget">
+               <div class="tab-bar"><button type="button" id="w1" aria-selected="true" aria-controls="wp1">Overview</button><button type="button" id="w2" aria-selected="false" aria-controls="wp2">Specs</button></div>
+               <div id="wp1" role="tabpanel" class="wp1"><p>Tall overview content.</p></div>
+               <div id="wp2" role="tabpanel" class="wp2" hidden><p>Compact specs content.</p></div>
+             </section>
+           </main>
+           <script>const bs=[...document.querySelectorAll('.tab-bar button')];bs.forEach(b=>b.onclick=()=>bs.forEach(x=>{const on=x===b;x.setAttribute('aria-selected',String(on));document.getElementById(x.getAttribute('aria-controls')).hidden=!on;}));</script>`
+        );
+        writeFileSync(html, b2WrapperHtml);
+        const b2Res = await runVerify();
+        assert.equal(b2Res.status, 0, 'R1-B2: outer .tabs/[data-tabs] wrapper containing tabpanels must not trigger tab-layout-shift: ' + b2Res.stdout);
+
+        // (g) R1-B3 regression: full-width [role="tablist"] ABOVE a stretched 2-col board + tabpanel spread still catches board height shift.
+        const b3WideTablistHtml = wrap(
+          ':root{--bg:#f5f2ea;--fg:#111412;--surface:#ffffff;--surface-2:#ece7dc;--border:#cfc8ba;--accent:#1f4f38;--accent-on:#ffffff;--font-body:system-ui,sans-serif;--text-hero:40px;--text-body:16px;--space-4:16px;--space-6:24px}',
+          `*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-body)}
+           main{padding:32px;max-width:1200px;margin:0 auto}h1{font-size:var(--text-hero);margin:0 0 16px}
+           .wide-tabs{display:flex;gap:8px;width:100%;margin-bottom:16px}[role="tab"]{min-height:44px;min-width:96px;padding:8px 16px;border:1px solid var(--border);background:var(--surface-2);color:var(--fg)}
+           [role="tab"][aria-selected="true"]{background:var(--accent);color:var(--accent-on);border-color:var(--accent)}
+           .study-body{display:grid;grid-template-columns:360px 1fr;gap:var(--space-6);align-items:stretch}
+           @media (max-width:768px){.study-body{grid-template-columns:1fr}}
+           .board{background:var(--surface);border:1px solid var(--border);padding:var(--space-4);display:flex;flex-direction:column;justify-content:space-between}
+           .p-a{min-height:420px;background:var(--surface);border:1px solid var(--border);padding:var(--space-4)}
+           .p-b{min-height:140px;background:var(--surface);border:1px solid var(--border);padding:var(--space-4)}[hidden]{display:none !important}`,
+          `<main>
+             <h1>Wide Tablist Probe</h1>
+             <section>
+               <div role="tablist" class="wide-tabs"><button type="button" role="tab" id="b3-t1" aria-selected="true" aria-controls="b3-p1">Main</button><button type="button" role="tab" id="b3-t2" aria-selected="false" aria-controls="b3-p2">Short</button></div>
+               <div class="study-body">
+                 <div class="board" data-craft-id="study-board"><p>Board stage</p><p>Status</p></div>
+                 <div id="b3-p1" role="tabpanel" class="p-a"><p>Tall main panel.</p></div>
+                 <div id="b3-p2" role="tabpanel" class="p-b" hidden><p>Short panel.</p></div>
+               </div>
+             </section>
+           </main>
+           <script>const ts=[...document.querySelectorAll('[role=tab]')];const act=b=>{ts.forEach(x=>{const on=x===b;x.setAttribute('aria-selected',String(on));document.getElementById(x.getAttribute('aria-controls')).hidden=!on;});};ts.forEach((b,i)=>{b.onclick=()=>act(b);b.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const n=ts[(i+(e.key==='ArrowRight'?1:-1)+ts.length)%ts.length];n.focus();act(n);}};});</script>`
+        );
+        writeFileSync(html, b3WideTablistHtml);
+        const b3Res = await runVerify();
+        assert.equal(b3Res.status, 1, 'R1-B3: wide tablist above stretched board+tabpanel spread must catch tab-layout-shift');
+        assert.ok(b3Res.summary.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.width === 1440 && r.craftId === 'study-board'), 'R1-B3 catches study-board shift');
+
+        // (h) R1-B4 regression: paired board WITHOUT data-craft-id is still caught when tablist shares a flex toolbar with a Reset button.
+        const b4ToolbarHtml = wrap(
+          ':root{--bg:#f5f2ea;--fg:#111412;--surface:#ffffff;--surface-2:#ece7dc;--border:#cfc8ba;--accent:#1f4f38;--accent-on:#ffffff;--font-body:system-ui,sans-serif;--text-hero:40px;--text-body:16px;--space-4:16px;--space-6:24px}',
+          `*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-body)}
+           main{padding:32px;max-width:1200px;margin:0 auto}h1{font-size:var(--text-hero);margin:0 0 16px}
+           .spread{display:grid;grid-template-columns:360px 1fr;gap:var(--space-6);align-items:stretch}
+           @media (max-width:768px){.spread{grid-template-columns:1fr}}
+           .board{background:var(--surface);border:1px solid var(--border);padding:var(--space-4);display:flex;flex-direction:column;justify-content:space-between}
+           .sheet{background:var(--surface);border:1px solid var(--border);padding:var(--space-4)}
+           .sheet-hdr{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
+           .tabs{display:flex;gap:8px}[role="tab"],.reset-btn{min-height:44px;min-width:72px;padding:8px 14px;border:1px solid var(--border);background:var(--surface-2);color:var(--fg)}
+           [role="tab"][aria-selected="true"]{background:var(--accent);color:var(--accent-on);border-color:var(--accent)}
+           .p-a{min-height:420px}.p-b{min-height:140px}[hidden]{display:none !important}`,
+          `<main>
+             <h1>Flex Toolbar Probe</h1>
+             <section class="spread">
+               <div class="board"><p>Unlabelled board stage</p><p>Status</p></div>
+               <div class="sheet">
+                 <div class="sheet-hdr">
+                   <div role="tablist" class="tabs"><button type="button" role="tab" id="b4-t1" aria-selected="true" aria-controls="b4-p1">Main</button><button type="button" role="tab" id="b4-t2" aria-selected="false" aria-controls="b4-p2">Short</button></div>
+                   <button type="button" class="reset-btn">Reset</button>
+                 </div>
+                 <div id="b4-p1" role="tabpanel" class="p-a"><p>Tall main panel.</p></div>
+                 <div id="b4-p2" role="tabpanel" class="p-b" hidden><p>Short panel.</p></div>
+               </div>
+             </section>
+           </main>
+           <script>const ts=[...document.querySelectorAll('[role=tab]')];const act=b=>{ts.forEach(x=>{const on=x===b;x.setAttribute('aria-selected',String(on));document.getElementById(x.getAttribute('aria-controls')).hidden=!on;});};ts.forEach((b,i)=>{b.onclick=()=>act(b);b.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const n=ts[(i+(e.key==='ArrowRight'?1:-1)+ts.length)%ts.length];n.focus();act(n);}};});</script>`
+        );
+        writeFileSync(html, b4ToolbarHtml);
+        const b4Res = await runVerify();
+        assert.equal(b4Res.status, 1, 'R1-B4: paired board without data-craft-id beside flex toolbar must still catch tab-layout-shift');
+        assert.ok(b4Res.summary.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.width === 1440 && r.state === 'tab-1'), 'R1-B4 catches unlabelled .board shift');
+
+        // (i) Pruned flaggedStrips + verifyWithRunner real spawnSync parity (dark + tabs + multi-width overviews + full tokens --out).
+        const cleanTallTabsHtml = wrap(
+          ':root{--bg:#f5f2ea;--fg:#111412;--surface:#ffffff;--border:#cfc8ba;--accent:#1f4f38;--accent-on:#ffffff;--font-body:system-ui,sans-serif;--text-hero:44px;--text-body:16px;--space-4:16px;--space-6:24px}[data-theme="dark"]{--bg:#121413;--fg:#f2efe8;--surface:#1b1f1d;--border:#343b37;--accent:#66c295;--accent-on:#0b130f}',
+          `*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-body)}
+           header,section{padding:var(--space-6);max-width:1120px;margin:0 auto}
+           .hero{min-height:920px;display:flex;flex-direction:column;justify-content:center;gap:var(--space-4)}
+           h1{font-size:var(--text-hero);margin:0}
+           .tabs{display:flex;gap:8px;margin-bottom:var(--space-4)}
+           [role="tab"]{min-height:44px;min-width:96px;padding:8px 16px;border:1px solid var(--border);background:var(--surface);color:var(--fg)}
+           [role="tab"][aria-selected="true"]{background:var(--accent);color:var(--accent-on);border-color:var(--accent)}
+           [role="tabpanel"]{min-height:220px;padding:var(--space-4);border:1px solid var(--border);background:var(--surface)}
+           [hidden]{display:none !important}
+           .specs{min-height:640px}table{width:100%;border-collapse:collapse}th,td{padding:8px;border-bottom:1px solid var(--border);text-align:left}`,
+          `<main>
+             <section class="hero">
+               <h1>Pruned Flagged Strips & Runner Parity</h1>
+               <p>Clean multi-section page with opening hero, interactive tabs, dark mode, and a lower spec table.</p>
+               <svg width="240" height="90" viewBox="0 0 240 90" role="img" aria-label="Hero waveform"><rect x="4" y="4" width="232" height="82" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 45 Q60 10 120 45 T228 45" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+             </section>
+             <section>
+               <div role="tablist" class="tabs"><button type="button" role="tab" id="pt-1" aria-selected="true" aria-controls="pp-1">Acoustic</button><button type="button" role="tab" id="pt-2" aria-selected="false" aria-controls="pp-2">Materials</button></div>
+               <div id="pp-1" role="tabpanel"><p>Measured RT60 across 125 Hz to 4 kHz octave bands.</p></div>
+               <div id="pp-2" role="tabpanel" hidden><p>Quarter-sawn Douglas fir slats over mineral wool backing.</p></div>
+             </section>
+             <section class="specs">
+               <h2>Specifications</h2>
+               <table><thead><tr><th>Band</th><th>Target</th></tr></thead><tbody><tr><td>250 Hz</td><td>0.65 s</td></tr><tr><td>1 kHz</td><td>0.58 s</td></tr></tbody></table>
+             </section>
+           </main>
+           <script>const ts=[...document.querySelectorAll('[role=tab]')];const act=b=>{ts.forEach(x=>{const on=x===b;x.setAttribute('aria-selected',String(on));document.getElementById(x.getAttribute('aria-controls')).hidden=!on;});};ts.forEach((b,i)=>{b.onclick=()=>act(b);b.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const n=ts[(i+(e.key==='ArrowRight'?1:-1)+ts.length)%ts.length];n.focus();act(n);}};});</script>`
+        );
+        writeFileSync(html, cleanTallTabsHtml);
+        const cleanTallRes = await runVerify();
+        assert.equal(cleanTallRes.status, 0, 'clean tall dark+tabs page passes: ' + cleanTallRes.stdout);
+        assert.equal(cleanTallRes.data.clean, true);
+        assert.ok(cleanTallRes.data.flaggedStrips.every(p => !/frame-(?:1440|390)-s1\.png$/.test(p)), `flaggedStrips excludes mandatory opening strips s1 (got ${JSON.stringify(cleanTallRes.data.flaggedStrips)})`);
+        assert.ok(cleanTallRes.data.flaggedStrips.every(p => !/state-tab-/.test(p) && !/frame-dark-/.test(p)), `flaggedStrips does not re-flag clean tab/dark state strips (got ${JSON.stringify(cleanTallRes.data.flaggedStrips)})`);
+        assert.ok(cleanTallRes.data.flaggedStrips.some(p => /frame-(?:1440|390)-s[2-9]\d*\.png$/.test(p)), 'flaggedStrips still flags lower primary table strip');
+        assert.ok(cleanTallRes.data.overviews?.desktop && existsSync(cleanTallRes.data.overviews.desktop), 'in-process overview-1440 exists');
+        assert.ok(cleanTallRes.data.overviews?.mobile && existsSync(cleanTallRes.data.overviews.mobile), 'in-process overview-390 exists');
+        assert.ok(cleanTallRes.data.overviews?.darkDesktop && existsSync(cleanTallRes.data.overviews.darkDesktop), 'in-process overview-dark-1440 exists');
+        assert.ok(cleanTallRes.data.overviews?.darkMobile && existsSync(cleanTallRes.data.overviews.darkMobile), 'in-process overview-dark-390 exists');
+        assert.ok(cleanTallRes.data.overviews?.tabs && existsSync(cleanTallRes.data.overviews.tabs), 'in-process overview-tabs exists');
+
+        // Real spawnSync verifyWithRunner parity: produces ALL overviews (1440, 390, dark-1440, dark-390, tabs) & full tokens.json via --out.
+        let syncRaw = '', syncOut = null;
+        const origLogSync = console.log;
+        console.log = v => { syncRaw = String(v); syncOut = JSON.parse(syncRaw); };
+        let syncStatus;
+        try {
+          syncStatus = verify([html, '--state', state, '--width', '1440,390', '--wait', '0'], spawnSync);
+        } finally {
+          console.log = origLogSync;
+        }
+        assert.equal(syncStatus, 0, 'verifyWithRunner(spawnSync) passes cleanly: ' + syncRaw);
+        assert.ok(Buffer.byteLength(syncRaw, 'utf8') <= VERIFY_STDOUT_BUDGET_BYTES, 'verifyWithRunner stdout <= 6500 B');
+        assert.ok(syncOut.overviews?.desktop && existsSync(syncOut.overviews.desktop), 'verifyWithRunner renders overview-1440.png');
+        assert.ok(syncOut.overviews?.mobile && existsSync(syncOut.overviews.mobile), 'verifyWithRunner renders overview-390.png');
+        assert.ok(syncOut.overviews?.darkDesktop && existsSync(syncOut.overviews.darkDesktop), 'verifyWithRunner renders overview-dark-1440.png');
+        assert.ok(syncOut.overviews?.darkMobile && existsSync(syncOut.overviews.darkMobile), 'verifyWithRunner renders overview-dark-390.png');
+        assert.ok(syncOut.overviews?.tabs && existsSync(syncOut.overviews.tabs), 'verifyWithRunner renders overview-tabs.png');
+        const syncDiskTokens = JSON.parse(readFileSync(join(dirname(syncOut.report), 'tokens.json'), 'utf8'));
+        assert.equal(syncDiskTokens.truncatedStdout, undefined, 'verifyWithRunner writes full uncapped tokens.json via --out');
+        assert.ok(Array.isArray(syncDiskTokens.frames) && syncDiskTokens.frames.length === 2, 'verifyWithRunner tokens.json keeps full frames array');
       }
     } finally {
       await sharedBrowser.close();
@@ -1641,6 +1928,39 @@ try {
     assert.equal(directShifts[0].craftId, 'study-board');
     assert.equal(directShifts[0].evidence.dHeight, -80);
 
+    // R1-N1: standalone button[data-tab] outside two tablists uses tabButtons zone so tablists strictly below do not false-positive.
+    const n1Base = {
+      regionRects: {
+        scroll: { x: 0, y: 0 },
+        tablists: [
+          { selector: '#tl-top', craftId: 'tl-top', x: 40, y: 100, width: 300, height: 44, fixedOrSticky: false, tabSelectors: ['#a1', '#a2'], panelIds: ['pa1'] },
+          { selector: '#tl-bot', craftId: 'tl-bot', x: 40, y: 700, width: 300, height: 44, fixedOrSticky: false, tabSelectors: ['#b1', '#b2'], panelIds: ['pb1'] },
+        ],
+        tabButtons: [
+          { selector: '#standalone-tab', x: 40, y: 300, width: 120, height: 44, panelIds: ['ps1'] },
+        ],
+        tabpanels: [
+          { id: 'ps1', selector: '#ps1', craftId: null, x: 40, y: 360, width: 400, height: 180 },
+        ],
+        anchors: [],
+      },
+    };
+    const n1After = {
+      regionRects: {
+        scroll: { x: 0, y: 0 },
+        tablists: [
+          { selector: '#tl-top', craftId: 'tl-top', x: 40, y: 100, width: 300, height: 44, fixedOrSticky: false, tabSelectors: ['#a1', '#a2'], panelIds: ['pa1'] },
+          { selector: '#tl-bot', craftId: 'tl-bot', x: 40, y: 820, width: 300, height: 44, fixedOrSticky: false, tabSelectors: ['#b1', '#b2'], panelIds: ['pb1'] },
+        ],
+        tabButtons: n1Base.regionRects.tabButtons,
+        tabpanels: [
+          { id: 'ps1', selector: '#ps1', craftId: null, x: 40, y: 360, width: 400, height: 300 },
+        ],
+        anchors: [],
+      },
+    };
+    assert.deepEqual(detectTabLayoutShifts(n1Base, n1After, { tabSelector: '#standalone-tab', stateLabel: 'tab-1', width: 1440 }), [], 'R1-N1: lower tablist below standalone button[data-tab] is not flagged');
+
     // Verify verifyWithRunner parity on injected mock runner.
     let runnerOut = null;
     const origLog = console.log;
@@ -1685,7 +2005,131 @@ try {
     }
     assert.equal(runnerExit, 1, 'verifyWithRunner catches tab-layout-shift with exit 1');
     assert.equal(runnerOut.status, 'needs-review');
-    assert.ok(runnerOut.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.craftId === 'study-board' && r.state === 'tab-1'));
+    assert.ok(runnerOut.topFindings.some(r => r.code === 'tab-layout-shift' && r.craftId === 'study-board' && r.state === 'tab-1'));
+    const runnerDisk = JSON.parse(readFileSync(runnerOut.report, 'utf8'));
+    assert.ok(runnerDisk.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.craftId === 'study-board' && r.state === 'tab-1'));
+  }
+
+  // Non-browser: tokens.mjs check --out compact stdout (<= 1 KB) & uncapped stdout cap (<= 7.5 KB).
+  {
+    const tokScript = join(skill, 'scripts/tokens.mjs');
+    const manyVars = Array.from({ length: 120 }, (_, i) => `--t-${i}: #${(0x100000 + i * 257).toString(16)};`).join('');
+    const manyRules = Array.from({ length: 120 }, (_, i) => `.u${i}{color:#${(0x200000 + i * 257).toString(16)}}`).join('');
+    const bigTokHtml = join(work, 'big-tokens.html');
+    writeFileSync(bigTokHtml, wrap(`:root{${manyVars}}`, manyRules, '<main><h1>Big tokens</h1></main>'));
+    const noBrowserEnv = { ...process.env, CHROME_PATH: join(work, 'no-browser-here') };
+
+    const outJson = join(work, 'tokens-report.json');
+    const rJsonOut = spawnSync(process.execPath, [tokScript, 'check', bigTokHtml, '--strict', '--json', '--out', outJson], { encoding: 'utf8', env: noBrowserEnv });
+    assert.equal(rJsonOut.status, 1, 'tokens check --json --out exits 1 on warnings');
+    assert.ok(Buffer.byteLength(rJsonOut.stdout, 'utf8') <= 1024, `tokens check --json --out stdout <= 1 KB (got ${Buffer.byteLength(rJsonOut.stdout, 'utf8')} B)`);
+    const summaryJsonOut = JSON.parse(rJsonOut.stdout);
+    assert.equal(summaryJsonOut.report, outJson);
+    const fullDiskJson = JSON.parse(readFileSync(outJson, 'utf8'));
+    assert.ok(fullDiskJson.findings.length >= 120, `full JSON on disk keeps all findings (${fullDiskJson.findings.length})`);
+    assert.ok(readFileSync(outJson, 'utf8').length > 10000, 'full JSON on disk exceeds 10 KB while stdout stayed <= 1 KB');
+
+    const outTxt = join(work, 'tokens-report.txt');
+    const rTxtOut = spawnSync(process.execPath, [tokScript, 'check', bigTokHtml, '--strict', '--out', outTxt], { encoding: 'utf8', env: noBrowserEnv });
+    assert.equal(rTxtOut.status, 1, 'tokens check --out exits 1 on warnings');
+    assert.ok(Buffer.byteLength(rTxtOut.stdout, 'utf8') <= 1024, `tokens check --out text stdout <= 1 KB (got ${Buffer.byteLength(rTxtOut.stdout, 'utf8')} B)`);
+    assert.ok(readFileSync(outTxt, 'utf8').length > 7500, 'full text report written to disk');
+
+    const rJsonCap = spawnSync(process.execPath, [tokScript, 'check', bigTokHtml, '--strict', '--json'], { encoding: 'utf8', env: noBrowserEnv });
+    assert.equal(rJsonCap.status, 1);
+    assert.ok(Buffer.byteLength(rJsonCap.stdout, 'utf8') <= 7500, `uncapped tokens check --json stays <= 7500 B (got ${Buffer.byteLength(rJsonCap.stdout, 'utf8')} B)`);
+    const cappedParsed = JSON.parse(rJsonCap.stdout);
+    assert.equal(cappedParsed.truncatedStdout, true, 'oversized tokens check --json sets truncatedStdout: true');
+    assert.ok(cappedParsed.findings.some(f => f.code === 'literal') && cappedParsed.findings.some(f => f.code === 'unused-token'), 'capped JSON keeps all unique warning codes');
+
+    const rTxtCap = spawnSync(process.execPath, [tokScript, 'check', bigTokHtml, '--strict'], { encoding: 'utf8', env: noBrowserEnv });
+    assert.equal(rTxtCap.status, 1);
+    assert.ok(Buffer.byteLength(rTxtCap.stdout, 'utf8') <= 7500, `uncapped tokens check text stays <= 7500 B (got ${Buffer.byteLength(rTxtCap.stdout, 'utf8')} B)`);
+    assert.match(rTxtCap.stdout, /--out/, 'capped text output hints --out');
+
+    // Ultra-long (>260-char) --out path stays strictly <= 1024 B and valid JSON / compact text.
+    const deepDir = join(work, 'a'.repeat(70), 'b'.repeat(70), 'c'.repeat(70), 'd'.repeat(70));
+    mkdirSync(deepDir, { recursive: true });
+    const longOutJson = join(deepDir, 'tokens-ultra-long-report.json');
+    assert.ok(longOutJson.length > 280, `longOutJson length ${longOutJson.length} > 280`);
+    const rLongJson = spawnSync(process.execPath, [tokScript, 'check', bigTokHtml, '--strict', '--json', '--out', longOutJson], { encoding: 'utf8', env: noBrowserEnv });
+    assert.equal(rLongJson.status, 1);
+    assert.ok(Buffer.byteLength(rLongJson.stdout, 'utf8') <= 1024, `ultra-long --out JSON stays <= 1024 B (got ${Buffer.byteLength(rLongJson.stdout, 'utf8')} B)`);
+    assert.doesNotThrow(() => JSON.parse(rLongJson.stdout), 'ultra-long --out JSON is valid JSON');
+    const longOutTxt = join(deepDir, 'tokens-ultra-long-report.txt');
+    const rLongTxt = spawnSync(process.execPath, [tokScript, 'check', bigTokHtml, '--strict', '--out', longOutTxt], { encoding: 'utf8', env: noBrowserEnv });
+    assert.equal(rLongTxt.status, 1);
+    assert.ok(Buffer.byteLength(rLongTxt.stdout, 'utf8') <= 1024, `ultra-long --out text stays <= 1024 B (got ${Buffer.byteLength(rLongTxt.stdout, 'utf8')} B)`);
+
+    // Extreme-path (>320-char) verify fitStdoutPayload fallback stays strictly <= 6500 B and valid JSON.
+    const longBase = '/very-deep-workspace/' + 'segment-'.repeat(42);
+    const extremePayload = {
+      schemaVersion: 2,
+      stage: 'full',
+      source: `${longBase}index.html`,
+      sourceSha256: 'a'.repeat(64),
+      report: `${longBase}.craft-verification/index--123456/summary.json`,
+      status: 'failed',
+      passed: false,
+      technicalPassed: false,
+      reviewResolved: false,
+      clean: false,
+      counts: { tokenWarnings: 12, renderErrors: 5, renderReviews: 8, unresolvedReviews: 8, checkFailures: 0 },
+      overview: `${longBase}overview-1440.png`,
+      overviewMobile: `${longBase}overview-390.png`,
+      overviews: {
+        desktop: `${longBase}overview-1440.png`,
+        mobile: `${longBase}overview-390.png`,
+        darkDesktop: `${longBase}overview-dark-1440.png`,
+        darkMobile: `${longBase}overview-dark-390.png`,
+        tabs: `${longBase}overview-tabs.png`,
+      },
+      flaggedStrips: Array.from({ length: 14 }, (_, i) => `${longBase}frame-1440-s${i + 2}.png`),
+      frames: [1440, 1280, 1024, 768, 390].map(w => ({
+        width: w, height: 900, documentHeight: 6400,
+        screenshot: `${longBase}frame-${w}.png`,
+        overview: `${longBase}overview-${w}.png`,
+        stripCount: 8, firstStrip: `${longBase}frame-${w}-s1.png`,
+        errors: 1, review: 2, advisory: 1,
+      })),
+      topFindings: Array.from({ length: 8 }, (_, i) => ({
+        severity: 'error', code: `code-${i}`, width: 1440, count: 5,
+        selectors: [`${'#el-' + 'x'.repeat(80)}-${i}`],
+        message: 'A'.repeat(180),
+        repair: 'R'.repeat(180),
+      })),
+      compositionSummary: 'C'.repeat(300),
+      next: 'N'.repeat(600),
+      repeatCommand: `node '${longBase}verify.mjs' '${longBase}index.html' '--state' '${longBase}.craft-guide.json' '--stage' 'full'`,
+    };
+    const fittedExtreme = fitStdoutPayload(extremePayload, VERIFY_STDOUT_BUDGET_BYTES);
+    assert.ok(Buffer.byteLength(fittedExtreme, 'utf8') <= VERIFY_STDOUT_BUDGET_BYTES, `extreme >320-char base path verify stdout stays <= 6500 B (got ${Buffer.byteLength(fittedExtreme, 'utf8')} B)`);
+    const parsedExtreme = JSON.parse(fittedExtreme);
+    assert.equal(parsedExtreme.status, 'failed');
+    assert.equal(parsedExtreme.counts.renderErrors, 5);
+  }
+
+  // Non-browser: images.mjs --help / -h exits 0 cleanly + import unit tests.
+  {
+    const imgScript = join(skill, 'scripts/images.mjs');
+    for (const flag of ['--help', '-h', 'help']) {
+      const helpRes = spawnSync(process.execPath, [imgScript, flag], { encoding: 'utf8' });
+      assert.equal(helpRes.status, 0, `images.mjs ${flag} exits 0: ${helpRes.stderr}`);
+      assert.match(helpRes.stdout, /images\.mjs import/i, `images.mjs ${flag} prints usage`);
+    }
+    assert.equal(sanitizeImageStem('../../etc/My Hero!!.png'), 'my-hero', 'sanitizeImageStem strips traversal and punctuation');
+    const unitImgDir = join(work, 'img-import-unit');
+    mkdirSync(unitImgDir, { recursive: true });
+    const srcSvg = join(work, 'sample-hero.svg');
+    writeFileSync(srcSvg, '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#12211c"/></svg>');
+    const res1 = importImage(srcSvg, unitImgDir, { nameFlag: '../Hero Banner', format: 'jpg', source: 'generated', silent: true });
+    assert.equal(res1.relativePath, 'img/hero-banner.svg', 'SVG keeps .svg extension');
+    assert.ok(existsSync(res1.path));
+    const res2 = importImage(srcSvg, unitImgDir, { nameFlag: 'hero-banner', format: 'jpg', source: 'brand', silent: true });
+    assert.equal(res2.relativePath, 'img/hero-banner.svg');
+    const credits = readFileSync(join(unitImgDir, 'img/CREDITS.md'), 'utf8');
+    assert.equal(credits.split('\n').filter(l => l.includes('`img/hero-banner.svg`')).length, 1, 're-importing same stem updates CREDITS.md without duplicating lines');
+    assert.ok(credits.includes('(brand)'), 'updated CREDITS.md reflects latest provenance');
   }
 
   // Non-browser: validatePlan rejects tools.*.status='unavailable' when evidence only says "not needed" / "не нужна".

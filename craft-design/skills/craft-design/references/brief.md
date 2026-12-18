@@ -1,77 +1,47 @@
 # Clarifying a brief
 
-The charter's Clarification section decides whether to ask at all. When you do:
-one call, 1–3 questions (at most 4), one decision each, the most decisive first,
-in the user's language. Then end the turn. The answers are locked and never
-asked again; a second round only when an answer opens a question you could not
-have asked before, or the user asks for more. When the host cannot ask or the
-user said not to, decide, build and state the assumptions in one line.
+## One-ask question discipline
 
-## Questions come from the material
+Clarifying questions cost a turn — spend them only when they genuinely change the artifact.
 
-Each question names what you read (the brief, the attached page, the project's
-code) and the gap or tension in it, so that only someone who read the brief
-could have asked it. Never ask what the chat, the project, the chosen entry, the
-design system or a reference already settles; default what the setting implies
-and say so in the assumptions. Stock questions (audience? platform? how many
-screens?) are for an empty brief only.
+- **When to ask:** ask at most **one round** of `1–4` brief-specific, orthogonal choices **only when `>= 2` result-changing decisions are genuinely open** (subject/purpose, structural format, primary workflow, or missing brand/content source).
+- **When to build immediately:** when fewer than 2 major axes are open, the brief is self-sufficient, the user says "just build", the task is a local revision, or the run is headless — decide cleanly, state your assumptions in **1 line**, and start building.
+- **Lock answers:** never re-ask settled decisions. A second round is valid only if an answer reveals a brand-new contradiction you could not have asked earlier, or if the user explicitly asks to explore further.
 
-The options are the real work: 2–4 concrete directions for this piece ("lead
-with the schedule", not "informational"), each differing on an axis you can
-name, never shades of one idea, labelled in the user's words in a few words.
-Your pick comes first, marked "(Recommended)"; no recommendation on questions
-of fact. No "Other" or "you decide" option: the host adds "Other" itself, and
-what the user leaves to you, you decide. Look and feel are never a question in
-words: when the look is open, the directions file (charter, Directions instead
-of a question about look) is the question, and the questions of fact travel in
-the same turn.
+## Ground every question in the material
 
-Example, for "a page with our schedule" from a climbing gym whose PDF timetable
-you read:
+Every question must quote or reference concrete facts you already read (the brief, attached files, workspace code, or brand assets) so only someone who read the material could ask it.
 
-- "The timetable lists about 40 sessions a week across three rooms. What should
-  the page lead with?" — Today's sessions by time (Recommended) / The whole week
-  as a grid by room / Courses for beginners, then the open sessions.
-- "Booking happens in the gym's app today. On this page, a session is…" — A
-  link into the app (Recommended) / A demo booking form on the page itself.
+- **Never use stock intake forms** (*audience? platform? how many screens?*) unless the brief is literally empty. Never re-ask anything the chat, project code, design system, or reference already settles.
+- **Concrete orthogonal options:** offer `2–4` distinct directions per question (*"Lead with today's sessions by time"*, not *"Informational"*), differing along one clear axis — never shades of one idea. Put your concrete pick first, marked `(Recommended)` (omit recommendations on pure factual questions).
+- **No "Other" / "You decide":** hosts add free-text "Other" automatically, and anything left open is yours to decide.
+- **Never ask about visual taste in words:** when the look is genuinely open and interactive, show 2–3 lo-fi first screens (`directions.html`) instead; travel any factual questions in the same turn.
 
-## Bank for an empty brief
+Example — for *"a page with our schedule"* from a climbing gym whose PDF timetable you read:
+- *"The timetable lists ~40 weekly sessions across three rooms. What should the page lead with?"* — Today's sessions by time (Recommended) / Full week grid by room / Beginner courses first, then open sessions.
+- *"Booking currently happens in your mobile app. On this page, clicking a session should…"* — Deep-link into the app (Recommended) / Open a demo booking drawer on the page.
+
+## Bank for an empty brief only
 
 | id | Kind | Content |
 |---|---|---|
-| `output` | single | landing / single-page prototype; multi-screen app prototype; dashboard or tool; editorial or marketing page; document; other |
-| `platform` | multiple, ≤ 4 options | responsive web, desktop web, iOS, Android, tablet, desktop app, fixed canvas |
-| `audience` | options with likely answers | who the design is for |
-| `brand` | single | I have brand guidelines; match a site, product or screenshot; nothing yet |
-| `scale` | options with likely answers | number of pages, screens or the content scope |
-| `constraints` | options with likely answers | must-use elements, things to avoid, other limits |
+| `output` | single | landing / single-page prototype; multi-screen app prototype; dashboard or tool; editorial or marketing page; document/print; other |
+| `platform` | multiple, `<= 4` options | responsive web, desktop web, iOS, Android, tablet, desktop app, fixed canvas |
+| `audience` | options with likely answers | who uses or reads the artifact |
+| `brand` | single | I have brand guidelines; match an existing site/product/screenshot; nothing yet |
+| `scale` | options with likely answers | scope of screens, sections, or pages |
+| `constraints` | options with likely answers | must-keep elements, limits, or things to avoid |
 
-The `brand` answer routes the design phase: "guidelines" or "match" → ask for
-the actual spec, URL or screenshot in the same turn if it was not attached;
-"nothing yet" → you author the design spec (charter, Lock brand and direction),
-showing directions first when the look is open. Never offer "pick a direction
-for me" as an option: that is the default, not a choice.
+If `brand` is *"guidelines"* or *"match"*, request the spec, URL, or screenshot in the same turn if unattached. Never offer *"pick a direction for me"* — deciding is your default, not an option.
 
-## Claude Code
+## Host formatting
 
-Use `AskUserQuestion`: up to 4 questions, 2–4 options each, a short `header`,
-`multiSelect: true` only where answers combine (platforms, elements to include).
-"Other" is added automatically, so a free-text question becomes options with
-likely answers, or a plain question in the reply when no options make sense.
-
-## Codex
-
-Use the host's structured question tool when the current mode offers one,
-within that tool's own limits on count and options; when it answers
-synchronously, continue in the same turn. Otherwise send one short sentence and
-a numbered list, each with lettered options and the recommendation first, and
-no "Other" line (the user can always type):
+- **Claude Code / structured question tools:** use the host's multiple-choice tool (`<= 4` questions, `2–4` options each, short header, `multiSelect: true` only when answers combine). When the tool answers synchronously, continue in the same turn.
+- **Plain-text / Codex fallback:** send one short lead sentence and a numbered list with lettered options, `(Recommended)` first, and no "Other" line; then end the turn and accept compact replies like `1a 2b`:
 
 ```text
-1. The timetable lists about 40 sessions a week in three rooms. The page leads with:
-   a) today's sessions by time (Recommended)  b) the whole week as a grid by room  c) beginner courses first
-2. Booking stays in the gym's app?
-   a) yes, link into it (Recommended)  b) no, a demo booking form on the page
+1. The timetable lists ~40 weekly sessions across three rooms. The page should lead with:
+   a) today's sessions by time (Recommended)  b) full week grid by room  c) beginner courses first
+2. Clicking a session should:
+   a) link into the gym's app (Recommended)  b) open a demo booking drawer on the page
 ```
-
-Then end the turn and wait. Accept short replies such as `1a 2b`.

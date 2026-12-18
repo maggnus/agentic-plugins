@@ -96,9 +96,7 @@
   "coreSections": {
     "taste-skill": [
       "01",
-      "02",
-      "05",
-      "10"
+      "02"
     ]
   },
   "craftExclude": [

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync,mkdirSync,unlinkSync,symlinkSync,linkSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync,mkdirSync,unlinkSync,symlinkSync,linkSync,chmodSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {guard,words,attemptsGuide} from '../hooks/guard.mjs';
+import {guard,words,attemptsGuide,isAllowedPacketShellRead} from '../hooks/guard.mjs';
 import {skillRoot,curriculum,capabilities,main} from '../skills/craft-design/scripts/craft-guide.mjs';
+import {statelessPacketDirectory} from '../skills/craft-design/scripts/guide-runtime.mjs';
 // The registry doubles as the CLI's guard directory when a child runs with TMPDIR=dir.
 const dir=mkdtempSync(join(tmpdir(),'craft-guard-test-')),data=join(dir,'craft-guide-guards-'+(process.getuid?.()??'user')),statePath=join(dir,'state.json');
 const script=join(skillRoot,'scripts/craft-guide.mjs');
@@ -91,8 +92,71 @@ try {
  assert.ok(blocked(guard({...event(''),tool_name:'Edit',tool_input:{file_path:stepOutput,old_string:'a',new_string:'b'}},options)),'claude reading: Edit on step output.txt denied');
  assert.ok(blocked(guard({session_id:'unit',cwd:dir,tool_name:'write_file',tool_input:{path:packetPath,content:'x'}},options)),'codex reading: write_file on .craft-guide-packet.md denied');
  assert.ok(blocked(guard({session_id:'unit',cwd:dir,tool_name:'edit_file',tool_input:{path:stepOutput,content:'x'}},options)),'codex reading: edit_file on step output.txt denied');
- assert.ok(blocked(guard(event(`cat ${packetPath}`),options)),'reading: shell cat on .craft-guide-packet.md denied');
+ // Codex CLI compatibility during reading: safe single-file cat/head/tail/sed -n on active .craft-guide-packet.md ALLOWED,
+ // while step output, other files, multiple files, pipelines, chaining, globs, and mutating flags stay BLOCKED.
+ assert.ok(!blocked(guard(event(`cat ${packetPath}`),options)),'codex reading: single-file cat on .craft-guide-packet.md allowed');
+ assert.ok(!blocked(guard(event(`head -n 40 ${packetPath}`),options)),'codex reading: single-file head -n on .craft-guide-packet.md allowed');
+ assert.ok(!blocked(guard(event(`tail -n 20 ${packetPath}`),options)),'codex reading: single-file tail -n on .craft-guide-packet.md allowed');
+ assert.ok(!blocked(guard(event(`sed -n 1,40p ${packetPath}`),options)),'codex reading: single-file sed -n range on .craft-guide-packet.md allowed');
+ assert.ok(!blocked(guard({session_id:'unit',cwd:dir,tool_name:'exec_command',tool_input:{cmd:`cat ${packetPath}`}},options)),'codex exec_command cat on .craft-guide-packet.md allowed');
+ assert.ok(blocked(guard(event(`cat ${packetPath} | head -5`),options)),'codex reading: piped cat on packet denied');
+ assert.ok(blocked(guard(event(`cat ${packetPath}; echo hi`),options)),'codex reading: chained cat on packet denied');
+ assert.ok(blocked(guard(event(`cat ${packetPath} && echo hi`),options)),'codex reading: && cat on packet denied');
+ assert.ok(blocked(guard(event(`cat ${packetPath} > /tmp/out`),options)),'codex reading: redirected cat on packet denied');
+ assert.ok(blocked(guard(event(`cat ${packetPath} ${projectIndex}`),options)),'codex reading: multi-file cat denied');
+ assert.ok(blocked(guard(event(`cat ${join(dir,'.craft-guide-*.md')}`),options)),'codex reading: globbed cat denied');
+ assert.ok(blocked(guard(event(`tail -f ${packetPath}`),options)),'codex reading: tail -f on packet denied');
+ assert.ok(blocked(guard(event(`sed -i s/a/b/ ${packetPath}`),options)),'codex reading: mutating sed -i on packet denied');
+ assert.ok(blocked(guard(event(`cat ${statePath}`),options)),'codex reading: cat on active.state denied');
+ assert.ok(blocked(guard(event(`cat ${projectIndex}`),options)),'codex reading: cat on project index.html denied');
+ assert.ok(blocked(guard(event(`cat ${libDirections}`),options)),'codex reading: cat on library/directions.md denied');
  assert.ok(blocked(guard(event(`cat ${stepOutput}`),options)),'reading: shell cat on step output.txt denied');
+ // Managed stateless temp packet file under UID-scoped join(tmpdir(), 'craft-guide-packets-<uid>')
+ const managedDir=statelessPacketDirectory();
+ assert.ok(managedDir.endsWith('craft-guide-packets-'+(process.getuid?.()??'user')),'statelessPacketDirectory is UID-scoped');
+ mkdirSync(managedDir,{recursive:true,mode:0o700});
+ chmodSync(managedDir,0o700);
+ const managedPacket=join(managedDir,'packet-0123456789abcdef.md');
+ writeFileSync(managedPacket,'LIBRARY references/inspection.md 1/1\nfull body\n',{mode:0o600});
+ chmodSync(managedPacket,0o600);
+ const wideModePacket=join(managedDir,'packet-1111222233334444.md');
+ writeFileSync(wideModePacket,'LIBRARY references/inspection.md 1/1\nspoofed\n',{mode:0o644});
+ chmodSync(wideModePacket,0o644);
+ const badManagedName=join(managedDir,'arbitrary.md');
+ writeFileSync(badManagedName,'not a managed packet\n');
+ const symManagedPacket=join(managedDir,'packet-fedcba9876543210.md');
+ try{unlinkSync(symManagedPacket);}catch{}
+ symlinkSync(libDirections,symManagedPacket);
+ try {
+  assert.ok(!blocked(guard({...event(''),tool_name:'Read',tool_input:{file_path:managedPacket}},options)),'claude reading: Read on managed stateless packet allowed');
+  assert.ok(!blocked(guard({session_id:'unit',cwd:dir,tool_name:'read_file',tool_input:{path:managedPacket}},options)),'codex reading: read_file on managed stateless packet allowed');
+  assert.ok(!blocked(guard(event(`cat ${managedPacket}`),options)),'codex reading: cat on managed stateless packet allowed');
+  assert.ok(!blocked(guard(event(`sed -n 1,10p ${managedPacket}`),options)),'codex reading: sed -n on managed stateless packet allowed');
+  if(process.platform!=='win32'){
+   assert.ok(blocked(guard({...event(''),tool_name:'Read',tool_input:{file_path:wideModePacket}},options)),'reading: Read on group/world-readable (0644) managed packet denied');
+   assert.ok(blocked(guard(event(`cat ${wideModePacket}`),options)),'reading: cat on group/world-readable (0644) managed packet denied');
+   chmodSync(managedDir,0o755);
+   try {
+    assert.ok(blocked(guard({...event(''),tool_name:'Read',tool_input:{file_path:managedPacket}},options)),'reading: Read denied when managed packet dir is group/world-accessible (0755)');
+    assert.ok(blocked(guard(event(`cat ${managedPacket}`),options)),'reading: cat denied when managed packet dir is group/world-accessible (0755)');
+   } finally { chmodSync(managedDir,0o700); }
+   // writeManagedPacketFile refuses to write into a pre-created 0777 managed packet dir.
+   const badTmp=join(dir,'bad-tmp-dir');
+   const badPkgDir=join(badTmp,'craft-guide-packets-'+(process.getuid?.()??'user'));
+   mkdirSync(badPkgDir,{recursive:true});
+   chmodSync(badPkgDir,0o777);
+   const badWriteRes=spawnSync(process.execPath,[script,'read','--no-guard','--path','references/inspection.md'],{cwd:dir,encoding:'utf8',env:{...process.env,TMPDIR:badTmp}});
+   assert.notEqual(badWriteRes.status,0,'writeManagedPacketFile refuses 0777 managed packet dir');
+   assert.match(badWriteRes.stderr,/Refusing to write stateless packet/i);
+  }
+  assert.ok(blocked(guard({...event(''),tool_name:'Read',tool_input:{file_path:badManagedName}},options)),'reading: Read on non-matching filename in managed packet dir denied');
+  assert.ok(blocked(guard(event(`cat ${badManagedName}`),options)),'reading: cat on non-matching filename in managed packet dir denied');
+  assert.ok(blocked(guard({...event(''),tool_name:'Read',tool_input:{file_path:symManagedPacket}},options)),'reading: Read on symlinked managed packet denied');
+  assert.ok(blocked(guard(event(`cat ${symManagedPacket}`),options)),'reading: cat on symlinked managed packet denied');
+  assert.ok(blocked(guard({...event(''),tool_name:'Write',tool_input:{file_path:managedPacket,content:'x'}},options)),'reading: Write on managed stateless packet denied');
+ } finally {
+  for(const f of [managedPacket,wideModePacket,badManagedName,symManagedPacket]){try{unlinkSync(f);}catch{}}
+ }
  assert.ok(blocked(guard({...event(''),tool_name:'Read',tool_input:{file_path:libDirections}},options)),'claude reading: Read on library/directions.md denied');
  assert.ok(blocked(guard({session_id:'unit',cwd:dir,tool_name:'read_file',tool_input:{path:statePath}},options)),'codex reading: read_file on active.state denied');
  assert.ok(blocked(guard({session_id:'unit',cwd:dir,tool_name:'read_file',tool_input:{path:libDirections}},options)),'codex reading: read_file on library/directions.md denied');
@@ -110,6 +174,7 @@ try {
  writeFileSync(symState,JSON.stringify(state));
  symlinkSync(libDirections,symPacket);
  assert.ok(blocked(guard({session_id:'sym-unit',cwd:symDir,tool_name:'Read',tool_input:{file_path:symPacket}},options)),'reading: symlink .craft-guide-packet.md -> library/directions.md denied');
+ assert.ok(blocked(guard({session_id:'sym-unit',cwd:symDir,tool_name:'Bash',tool_input:{command:`cat ${symPacket}`}},options)),'reading: shell cat on symlink .craft-guide-packet.md denied');
  assert.ok(blocked(guard({session_id:'sym-unit',cwd:symDir,tool_name:'read_file',tool_input:{path:symPacket}},options)),'codex reading: symlink .craft-guide-packet.md -> library/directions.md denied');
  unlinkSync(symPacket);
  symlinkSync(symState,symPacket);
@@ -120,6 +185,7 @@ try {
  unlinkSync(symPacket);
  linkSync(libDirections,symPacket);
  assert.ok(blocked(guard({session_id:'sym-unit',cwd:symDir,tool_name:'Read',tool_input:{file_path:symPacket}},options)),'R1-B1 claude reading: hardlink .craft-guide-packet.md -> library/directions.md denied');
+ assert.ok(blocked(guard({session_id:'sym-unit',cwd:symDir,tool_name:'Bash',tool_input:{command:`cat ${symPacket}`}},options)),'R1-B1 codex reading: shell cat on hardlink .craft-guide-packet.md denied');
  assert.ok(blocked(guard({session_id:'sym-unit',cwd:symDir,tool_name:'read_file',tool_input:{path:symPacket}},options)),'R1-B1 codex reading: hardlink .craft-guide-packet.md -> library/directions.md denied');
  assert.equal(guard({conversationId:'sym-unit',cwd:symDir,toolCall:{name:'read_file',args:{Path:symPacket}}},options).decision,'deny','R1-B1 agy reading: hardlink .craft-guide-packet.md -> library/directions.md denied');
  unlinkSync(symPacket);
@@ -156,10 +222,15 @@ try {
  assert.ok(blocked(guard(event(`node ${script} read --path ${pickResource} --pick 01,02 | head -5`),options)),'piped read --pick stays blocked during reading phase');
  assert.ok(blocked(guard(event(`cat ${join(skillRoot,'library/skills/taste-skill/sections/01-0-brief-inference-read-the-room-before-anything-.md')}`),options)),'direct shell read of library section stays blocked during reading phase');
  // The printed Next works from another cwd in the Codex form (session cwd, command only).
+ // Default status (> 7.5 KB) writes .craft-guide-packet.md with the real Receipt/Next and emits a compact card without the UUID.
  const status=spawnSync(process.execPath,[script,'status','--state',statePath],{cwd:dir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
  assert.equal(status.status,0,status.stderr);
- const next=status.stdout.match(/^Next: (.+)$/m)[1],elsewhere=join(dir,'elsewhere');mkdirSync(elsewhere);
- assert.ok(!blocked(guard({session_id:'unit',hook_event_name:'PreToolUse',cwd:dir,tool_name:'Bash',tool_input:{command:next}},options)),'printed Next is a recognized guide command');
+ assert.ok(Buffer.byteLength(status.stdout,'utf8')<=1800,'default status emits compact card <= 1800 B');
+ assert.ok(!status.stdout.includes('Receipt:'),'compact status stdout omits Receipt:');
+ assert.ok(!status.stdout.includes('--receipt ' + state.pending),'compact status stdout omits literal receipt token');
+ const statusPacketText=readFileSync(join(dir,'.craft-guide-packet.md'),'utf8');
+ const next=statusPacketText.match(/^Next: (.+)$/m)[1],elsewhere=join(dir,'elsewhere');mkdirSync(elsewhere);
+ assert.ok(!blocked(guard({session_id:'unit',hook_event_name:'PreToolUse',cwd:dir,tool_name:'Bash',tool_input:{command:next}},options)),'printed Next from packet file is a recognized guide command');
  const advanced=spawnSync(process.execPath,words(next).slice(1),{cwd:elsewhere,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
  assert.equal(advanced.status,0,advanced.stderr);assert.equal(JSON.parse(readFileSync(statePath,'utf8')).acknowledged,1,'printed Next advances delivery');
  state.phase='choose';state.acknowledged=base.pages.length;writeFileSync(statePath,JSON.stringify(state));
@@ -220,7 +291,11 @@ try {
   assert.ok(!blocked(guard(form(`node ${script} read --path references/inspection.md`),options)),client+': guide read --path references/inspection.md allowed');
   const refOut=spawnSync(process.execPath,[script,'read','--path','references/inspection.md'],{cwd:work,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
   assert.equal(refOut.status,0,client+': '+refOut.stderr);
-  assert.ok(refOut.stdout.startsWith('LIBRARY references/inspection.md 1/')&&refOut.stdout.includes('--resolutions'),client+': observed read references/inspection.md returns content');
+  assert.ok(Buffer.byteLength(refOut.stdout,'utf8')<=1800,client+': oversized stateless read references/inspection.md emits compact stdout <= 1800 B');
+  const refPacketMatch=refOut.stdout.match(/^Packet file: (.+?) \(\d+ bytes\)$/m);
+  assert.ok(refPacketMatch&&existsSync(refPacketMatch[1]),client+': oversized stateless read writes managed temp packet file');
+  const refPacketBody=readFileSync(refPacketMatch[1],'utf8');
+  assert.ok(refPacketBody.startsWith('LIBRARY references/inspection.md 1/')&&refPacketBody.includes('--resolutions'),client+': managed temp packet contains full references/inspection.md content');
   assert.ok(blocked(guard(form(`node ${script} read --path references/inspection.md | head -5`),options)),client+': piped read references/inspection.md blocked');
  }
  assert.ok(!blocked(guard({...event(''),tool_name:'Read',tool_input:{file_path:join(skillRoot,'library',resource)}},options)),'a client read tool also works while choosing');
@@ -325,6 +400,19 @@ try {
  assert.equal(badAgyResult.decision,'deny','antigravity malformed stdin fails closed with decision: deny');
  assert.match(badAgyResult.reason,/Workflow guard failed/);
  assert.equal(badAgyResult.hookSpecificOutput,undefined,'antigravity fail-closed response uses Antigravity schema');
+ // Symlinked skill root detection: isGuide and attemptsGuide match across symlinked plugin directories.
+ const linkedSkill=join(dir,'symlinked-skill-root');
+ symlinkSync(skillRoot,linkedSkill);
+ const linkedScript=join(linkedSkill,'scripts/craft-guide.mjs');
+ const linkedState=join(dir,'linked-state.json');
+ assert.ok(attemptsGuide(`node ${linkedScript} begin --state ${linkedState} | head -5`,dir,skillRoot),'attemptsGuide recognizes craft-guide.mjs through symlinked skill root');
+ assert.ok(!blocked(guard({session_id:'sym-root-sess',cwd:dir,tool_name:'Bash',tool_input:{command:`node ${linkedScript} begin --state ${linkedState}`}},options)),'guard allows begin invoked via symlinked skill root');
+ const symBegin=spawnSync(process.execPath,[linkedScript,'begin','--state',linkedState],{cwd:dir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+ assert.equal(symBegin.status,0,'craft-guide.mjs executes cleanly via symlinked skill root: '+symBegin.stderr);
+ assert.ok(!blocked(guard({session_id:'sym-root-sess',cwd:dir,tool_name:'Bash',tool_input:{command:`node ${linkedScript} cancel --state ${linkedState} --reason 'done'`}},options)),'guard allows cancel via symlinked skill root');
+ const symCancel=spawnSync(process.execPath,[linkedScript,'cancel','--state',linkedState,'--reason','done'],{cwd:dir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+ assert.equal(symCancel.status,0,symCancel.stderr);
+
  // Generic --no-guard mode works without host guard proof
  const noGuardState=join(agyDir,'no-guard-state.json');
  const noGuardBegin=spawnSync(process.execPath,[script,'begin','--no-guard','--state',noGuardState],{cwd:agyDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
@@ -332,5 +420,5 @@ try {
  assert.ok(noGuardBegin.stdout.includes('--no-guard'),'no-guard mode propagates --no-guard in Next command');
  const noGuardCancel=spawnSync(process.execPath,[script,'cancel','--no-guard','--state',noGuardState,'--reason','test'],{cwd:agyDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
  assert.equal(noGuardCancel.status,0,noGuardCancel.stderr);
- console.log('guard: pipelines, redirection, wrappers, premature writes, receipt reads, route selection, printed Next and library reading in client event forms (Claude, Codex, Antigravity), --no-guard generic mode, unrelated work and session isolation passed');
+ console.log('guard: pipelines, redirection, wrappers, premature writes, receipt reads, Codex packet shell reads, managed temp packets, symlinked skillRoot, route selection, printed Next and library reading in client event forms (Claude, Codex, Antigravity), --no-guard generic mode, unrelated work and session isolation passed');
 }finally{rmSync(dir,{recursive:true,force:true});}
