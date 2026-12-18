@@ -54,8 +54,8 @@ Combine at least **two vectors** on the dominant element so hierarchy holds with
 
 ## 5. Webfont hygiene & multi-mood pairing reference
 
-- **Google Fonts safety:** requesting an unsupported weight in `:wght@` returns HTTP 400 and silently breaks the **entire** stylesheet — request only exact weights/ranges the face actually publishes.
-- **Verify script coverage first:** confirm Cyrillic, Greek, Arabic, or CJK support before choosing a face (`Cormorant Garamond`, `Golos Text`, `IBM Plex Sans/Serif/Mono`, `Manrope`, `Onest`, `PT Serif`, `Inter`, `JetBrains Mono`, `Literata`, `Playfair Display` cover Cyrillic; double-check Latin-only faces like `Newsreader`). Always pair with metric-close system fallbacks.
+- **Google Fonts safety & offline registry (`references/google-fonts.json`):** requesting an unsupported weight or italic axis in `:wght@` returns HTTP 400 and silently breaks the **entire** stylesheet — `tokens.mjs check` statically validates linked Google Fonts `css2` URLs against `references/google-fonts.json` (`google-fonts-axis` and `google-fonts-script`). Check the registry before requesting weights (e.g., `Space Grotesk` stops at `700` with no italic; `Instrument Serif` is `400` only; `Libre Baskerville` is static `400;700`).
+- **Verify script coverage & portability (`reserved` RFN / CJK):** confirm Cyrillic, Greek, Arabic, or CJK support before choosing a face (`Cormorant Garamond`, `Golos Text`, `IBM Plex Sans/Serif/Mono`, `Manrope`, `Onest`, `PT Serif`, `Inter`, `JetBrains Mono`, `Literata`, `Playfair Display` cover Cyrillic; double-check Latin-only faces like `Newsreader` or `Space Grotesk`). Note that faces flagged `"reserved": true` (Reserved Font Name, e.g. `IBM Plex Sans`, `Libre Baskerville`, `Playfair Display`, `Lora`, `Source Serif 4`, `PT Serif`) and CJK families cannot be freely repackaged/subset into standalone binary exports — keep them linked or pair metric-close system fallbacks.
 
 **Multi-mood pairing starting points** *(match subject & script — never default automatically to row 1)*:
 

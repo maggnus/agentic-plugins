@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findBrowser, launchBrowser } from '../skills/craft-design/scripts/cdp.mjs';
-import { auditTokenContrast, exportTokens, importTokens } from '../skills/craft-design/scripts/tokens.mjs';
+import { auditTokenContrast, exportTokens, importTokens, inspectHtml, validateGoogleFontLinks } from '../skills/craft-design/scripts/tokens.mjs';
 import { exportHtmlBundle, exportPackage, exportPdf, exportPng, runExport } from '../skills/craft-design/scripts/export.mjs';
 import { verify } from '../skills/craft-design/scripts/verify.mjs';
 
@@ -400,7 +400,53 @@ document.getElementById('btn-theme').onclick = () => {
     assert.ok(existsSync(batchData.report), 'batch summary.json written to disk');
   }
 
-  console.log('P1 export, ds-json, CVD audit, preview v2, and batch verify checks passed');
+  // 12. P2: Offline Google Fonts registry & pre-render static URL axis/script validator + doc integrity.
+  {
+    const gfReg = JSON.parse(readFileSync(join(skill, 'references/google-fonts.json'), 'utf8'));
+    assert.equal(gfReg.schemaVersion, 1);
+    assert.ok(Object.keys(gfReg.families).length >= 55, 'google-fonts.json covers >= 55 verified families');
+    assert.equal(gfReg.families['IBM Plex Sans'].reserved, true, 'IBM Plex Sans carries RFN reserved: true');
+    assert.equal(gfReg.families['Space Grotesk'].weights[1], 700, 'Space Grotesk max weight is 700');
+    assert.equal(gfReg.families['Space Grotesk'].italic, false, 'Space Grotesk has no italic');
+
+    const badAxisHtml = `<!doctype html><html><head>
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:ital,wght@0,400;1,800&family=Libre+Baskerville:wght@400..700&display=swap">
+      <style>/* tokens:start */:root{--bg:#fff;--fg:#111}/* tokens:end */body{background:var(--bg);color:var(--fg)}</style>
+    </head><body><h1>Test</h1></body></html>`;
+    const badAxisFindings = validateGoogleFontLinks(badAxisHtml);
+    assert.ok(badAxisFindings.some(f => f.code === 'google-fonts-axis' && /italic/i.test(f.message)), 'flags Space Grotesk ital=1');
+    assert.ok(badAxisFindings.some(f => f.code === 'google-fonts-axis' && /800/.test(f.message)), 'flags Space Grotesk weight 800');
+    assert.ok(badAxisFindings.some(f => f.code === 'google-fonts-axis' && /static/i.test(f.message)), 'flags static Libre Baskerville range syntax');
+    const staticCheck = inspectHtml(badAxisHtml);
+    assert.ok(staticCheck.warnings.some(w => w.code === 'google-fonts-axis'), 'inspectHtml surfaces google-fonts-axis warning');
+
+    const badScriptHtml = `<!doctype html><html lang="ru"><head>
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:wght@400..700&display=swap">
+      <style>/* tokens:start */:root{--bg:#fff;--fg:#111}/* tokens:end */body{background:var(--bg);color:var(--fg)}</style>
+    </head><body><h1>Шахматный клуб</h1></body></html>`;
+    const scriptFindings = validateGoogleFontLinks(badScriptHtml);
+    assert.ok(scriptFindings.some(f => f.code === 'google-fonts-script' && f.severity === 'advisory' && /cyrillic/i.test(f.message)), 'emits advisory when Cyrillic HTML links only Latin-only Newsreader');
+
+    const goodGfHtml = `<!doctype html><html lang="ru"><head>
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,wght@0,400..700;1,400&family=Inter:wght@400;600&display=swap">
+      <style>/* tokens:start */:root{--bg:#fff;--fg:#111}/* tokens:end */body{background:var(--bg);color:var(--fg)}</style>
+    </head><body><h1>Шахматный клуб</h1></body></html>`;
+    assert.deepEqual(validateGoogleFontLinks(goodGfHtml), [], 'valid Cyrillic-capable Literata + Inter produces 0 warnings');
+
+    // P2 reference integrity assertions.
+    const pd = readFileSync(join(skill, 'references/print-and-diagrams.md'), 'utf8');
+    for (const kw of ['spine', 'Swimlanes', 'Tournament brackets', 'Causal loops', 'trifolds', 'grayscale-check', 'shared baseline']) {
+      assert.ok(pd.includes(kw), `print-and-diagrams.md covers ${kw}`);
+    }
+    const vc = readFileSync(join(skill, 'references/visual-concepts.md'), 'utf8');
+    assert.ok(vc.includes('data-picture-slot') && vc.includes('Strict honest `alt`'), 'visual-concepts.md covers data-picture-slot & honest alt');
+    const ch = readFileSync(join(skill, 'references/charter.md'), 'utf8');
+    assert.ok(ch.includes('CDN supply-chain pinning') && ch.includes('proprietary/copyrighted UI'), 'charter.md covers CDN pinning & IP honesty');
+    const cc = readFileSync(join(skill, 'references/charter-craft.md'), 'utf8');
+    assert.ok(cc.includes('WCAG 2.3.1') && cc.includes('@property --n'), 'charter-craft.md covers WCAG 2.3.1 Three Flashes & @property --n');
+  }
+
+  console.log('P1/P2 export, ds-json, CVD audit, Google Fonts validator, preview v2, and batch verify checks passed');
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

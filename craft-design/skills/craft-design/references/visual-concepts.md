@@ -35,7 +35,7 @@ Before generating `>= 2` frames, lock five lines so every frame belongs to one r
 4. **Text-safe zone:** state exactly which quadrant stays calm and low-detail for overlaid display type.
 5. **Anti-CGI boundary:** explicitly ban plastic 3D renders, HDR sheen, neon rim lighting, stock smiles, and text/watermarks inside the image; favor authentic wear, quiet hands, and tactile imperfection.
 
-## Local import & verification (`images.mjs import`)
+- **Local import & verification (`images.mjs import`):**
 
 > **Sandboxed `image-generator` hosts (e.g. Antigravity):** generated files often land in an artifact directory outside the workspace. **Never** reference `/Users/...` or `file://` paths — `verify.mjs` / `inspect.mjs` block them with `non-local-image`.
 
@@ -44,3 +44,8 @@ Import, resize, optimize, and log provenance to `img/CREDITS.md` in one command:
 node <skill>/scripts/images.mjs import <source-file> <artifact-dir> [--name <stem>] [--max 1600] [--format jpg|webp|keep] [--source generated]
 ```
 Inspect every generated image's pixels with your image viewer before coding (at most one targeted retry for CGI sheen, awkward framing, bad anatomy, or broken lighting match). Render all UI text, tables, and schematics in real HTML/CSS/SVG; verify photo-to-UI tonal integration during `--stage sketch` on `overview-1440.png` and `frame-1440-s1.png`.
+
+## Picture slots & honest `alt` discipline
+
+- **Missing user-specific photos or logos (`data-picture-slot`):** when a layout needs the user's own real photograph, team portrait, product screenshot, or brand logo that has not been supplied, never invent a fake stock substitute or generic clipart. Reserve a clean, sized placeholder container marked `data-picture-slot="hero-photo"` (with explicit `aspect-ratio`, subtle dashed hairline, and concise label naming what goes there; `object-fit: contain` for logos/screenshots), and list the open slots in your reply so the user can drop their real asset in.
+- **Strict honest `alt` text:** write `alt` text **only** from what you have actually viewed with your image viewer, drawn yourself, or been explicitly told by the user — never fabricate descriptive `alt` text for an unseen image file. When revising an existing artifact that already contains a user-added `<img>` with no `alt`, leave it untouched, do not guess or add `alt=""`, and note once in your reply that it lacks a description.

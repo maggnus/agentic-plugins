@@ -14,6 +14,7 @@ const quote = value => "'" + String(value).replaceAll("'", "'\"'\"'") + "'";
 const STATIC_TOKEN_CODES = new Set([
   'theme-markers', 'theme-position', 'theme-registry', 'undefined-token',
   'literal', 'token-cycle', 'unused-token', 'svg-colors', 'external-css',
+  'google-fonts-axis', 'google-fonts-script',
 ]);
 const VALID_RESOLUTIONS = new Set(['false-positive', 'source-exception', 'verified-after-scroll']);
 
@@ -56,6 +57,8 @@ const repairs = {
   'high-contrast-border': 'Ensure controls in [data-theme="high-contrast"] / prefers-contrast: more carry a solid border or fill with >= 4.5:1 contrast against their surface (keep flat surfaces separated by --border with no shadows).',
   'reduced-motion-hidden': 'Keep finished visible state (opacity: 1; transform: none) in base CSS so prefers-reduced-motion: reduce never hides primary content.',
   'reduced-motion-animation': 'Stop or collapse non-essential animations inside @media (prefers-reduced-motion: reduce).',
+  'google-fonts-axis': 'Fix the Google Fonts css2 :wght@ / :ital axis range against references/google-fonts.json so Google Fonts does not return HTTP 400.',
+  'google-fonts-script': 'Pick a Google Font that covers the document script (see references/google-fonts.json) to prevent silent system-font fallback.',
 };
 
 function resolutionReason(item) {

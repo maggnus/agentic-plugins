@@ -380,7 +380,7 @@ header.topbar{display:flex;align-items:center;gap:10px;padding:8px 14px;border-b
     <button id="btn-zoom-reset" title="100% (Cmd/Ctrl+1)">100%</button>
     <button id="btn-zoom-in" title="Zoom in (Cmd/Ctrl+=)">+</button>
   </div>
-  <button id="btn-grid" aria-pressed="false" title="Toggle 8px grid & layout guides (Shift+G)">Grid</button>
+  <button id="btn-grid" aria-pressed="false" title="Toggle 8px grid & layout guides (Shift+G)">Grid 8px</button>
   <button id="btn-ids" aria-pressed="false" title="Toggle data-craft-id labels">IDs</button>
   <button id="btn-reduced-motion" aria-pressed="false" title="Preview with reduced motion">Reduce Motion</button>
   <button id="btn-inspect" aria-pressed="false" title="Click any element to inspect & copy for agent">Inspect</button>

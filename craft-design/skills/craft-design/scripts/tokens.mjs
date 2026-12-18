@@ -462,6 +462,122 @@ function pureReferences(value) {
   return !rest.replace(/\b(?:inherit|initial|unset|revert|revert-layer|none|normal|transparent|currentColor)\b|\b0(?:\.0+)?(?:px|rem|em|%)?\b|[\s,/]/gi, '').trim();
 }
 
+let googleFontsRegistryCache;
+function loadGoogleFontsRegistry() {
+  if (googleFontsRegistryCache !== undefined) return googleFontsRegistryCache;
+  try {
+    const p = join(dirname(fileURLToPath(import.meta.url)), '../references/google-fonts.json');
+    const data = JSON.parse(readFileSync(p, 'utf8'));
+    const byLower = new Map();
+    for (const [fam, meta] of Object.entries(data.families || {})) {
+      byLower.set(fam.toLowerCase(), { family: fam, ...meta });
+    }
+    googleFontsRegistryCache = byLower;
+  } catch {
+    googleFontsRegistryCache = new Map();
+  }
+  return googleFontsRegistryCache;
+}
+
+export function validateGoogleFontLinks(html, links = htmlParts(html).links) {
+  const registry = loadGoogleFontsRegistry();
+  const findings = [];
+  if (!registry.size) return findings;
+  const visibleText = String(html || '')
+    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]+>/g, ' ');
+  const detectedScripts = [];
+  if (/[\u0400-\u04FF]{3,}/.test(visibleText)) detectedScripts.push('cyrillic');
+  if (/[\u0600-\u06FF]{3,}/.test(visibleText)) detectedScripts.push('arabic');
+  if (/[\u0370-\u03FF]{3,}/.test(visibleText)) detectedScripts.push('greek');
+
+  const knownLoaded = [];
+  for (const link of links) {
+    const href = link?.href || '';
+    let u;
+    try { u = new URL(href); } catch { continue; }
+    if (u.hostname !== 'fonts.googleapis.com' || u.pathname !== '/css2') continue;
+    for (const famParam of u.searchParams.getAll('family')) {
+      const [rawName, axisSpec = ''] = famParam.split(':');
+      const famName = rawName.trim();
+      const entry = registry.get(famName.toLowerCase());
+      if (!entry) continue;
+      knownLoaded.push({ entry, start: link.start ?? 0 });
+      if (!axisSpec) continue;
+      const [axesPart = '', valuesPart = ''] = axisSpec.split('@');
+      const axes = axesPart.split(',').map(a => a.trim());
+      const wghtIdx = axes.indexOf('wght');
+      const italIdx = axes.indexOf('ital');
+      if (wghtIdx < 0 && italIdx < 0) continue;
+      const tuples = valuesPart.split(';').filter(Boolean);
+      for (const tup of tuples) {
+        const vals = tup.split(',');
+        if (italIdx >= 0 && vals[italIdx] === '1' && entry.italic === false) {
+          findings.push({
+            code: 'google-fonts-axis',
+            severity: 'warning',
+            start: link.start ?? 0,
+            selector: 'link[rel="stylesheet"]',
+            message: `Google Font "${entry.family}" does not publish italic styles (ital=1 will return HTTP 400).`,
+          });
+        }
+        if (wghtIdx >= 0 && vals[wghtIdx]) {
+          const rawW = vals[wghtIdx];
+          const rangeParts = rawW.split('..').map(Number);
+          const checkWeight = w => {
+            if (!Number.isFinite(w)) return true;
+            if (entry.variable) return w >= entry.weights[0] && w <= entry.weights[1];
+            return entry.weights.includes(w);
+          };
+          if (rangeParts.length === 2) {
+            if (!entry.variable) {
+              findings.push({
+                code: 'google-fonts-axis',
+                severity: 'warning',
+                start: link.start ?? 0,
+                selector: 'link[rel="stylesheet"]',
+                message: `Google Font "${entry.family}" is static (weights ${entry.weights.join(', ')}), not variable; range "${rawW}" may return HTTP 400.`,
+              });
+            } else if (!checkWeight(rangeParts[0]) || !checkWeight(rangeParts[1]) || rangeParts[0] > rangeParts[1]) {
+              findings.push({
+                code: 'google-fonts-axis',
+                severity: 'warning',
+                start: link.start ?? 0,
+                selector: 'link[rel="stylesheet"]',
+                message: `Google Font "${entry.family}" supports wght ${entry.weights[0]}..${entry.weights[1]}, not "${rawW}" (returns HTTP 400).`,
+              });
+            }
+          } else if (rangeParts.length === 1 && !checkWeight(rangeParts[0])) {
+            findings.push({
+              code: 'google-fonts-axis',
+              severity: 'warning',
+              start: link.start ?? 0,
+              selector: 'link[rel="stylesheet"]',
+              message: `Google Font "${entry.family}" does not support weight ${rangeParts[0]} (supported: ${entry.variable ? `${entry.weights[0]}..${entry.weights[1]}` : entry.weights.join(', ')}; returns HTTP 400).`,
+            });
+          }
+        }
+      }
+    }
+  }
+  if (knownLoaded.length && detectedScripts.length) {
+    for (const sc of detectedScripts) {
+      if (!knownLoaded.some(k => Array.isArray(k.entry.scripts) && k.entry.scripts.includes(sc))) {
+        findings.push({
+          code: 'google-fonts-script',
+          severity: 'advisory',
+          start: knownLoaded[0].start,
+          selector: 'link[rel="stylesheet"]',
+          message: `Document contains ${sc} text, but none of the linked Google Fonts (${knownLoaded.map(k => k.entry.family).join(', ')}) cover ${sc}; choose a ${sc}-verified face from references/google-fonts.json.`,
+        });
+      }
+    }
+  }
+  return findings;
+}
+
 export function inspectHtml(html, options = {}) {
   const { sourceFile = null, baseDir = sourceFile ? dirname(resolve(sourceFile)) : null, projectCss = false } = options;
   const parts = htmlParts(html), warnings = [];
@@ -620,6 +736,9 @@ export function inspectHtml(html, options = {}) {
     if (isAllowedFontStylesheet(href)) continue;
     if (localHrefSet.has(href)) continue;
     warn('external-css', `linked CSS is not statically inspected: ${href || '(no href)'}`, link.start);
+  }
+  for (const gf of validateGoogleFontLinks(html, parts.links)) {
+    warn(gf.code, gf.message, gf.start, gf.selector, gf.severity === 'advisory' ? 'advisory' : undefined);
   }
 
   const htmlRegistry = theme ? htmlDecls.filter(d => d.start >= theme.start && d.start < theme.end && d.prop.startsWith('--') && /(^|[\s>,]):root\b/.test(d.selector)) : [];
