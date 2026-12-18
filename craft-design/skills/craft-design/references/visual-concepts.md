@@ -24,16 +24,16 @@ Use only authorized host tools; never invent tool names or switch to unapproved 
   - Place focal subjects **off-center** with a calm, uncluttered **text-safe zone** (deep shadow, soft out-of-focus backdrop, or quiet plaster/wood plane) whenever display type overlays the frame, paired with a subtle directional scrim for WCAG AA contrast.
   - Match each photograph's **black-point, color temperature, and tonal curve** to `--bg`/`--fg` so images live inside the page's light rather than floating like pasted postcards.
   - **`cover` vs `contain`:** use `object-fit: cover` (with explicit `object-position`) for full-bleed/croppable photography; use `contain` or intrinsic aspect ratio for screenshots, diagrams, artworks, and cutouts so edges never clip.
-  - **Prompt for physical reality, not "design render":** name real materials (hand-turned boxwood and weighted ebony Staunton pieces with subtle wear, brushed brass mechanical clock face, linen-bound scoresheet, afternoon dust motes through tall sash windows), real optics (`50mm` or `85mm` prime lens, shallow depth of field, Kodak Portra / Ilford HP5 natural film grain), and candid stillness — never "3D render, sleek, modern UI background, studio CGI".
+  - **Prompt for real photographic craft, not "design render":** name authentic physical materials and lighting specific to the user's subject (never generic "3D render, sleek, modern UI background, studio CGI"), specify real lens optics (`35mm`, `50mm`, or `85mm` prime, natural depth of field, true daylight or studio lighting matching the brief's mood), and compose for the actual layout.
 
 ## 5-line Lighting Bible (for multi-frame series)
 
-Before generating `>= 2` frames, lock five lines so every frame belongs to one room, one lens, and one hour:
-1. **Light & temperature:** exact key source and ambient fill (e.g., *low late-afternoon amber sun raking across dark walnut from a left window; cool slate shadow fill*).
-2. **Optics & film grain:** focal length, aperture falloff, subtle analog grain (e.g., *50mm f/2.0, natural vignette, fine 35mm film grain*).
-3. **Palette & materials:** echo the page's real ground and accent tones in props, wood, stone, paper, and brass.
-4. **Text-safe zone:** state exactly which quadrant stays calm and low-detail for overlaid display type.
-5. **Anti-CGI boundary:** explicitly ban plastic 3D renders, HDR sheen, neon rim lighting, stock smiles, and text/watermarks inside the image; favor authentic wear, quiet hands, and tactile imperfection.
+Before generating `>= 2` frames, lock five lines so every frame belongs to one coherent visual world:
+1. **Light & temperature:** exact key source, time of day, and ambient fill matched to the brief's actual mood (bright overcast daylight, crisp studio flash, golden hour, or low evening light).
+2. **Optics & finish:** focal length, aperture falloff, and color grading matching the page's tone.
+3. **Palette & materials:** echo the page's actual ground and accent tones in real materials belonging to the subject.
+4. **Text-safe zone:** state clearly which quadrant stays calm and low-detail whenever display type overlays the frame.
+5. **Anti-CGI boundary:** explicitly ban plastic 3D renders, HDR sheen, neon rim lighting, stock smiles, and text/watermarks inside the image; favor authentic framing and natural detail.
 
 - **Local import & verification (`images.mjs import`):**
 

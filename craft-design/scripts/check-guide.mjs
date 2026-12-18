@@ -632,7 +632,8 @@ const dirExtractExtra=validatePlan({...edPlan,visualContract:{...edPlan.visualCo
 assert.ok(dirExtractExtra.includes('library/directions.md#tactile-architectural'),'inspiredBy extracts primary direction id');
 const dirExtractGuide=curriculum(dirExtractExtra);
 const dirExtractBody=dirExtractGuide.pages.slice(dirExtractGuide.baseCount).map(p=>p.body).join('\n');
-assert.match(dirExtractBody,/=== library\/directions\.md#tactile-architectural ===\n### [^\n]*`\(id: tactile-architectural\)`\n[\s\S]*\*\*Mood:\*\*[\s\S]*:root\s*\{[\s\S]*\*\*Posture:\*\*[\s\S]*\*\*Authentic vs\. parody:\*\*/,'directions.md#tactile-architectural delivers full mood, tokens, posture, and authentic-vs-parody body');
+assert.match(dirExtractBody,/=== library\/directions\.md#tactile-architectural ===\n### [^\n]*`\(id: tactile-architectural\)`\n[\s\S]*\*\*Mood:\*\*/,'directions.md#tactile-architectural delivers full conceptual mood body');
+assert.ok(!dirExtractBody.includes(':root {'),'directions.md does not ship hardcoded :root CSS token presets');
 assert.ok(!dirExtractBody.includes('`(id: nocturnal-tactile)`'),'directions.md#tactile-architectural stops cleanly before next direction section');
 
 // Directions in catalog.tsv match directions.md dynamically (compatible with Stream 3 adding new directions).

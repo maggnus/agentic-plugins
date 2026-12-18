@@ -8,7 +8,7 @@ Governs what holds the frame together: desktop & mobile opening screens, intenti
 
 Lock **one unambiguous focal anchor** immediately, opening with the subject's characteristic artifact rather than a generic template stack or safe brochure formula.
 
-- **`[editorial]`:** open with genuine atmosphere, monumental scale, or a signature artifact — a full-bleed cinema photograph with directional scrim, poster-scale typographic lockup (`80–160px+` display), unexpected asymmetric overlap (never over text), or live domain artifact right in the opening frame. Keep top nav quiet and single-line or omit when a pure poster opening hits harder; never add an unrequested header theme toggle. Reject both the polite centered SaaS stack and the timid split-hero-plus-spec-box brochure.
+- **`[editorial]`:** open with the most characteristic thing in the subject's world — a commanding typographic poster (`80–160px+` display), a live interactive artifact right in the first viewport, a bold saturated color plane, a crisp modular layout, or an edge-to-edge photograph when imagery genuinely leads. Keep top nav quiet and single-line or omit it when a pure poster/artifact opening hits harder; never add an unrequested header theme toggle. Reject both the generic SaaS stack and recycled monochrome editorial formulas.
 - **`[instrument]`:** skip marketing banners — lead with the **live operational surface** (chart, schematic, active ledger, or workbench) framed by compact command chrome and tabular readouts.
 - **`[publication]`:** open with a commanding masthead/title plate (strong display-to-deck jump, tight byline/dateline, opening plate or two-column deck) leading into `58–68ch` prose.
 
@@ -25,7 +25,7 @@ Architectural whitespace (`Ma`) frames a commanding anchor with tension; a dead 
 - **Never pad empty space with junk:** open margins and intentional asymmetry are craft. Never stuff an empty quadrant with synthetic KPI bars, micro-stats, or filler cards.
 - **Fix accidental voids in layout:**
   - Do not stack `96–120px` padding on both sides of consecutive bands sharing one flat ground (`190–240px` blank seams); keep a collected rhythm (`48–72px`) on shared ground and save dramatic breath for genuine tonal or structural turns.
-  - Avoid one-legged left headers leaving half the row awkwardly vacant without counterweight — pair a concise lead, aligned action/index, or use a balanced `5fr / 7fr` spread.
+  - Avoid one-legged left headers leaving half the row awkwardly vacant without counterweight — pair a concise lead, aligned action/index, or deliberate visual anchor across the grid.
   - Avoid short hero copy floating in `align-items: center` with empty canvas top and bottom beside a tall object; anchor copy to crisp top/bottom rails or stage on a unified visual ground.
 
 ### Optical balance & alignment
@@ -35,7 +35,7 @@ Architectural whitespace (`Ma`) frames a commanding anchor with tension; a dead 
 
 ## 3. Section cadence, shared rails & structure-encoding marks
 
-- **Vary silhouettes along shared vertical rails:** alternate column grammars (`1-col` → asymmetric `5fr / 7fr` → full-bleed → ruled ledger → typographic pause) aligned to shared vertical axes so `overview-1440.png` and `overview-390.png` read as one architectural whole. Never repeat the same layout family back-to-back or zigzag `image/text` three times consecutively.
+- **Vary silhouettes along shared vertical rails:** vary section structures across the page (single-column focal statement, bold chromatic band, interactive canvas, structured grid, ruled table, graphic split) aligned to shared vertical axes so `overview-1440.png` and `overview-390.png` read as one cohesive whole. Never repeat the same layout family back-to-back or zigzag `image/text` three times consecutively.
 - **Borders & numbering encode real structure:** every rule, box, or numeral (`01`, `02`, `03`) must represent actual grouping or sequence. **Never number non-sequential items**; use spacing or single shared dividers (`border-top: none` between touching containers) instead of wrapping every section in identical hairline boxes.
 - **Through-line polarity:** commit `~65–85%` to one primary ground family. Cohesive single-polarity pages are first-class; add 1–2 earned contrast turns (`.on-dark`, `.band-chromatic`, `.chapter-paper`) only when the narrative shifts — never glue 4 unrelated color worlds together.
 - **Optional header & footer:** omit top/bottom chrome freely on posters, focused interactive artifacts, or single-screen tools; when included, hold the exact grid and craft standard of the main stage.

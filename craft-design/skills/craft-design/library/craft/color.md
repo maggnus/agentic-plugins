@@ -4,9 +4,9 @@ Universal color, materiality, surface stepping, and contrast rules applied on to
 
 > Adapted from [refero_skill](https://github.com/referodesign/refero_skill) (MIT) and calibrated for OKLch optics across regimes.
 
-## 1. Dominant subtly-toned grounds + OKLch harmony
+## 1. Deliberate grounds + OKLch harmony
 
-- **Subtly toned grounds beat raw `#fff`/`#000`:** anchor light work on lightly tinted paper/mineral grounds (`oklch` chroma `C < 0.02`, e.g., `#FBFBF8`, `#F5F6F8`) and dark work on deep toned grounds (`#11151C`, `#141210`). Pure `#fff`/`#000` remain valid when body ink sits around `15–18:1` (`L <= 0.95` on black / `L >= 0.20` on white).
+- **Choose the ground that fits the subject:** crisp pure `#fff` or `#000`, cool neutral greys, saturated chromatic fields, and lightly tinted mineral/paper grounds (`oklch` chroma `C < 0.02`) are all first-class when paired with calibrated contrast (`15–18:1` comfortable reading ink on white/black, or `>= 4.5:1` AA floor across all surfaces). Never default automatically to warm cream paper unless the brief calls for it.
 - **0–2 OKLch-harmonic accents:** one focal `--accent` covers most artifacts; when a second accent or data series is needed, match OKLch **lightness and chroma** while varying **hue** so accents balance naturally.
 - **Flat toned grounds by default (max 1 gradient moment):** avoid decorative gradient washes across sections; let flat planes, type, and photography lead (photographic scrims do not count as decorative gradients).
 - **Cohesive single-polarity is first-class:** never force chapter flips when a unified light or dark palette reads stronger. In `[editorial]`, polarity is lighting (omit unrequested header theme toggles; `[instrument]` welcomes dual themes). Add 1–2 contrast chapters (`.on-dark`, `.band-chromatic`, `.chapter-paper`) only at genuine narrative turns, re-declaring every dependent token.
@@ -15,7 +15,7 @@ Universal color, materiality, surface stepping, and contrast rules applied on to
 
 Name tokens inside `/* tokens:start */ ... /* tokens:end */` by purpose (`--accent`, `--danger`), never raw hue (`--blue-500`):
 - **Explicit `on-*` pairs:** every filled surface/accent gets a contrast-safe foreground token (`--on-accent`/`--accent-on`).
-- **Separate `fill` vs `ink` only when needed:** light chip/bar fills or bright accents (`--warn-fill`, `--accent-soft`, amber/yellow/bright red) fail `4.5:1` as text — declare a dedicated `--*-ink` token (`>= 4.5:1` against ground, including **11–13px muted labels** and form helpers). When `--accent` itself already passes `>= 4.5:1` as text (e.g., deep forest, oxblood, espresso on light paper), reuse `var(--accent)` directly rather than adding a duplicate hex alias (which trips `tokens.mjs` `possible-duplicate`).
+- **Separate `fill` vs `ink` only when needed:** light chip/bar fills or bright accents (`--warn-fill`, `--accent-soft`, yellow/amber/bright hues) fail `4.5:1` as text — declare a dedicated `--*-ink` token (`>= 4.5:1` against ground, including **11–13px muted labels** and form helpers). When `--accent` itself already passes `>= 4.5:1` as text on the ground, reuse `var(--accent)` directly rather than adding a duplicate hex alias (which trips `tokens.mjs` `possible-duplicate`).
 - **Explicit usage ground:** treat every semantic color token as bound to its intended ground (`--fg`, `--muted`, `--accent` on `--bg`/`--surface`; `--on-accent` on `--accent`), and re-declare every dependent role inside contrast chapters (`.on-dark`, `.band-chromatic`, `[data-theme="dark"]`).
 - **Clean CSS consumption:** consume `var(--...)` or `color-mix()`/`oklch(from ...)`. Achromatic `rgba(0,0,0,α)`/`rgba(255,255,255,α)` values are allowed directly in `box-shadow`, `text-shadow`, `filter`, and scrim gradients; borders bind to `var(--border)`.
 
@@ -28,9 +28,9 @@ Name tokens inside `/* tokens:start */ ... /* tokens:end */` by purpose (`--acce
 
 ### Material Finish beside Photography
 
-When buttons, forms, or controls sit beside real photography, avoid flat plastic rectangles and identical `1px` boxes:
-- Give primary actions subtle tactile edge — a fine top highlight (`inset 0 1px 0 rgba(255,255,255,0.18)`), soft grounding shadow, or subtle tonal depth so UI shares the photo's light room.
-- Unify large flat surfaces near photography with barely perceptible paper/film grain (`::before`, `opacity <= 0.05`, `pointer-events: none`) and give physical interactive objects genuine depth.
+When controls sit beside real photography, match the room's finish instead of pasting uncalibrated defaults:
+- Calibrate primary action contrast, edges, and subtle grounding shadow to the lighting of the photograph.
+- Apply subtle surface grain (`::before`, `opacity <= 0.05`, `pointer-events: none`) only when a tactile analog aesthetic genuinely earns it — keep crisp modernist, graphic, and technical interfaces clean and grain-free.
 
 ## 4. Perceptual physics & contrast floors
 
