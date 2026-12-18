@@ -37,10 +37,10 @@ Run guide calls as one standalone literal command with the absolute skill path
 - **Generic runtimes without hooks** (OpenCode, Qwen, OpenRouter, standalone CLI):
   pass `--no-guard` on `craft-guide.mjs` commands—identical receipts and checks.
 
-For full mode, acknowledge each base packet with the printed `next --state FILE
---receipt TOKEN` (retain >= 4500 output tokens/packet) until `BASE COMPLETE`.
-Preview at most two candidates with `entry --id ID --page N` or
-`read --path skills/ID/`, then submit the route:
+For full mode, ack each base packet via `next --state FILE --receipt TOKEN`
+(>= 4500 output tokens/packet; full text also saved to `.craft-guide-packet.md`
+beside state) until `BASE COMPLETE`. Preview at most two candidates via
+`entry --id ID --page N` or `read --path skills/ID/`, then submit the route:
 
 ```sh
 node <skill>/scripts/craft-guide.mjs decide --state <abs>/.craft-guide.json --json '{"regime":"editorial|instrument|publication","visualPath":"direct|reference|generated","reason":"...","tools":{"generation":{"status":"...","evidence":"..."},"viewing":{"status":"...","evidence":"..."}},"visualContract":{"source":"custom-spec","palette":"...","tonalPlan":"...","typography":"...","inspiredBy":"directions.md#..."},"entryId":"...","entrySections":["01","02"],"use":["library","tokens","preview"]}'
@@ -121,10 +121,12 @@ Build multi-section pages in **two canvas stages**—never write a blind monolit
    ```
 
 Check responsive widths together (default heights `900` desktop, `844` phone;
-`--height`, `--fit` for no-scroll frames, `--mode desktop` for narrow artboards).
-`verify.mjs` writes `.craft-verification` next to the state and emits
-`overview-1440.png`, 1:1 `strips` (`frame-*-s*.png`), dark/tab captures,
-`compositionProfile`, diagnostics and `repeatCommand`.
+`--height`, `--fit`, `--mode desktop`). `verify.mjs` writes `.craft-verification`
+next to state (auto-rotating older runs per stage; `--keep-history` keeps them),
+emits `overview-1440.png` + `overview-390.png`, 1:1 `strips` (`frame-*-s*.png`),
+dark/tab captures, `compositionProfile` (`mobile.viewportRatio`), grouped `stdout`
+(full log in `summary.json`) and `repeatCommand`; `--only tokens` runs fast
+token/dark checks without PNGs.
 
 - **Blocking vs. advisory:** `errors`, `tokenWarnings` and `unresolvedReviews`
   (`needs-review`) fail with exit 1; non-blocking `advisory` cues

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import {mkdtempSync,readFileSync,writeFileSync,rmSync,existsSync,readdirSync,mkdirSync,symlinkSync} from 'node:fs';
+import {mkdtempSync,readFileSync,writeFileSync,rmSync,existsSync,readdirSync,mkdirSync,symlinkSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {curriculum,splitText,capabilities,requireReady,validatePlan,skillRoot,PAGE_BYTES,searchCatalog,libraryResource,parseCraftRequires,parseCoreSections,sectionsForEntry} from '../skills/craft-design/scripts/craft-guide.mjs';
+import {curriculum,splitText,capabilities,requireReady,validatePlan,skillRoot,PAGE_BYTES,PACKET_FILENAME,PACKET_FILE_THRESHOLD_BYTES,packetFilePath,searchCatalog,libraryResource,parseCraftRequires,parseCoreSections,sectionsForEntry} from '../skills/craft-design/scripts/craft-guide.mjs';
 import {verify} from '../skills/craft-design/scripts/verify.mjs';
 import {issueInvocation,consumeInvocation} from '../skills/craft-design/scripts/guide-runtime.mjs';
 import {words} from '../hooks/guard.mjs';
@@ -20,6 +20,11 @@ assert.ok(capById.get('components').details.includes('references/conventions.md'
 const capText=JSON.stringify(capabilities);
 assert.match(capText,/--stage sketch/,'capabilities.json mentions --stage sketch');
 assert.match(capText,/overview-1440\.png/,'capabilities.json mentions overview-1440.png');
+assert.match(capText,/overview-390\.png/,'capabilities.json mentions overview-390.png');
+assert.match(capText,/--only tokens/,'capabilities.json mentions --only tokens');
+assert.match(capText,/--keep-history/,'capabilities.json mentions --keep-history');
+assert.match(capText,/--packet-file/,'capabilities.json mentions --packet-file');
+assert.match(capText,/\.craft-guide-packet\.md/,'capabilities.json mentions .craft-guide-packet.md');
 assert.match(capText,/read --path .*--pick|read --pick/,'capabilities.json mentions batch read --pick');
 
 const baseCurriculum=curriculum();
@@ -51,12 +56,12 @@ issueInvocation(skillRoot,dir,['decide','--state',absoluteArgs[2],'--plan','plan
 assert.throws(()=>consumeInvocation(skillRoot,otherCwd,['decide','--state',absoluteArgs[2],'--plan','plan.json'],proofData),/did not observe/,'relative plan remains cwd-sensitive');
 
 const run=(...args)=>{issueInvocation(skillRoot,process.cwd(),args);return spawnSync(process.execPath,[script,...args],{encoding:'utf8'});};
-const finishPackets=(statePath,firstOut)=>{
+const finishPackets=(statePath,firstOut,extraArgs=[])=>{
  let out=firstOut;
  while(true){
   const m=out.match(/Receipt: ([0-9a-f-]+)/);
   if(!m)break;
-  const nr=run('next','--state',statePath,'--receipt',m[1]);
+  const nr=run('next','--state',statePath,'--receipt',m[1],...extraArgs);
   assert.equal(nr.status,0,nr.stderr);
   out=nr.stdout;
  }
@@ -111,6 +116,137 @@ r=run('status','--state',quickState);
 assert.match(r.stdout,/library\/skills\/saas-landing\/ENTRY\.md/,'status for compact use:[library] includes ENTRY.md hint');
 assert.match(r.stdout,/read --path skills\/saas-landing\//,'status for compact use:[library] includes read --path hint');
 assert.ok(!r.stdout.includes('USAGE.md'),'status omits absent USAGE.md for library-system');
+
+// Packet file mirroring (> 8.5 KB inline notice in head & tail, exact full text, auto-cleanup on READY/cancel,
+// --packet-file compact stdout <= 1.8 KB, catalog/entry/read --state support, and symlink write refusal).
+{
+ const head500=s=>Buffer.from(s,'utf8').subarray(0,500).toString('utf8');
+ const tail500=s=>{const b=Buffer.from(s,'utf8');return b.subarray(Math.max(0,b.length-500)).toString('utf8');};
+
+ // 1) Default inline mode (> 8.5 KB): begin & decide mirror full packet to .craft-guide-packet.md,
+ //    print notice in first 500 bytes and last 500 bytes of stdout, and auto-delete on READY.
+ const inlineDir=join(dir,'packet-inline');mkdirSync(inlineDir,{recursive:true});
+ const inlineState=join(inlineDir,'.craft-guide.json');
+ const inlinePacket=packetFilePath(inlineState);
+ assert.equal(inlinePacket,join(inlineDir,PACKET_FILENAME));
+ let pr=run('begin','--state',inlineState);
+ assert.equal(pr.status,0,pr.stderr);
+ assert.equal(existsSync(inlinePacket),true,'begin (>8.5 KB) writes .craft-guide-packet.md alongside state');
+ if(process.platform!=='win32'){
+  assert.equal(statSync(inlinePacket).mode&0o777,0o600,'.craft-guide-packet.md is written with mode 0o600');
+ }
+ const baseSaved=JSON.parse(readFileSync(inlineState,'utf8'));
+ const baseFullFromFile=readFileSync(inlinePacket,'utf8');
+ assert.ok(Buffer.byteLength(baseFullFromFile,'utf8')>PACKET_FILE_THRESHOLD_BYTES,'base packet exceeds 8.5 KB threshold');
+ assert.ok(baseFullFromFile.startsWith('CRAFT GUIDE 1/'),'packet file starts with exact packet header');
+ assert.ok(baseFullFromFile.includes(readFileSync(join(skillRoot,'references/charter.md'),'utf8')),'packet file contains full verbatim charter.md');
+ assert.ok(baseFullFromFile.includes(readFileSync(join(skillRoot,'references/charter-craft.md'),'utf8')),'packet file contains full verbatim charter-craft.md');
+ assert.ok(baseFullFromFile.includes(`Receipt: ${baseSaved.pending}`),'packet file contains receipt');
+ assert.ok(!baseFullFromFile.includes('[Packet file:'),'packet file stores pure packet body without notice wrapper');
+ assert.ok(pr.stdout.includes(baseFullFromFile.trimEnd()),'default inline stdout preserves full packet text verbatim');
+ assert.ok(head500(pr.stdout).includes(`[Packet file: ${inlinePacket}`),'packet file link appears in first 500 bytes of begin stdout');
+ assert.ok(tail500(pr.stdout).includes(`[Packet file: ${inlinePacket}`),'packet file link appears in last 500 bytes of begin stdout');
+ finishPackets(inlineState,pr.stdout);
+
+ pr=run('decide','--state',inlineState,'--json',JSON.stringify(quickPlan));
+ assert.equal(pr.status,0,pr.stderr);
+ assert.equal(existsSync(inlinePacket),true,'decide (>8.5 KB) writes detail packet to .craft-guide-packet.md');
+ const detail1Text=readFileSync(inlinePacket,'utf8');
+ assert.ok(Buffer.byteLength(detail1Text,'utf8')>PACKET_FILE_THRESHOLD_BYTES,'detail packet 1 exceeds 8.5 KB');
+ assert.ok(pr.stdout.includes(detail1Text.trimEnd()),'decide inline stdout matches full detail packet');
+ assert.ok(head500(pr.stdout).includes(`[Packet file: ${inlinePacket}`),'packet file link appears in first 500 bytes of decide stdout');
+ assert.ok(tail500(pr.stdout).includes(`[Packet file: ${inlinePacket}`),'packet file link appears in last 500 bytes of decide stdout');
+ const inlineDone=finishPackets(inlineState,pr.stdout);
+ assert.match(inlineDone,/READY\./,'inline packet flow reaches READY');
+ assert.equal(existsSync(inlinePacket),false,'READY automatically removes .craft-guide-packet.md');
+
+ // Single large detail packet (> 8.5 KB, e.g. scenarios) also writes packet file and cleans up on READY.
+ const singleLargeDir=join(dir,'packet-single-large');mkdirSync(singleLargeDir,{recursive:true});
+ const singleLargeState=join(singleLargeDir,'.craft-guide.json');
+ const singleLargePacket=packetFilePath(singleLargeState);
+ pr=run('begin','--state',singleLargeState);assert.equal(pr.status,0,pr.stderr);
+ finishPackets(singleLargeState,pr.stdout);
+ const scenPlan={visualPath:'direct',reason:'Single large detail packet test',tools:{generation:{status:'unknown',evidence:'not checked'},viewing:{status:'available',evidence:'shot.mjs'}},visualContract:{source:'project-brand',brandSource:'app.css'},use:['scenarios']};
+ pr=run('decide','--state',singleLargeState,'--json',JSON.stringify(scenPlan));
+ assert.equal(pr.status,0,pr.stderr);
+ assert.equal(existsSync(singleLargePacket),true,'single >8.5 KB detail packet writes .craft-guide-packet.md before READY');
+ assert.ok(head500(pr.stdout).includes(`[Packet file: ${singleLargePacket}`)&&tail500(pr.stdout).includes(`[Packet file: ${singleLargePacket}`),'single large detail packet shows packet file notice in head and tail');
+ const singleLargeDone=finishPackets(singleLargeState,pr.stdout);
+ assert.match(singleLargeDone,/READY\./,'single large detail packet reaches READY after receipt');
+ assert.equal(existsSync(singleLargePacket),false,'single large detail packet cleans up .craft-guide-packet.md on READY');
+
+ // 2) cancel automatically removes .craft-guide-packet.md and rejects --packet-file.
+ const cancelDir=join(dir,'packet-cancel');mkdirSync(cancelDir,{recursive:true});
+ const cancelState=join(cancelDir,'.craft-guide.json');
+ const cancelPacket=packetFilePath(cancelState);
+ pr=run('begin','--state',cancelState);assert.equal(pr.status,0,pr.stderr);
+ assert.equal(existsSync(cancelPacket),true,'packet file exists before cancel');
+ assert.equal(run('cancel','--state',cancelState,'--reason','bad','--packet-file').status,2,'cancel rejects --packet-file');
+ pr=run('cancel','--state',cancelState,'--reason','Packet cleanup test');
+ assert.equal(pr.status,0,pr.stderr);
+ assert.equal(existsSync(cancelPacket),false,'cancel automatically removes .craft-guide-packet.md');
+
+ // 3) --packet-file compact mode: stdout <= 1.8 KB, full packet in .craft-guide-packet.md, full begin -> decide -> next -> READY flow.
+ const pfDir=join(dir,'packet-compact');mkdirSync(pfDir,{recursive:true});
+ const pfState=join(pfDir,'.craft-guide.json');
+ const pfPacket=packetFilePath(pfState);
+ pr=run('begin','--state',pfState,'--packet-file');
+ assert.equal(pr.status,0,pr.stderr);
+ assert.ok(Buffer.byteLength(pr.stdout,'utf8')<=1800,`begin --packet-file stdout stays <= 1800 B (got ${Buffer.byteLength(pr.stdout,'utf8')})`);
+ assert.ok(pr.stdout.includes(pfPacket),'begin --packet-file stdout prints absolute packet path');
+ assert.match(pr.stdout,/^Next: .*--packet-file/m,'begin --packet-file Next propagates --packet-file');
+ assert.equal(existsSync(pfPacket),true,'begin --packet-file writes .craft-guide-packet.md');
+ assert.ok(readFileSync(pfPacket,'utf8').includes(readFileSync(join(skillRoot,'references/charter-craft.md'),'utf8')),'begin --packet-file writes complete base packet');
+ const pfChooseOut=finishPackets(pfState,pr.stdout,['--packet-file']);
+ assert.ok(Buffer.byteLength(pfChooseOut,'utf8')<=1800,`choose --packet-file stdout stays <= 1800 B (got ${Buffer.byteLength(pfChooseOut,'utf8')})`);
+ assert.match(pfChooseOut,/BASE COMPLETE/,'choose --packet-file header announces BASE COMPLETE');
+ assert.ok(readFileSync(pfPacket,'utf8').includes('Directions (all available'),'choose --packet-file writes full directions & route prompt');
+ pr=run('decide','--state',pfState,'--json',JSON.stringify(quickPlan),'--packet-file');
+ assert.equal(pr.status,0,pr.stderr);
+ assert.ok(Buffer.byteLength(pr.stdout,'utf8')<=1800,`decide --packet-file stdout stays <= 1800 B (got ${Buffer.byteLength(pr.stdout,'utf8')})`);
+ assert.ok(readFileSync(pfPacket,'utf8').includes('library/design-systems/stripe/DESIGN.md'),'decide --packet-file writes full detail packet');
+ let pfOut=pr.stdout, pfStepCount=0;
+ while(true){
+  const m=pfOut.match(/Receipt: ([0-9a-f-]+)/);
+  if(!m)break;
+  pfStepCount++;
+  const nr=run('next','--state',pfState,'--receipt',m[1],'--packet-file');
+  assert.equal(nr.status,0,nr.stderr);
+  assert.ok(Buffer.byteLength(nr.stdout,'utf8')<2500,`next --packet-file step ${pfStepCount} stdout stays compact (${Buffer.byteLength(nr.stdout,'utf8')} B)`);
+  pfOut=nr.stdout;
+ }
+ assert.ok(pfStepCount>=2,'--packet-file stepped through detail packets via receipts');
+ assert.match(pfOut,/READY\./,'--packet-file flow reaches READY');
+ assert.equal(requireReady(pfState).phase,'ready','--packet-file state passes requireReady');
+ assert.equal(existsSync(pfPacket),false,'--packet-file cleans up .craft-guide-packet.md on READY');
+
+ // 4) catalog, entry, and read with --state and --packet-file.
+ const auxDir=join(dir,'packet-aux');mkdirSync(auxDir,{recursive:true});
+ const auxState=join(auxDir,'.craft-guide.json');
+ const auxPacket=packetFilePath(auxState);
+ pr=run('entry','--id','emil-design-eng','--state',auxState);
+ assert.equal(pr.status,0,pr.stderr);
+ assert.equal(existsSync(auxPacket),true,'entry --state (>8.5 KB) writes .craft-guide-packet.md');
+ assert.ok(head500(pr.stdout).includes(`[Packet file: ${auxPacket}`)&&tail500(pr.stdout).includes(`[Packet file: ${auxPacket}`),'entry --state shows packet notice in head and tail');
+ pr=run('read','--path','skills/taste-skill/sections/','--pick','01,02,05,15','--state',auxState,'--packet-file');
+ assert.equal(pr.status,0,pr.stderr);
+ assert.ok(Buffer.byteLength(pr.stdout,'utf8')<=1800,'read --pick --state --packet-file stdout <= 1800 B');
+ assert.ok(readFileSync(auxPacket,'utf8').includes('=== skills/taste-skill/sections/05-'),'read --pick --packet-file writes full sections');
+ pr=run('catalog','--query','saas landing','--state',auxState,'--packet-file');
+ assert.equal(pr.status,0,pr.stderr);
+ assert.ok(Buffer.byteLength(pr.stdout,'utf8')<=1800,'catalog --state --packet-file stdout <= 1800 B');
+ assert.ok(readFileSync(auxPacket,'utf8').includes('saas-landing'),'catalog --packet-file writes full catalog output');
+ assert.equal(run('read','--path','references/inspection.md','--packet-file').status,2,'--packet-file without --state is rejected');
+
+ // 5) Symlink refusal when writing .craft-guide-packet.md.
+ const symDir=join(dir,'packet-symlink');mkdirSync(symDir,{recursive:true});
+ const symVictim=join(symDir,'victim.md');writeFileSync(symVictim,'do-not-overwrite\n');
+ symlinkSync(symVictim,join(symDir,PACKET_FILENAME));
+ pr=run('begin','--state',join(symDir,'.craft-guide.json'));
+ assert.equal(pr.status,2,'begin refuses to write .craft-guide-packet.md through a symlink');
+ assert.match(pr.stderr,/symlink/i);
+ assert.equal(readFileSync(symVictim,'utf8'),'do-not-overwrite\n','symlink target remains untouched');
+}
 
 // --mode refine: 1 packet -> immediately READY, resumes existing ready state, rejects non-ready/unrelated files.
 const refineState=join(dir,'refine-state.json');

@@ -824,14 +824,16 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
   let applicabilityKnown = true;
   const applicabilityLimits = new Set();
   const visibleConsumer = el => el.getClientRects().length > 0 || [...el.querySelectorAll('*')].some(child => child.getClientRects().length > 0);
-  const hiddenByState = el => Boolean(el.closest('[hidden], dialog:not([open]), [aria-hidden="true"]'));
+  const revealSelectors = new Set();
+  const hiddenCandidates = [];
+  const interactiveCandidates = [];
 
   const INTERACTIVE_PSEUDO = /:(?:hover|focus-visible|focus-within|focus|active|disabled|enabled|checked|indeterminate|user-invalid|user-valid|invalid|valid|visited|target|placeholder-shown|autofill|open|read-only|read-write|required|optional|in-range|out-of-range)(?![\w-])/i;
-  const DYNAMIC_STATE_SELECTOR = /\[\s*(?:aria-(?:selected|pressed|expanded|invalid|current|checked)|data-(?:state|active|open|selected|invalid|error|theme))(?:\s*[~|^$*]?=\s*(?:"[^"]*"|'[^']*'|[^\]]*))?(?:\s+[is])?\s*\]|\.(?:is|has)-(?:active|selected|open|closed|error|valid|invalid|success|loading|disabled|visible|focused|dragging)(?![\w-])/i;
+  const DYNAMIC_STATE_SELECTOR = /\[\s*(?:data-(?!craft-id(?:\s*[~|^$*]?=|\s*\]))[a-z0-9_-]+|aria-(?!(?:label(?:ledby)?|describedby|controls|roledescription|owns|flowto|details|keyshortcuts)(?:\s*[~|^$*]?=|\s*\]))[a-z0-9-]+)(?:\s*[~|^$*]?=\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\]]*))?(?:\s+[is])?\s*\]|\.(?:is|has)-[a-z0-9_-]+(?![\w-])/i;
   const DEFERRED_PSEUDO_EL = /::(?:placeholder|selection|backdrop|file-selector-button)(?![\w-])/i;
   const DEFERRED_MEDIA = /\b(?:print|prefers-reduced-motion|prefers-contrast|forced-colors|min-width|max-width|width|min-height|max-height|orientation|aspect-ratio)\b/i;
 
-  const splitSelectors = text => {
+  const splitSelectors = (text, keepEmpty = false) => {
     const out = [];
     let cur = '', quote = '', parens = 0, brackets = 0;
     for (let i = 0; i < text.length; i++) {
@@ -844,13 +846,13 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
       else if (c === '[') brackets++;
       else if (c === ']') brackets = Math.max(0, brackets - 1);
       else if (c === ',' && !parens && !brackets) {
-        if (cur.trim()) out.push(cur.trim());
+        if (keepEmpty || cur.trim()) out.push(cur.trim());
         cur = '';
         continue;
       }
       cur += c;
     }
-    if (cur.trim()) out.push(cur.trim());
+    if (keepEmpty || cur.trim()) out.push(cur.trim());
     return out;
   };
 
@@ -881,21 +883,30 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
       }
       const inner = text.slice(i + prefix.length, j - 1);
       const cleanedInner = cleanFunctionalPseudos(inner);
-      const isHas = prefix.toLowerCase() === ':has(';
-      const items = splitSelectors(cleanedInner)
-        .map(item => {
-          let t = item.trim();
-          if (!t || /^[>+~\s]+$/.test(t)) return '';
-          if (!isHas) t = t.replace(/^\s*[>+~]\s*/, '');
-          t = t
-            .replace(/\s*([>+~])\s*$/, ' $1 *')
-            .replace(/\s*([>+~])\s*(?=[>+~])/g, ' $1 * ')
-            .replace(/\s+/g, ' ')
-            .trim();
-          return /^[>+~\s]+$/.test(t) ? '' : t;
-        })
-        .filter(Boolean);
-      if (items.length) out += prefix + items.join(', ') + ')';
+      const lowerPrefix = prefix.toLowerCase();
+      const isHas = lowerPrefix === ':has(';
+      const isIsOrWhere = lowerPrefix === ':is(' || lowerPrefix === ':where(';
+      const rawItems = splitSelectors(cleanedInner, true);
+      const hasEmptiedBranch = isIsOrWhere && rawItems.some(item => {
+        const t = item.trim();
+        return !t || /^[>+~\s]+$/.test(t);
+      });
+      if (!hasEmptiedBranch) {
+        const items = rawItems
+          .map(item => {
+            let t = item.trim();
+            if (!t || /^[>+~\s]+$/.test(t)) return '';
+            if (!isHas) t = t.replace(/^\s*[>+~]\s*/, '');
+            t = t
+              .replace(/\s*([>+~])\s*$/, ' $1 *')
+              .replace(/\s*([>+~])\s*(?=[>+~])/g, ' $1 * ')
+              .replace(/\s+/g, ' ')
+              .trim();
+            return /^[>+~\s]+$/.test(t) ? '' : t;
+          })
+          .filter(Boolean);
+        if (items.length) out += prefix + items.join(', ') + ')';
+      }
       i = j;
     }
     return out;
@@ -914,6 +925,49 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
       .replace(/\s+/g, ' ')
       .trim();
     return s || '*';
+  };
+
+  const hasNegatedDynamic = sel => {
+    for (let i = 0; i < sel.length; i++) {
+      const m = sel.slice(i).match(/^:not\(/i);
+      if (!m) continue;
+      let j = i + m[0].length, depth = 1, quote = '';
+      while (j < sel.length && depth > 0) {
+        const c = sel[j];
+        if (c === '\\' && j + 1 < sel.length) { j += 2; continue; }
+        if (quote) { if (c === quote) quote = ''; j++; continue; }
+        if (c === '"' || c === "'") { quote = c; j++; continue; }
+        if (c === '(') depth++;
+        else if (c === ')') depth--;
+        j++;
+      }
+      if (depth === 0) {
+        const inner = sel.slice(i + m[0].length, j - 1);
+        if (DYNAMIC_STATE_SELECTOR.test(inner) || INTERACTIVE_PSEUDO.test(inner)) return true;
+      }
+      i = j - 1;
+    }
+    return false;
+  };
+
+  const collectRevealSelectors = (rule, deferredMedia) => {
+    const displayVal = rule.style.getPropertyValue('display').trim().toLowerCase();
+    const hasRevealDisplay = Boolean(displayVal && displayVal !== 'none');
+    for (const part of splitSelectors(rule.selectorText)) {
+      if (/::[a-z-]+\s*$/i.test(part)) continue;
+      const isDynamic = DYNAMIC_STATE_SELECTOR.test(part) || INTERACTIVE_PSEUDO.test(part);
+      let reveals = false;
+      if (isDynamic && hasRevealDisplay) {
+        reveals = true;
+      } else if (isDynamic && displayVal === 'none' && hasNegatedDynamic(part)) {
+        reveals = true;
+      } else if (deferredMedia && hasRevealDisplay) {
+        reveals = true;
+      }
+      if (!reveals) continue;
+      const base = stripDynamicBase(part);
+      if (base && base !== '*') revealSelectors.add(base);
+    }
   };
 
   const collectDeferredStyle = style => {
@@ -940,7 +994,7 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
     }
     let hasProperty = false;
     const isVisible = matches.some(visibleConsumer);
-    const isHiddenState = matches.length > 0 && !isVisible && matches.some(hiddenByState);
+    const hiddenDeps = [];
     for (const prop of style) {
       const dependencies = uses(style.getPropertyValue(prop));
       if (prop.startsWith('--')) aliases.set(prop, [...(aliases.get(prop) ?? []), ...dependencies]);
@@ -948,7 +1002,7 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
         hasProperty = true;
         if (dependencies.length) {
           if (isVisible) consumers.push(dependencies);
-          else if (isHiddenState) hiddenStateConsumers.push(dependencies);
+          else if (matches.length > 0) hiddenDeps.push(dependencies);
         }
       }
     }
@@ -956,8 +1010,12 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
     // Retain the serialized dependencies conservatively instead of mistaking
     // an overridden font/padding shorthand for an absent consumer.
     if (hasProperty) {
-      if (isVisible) consumers.push(uses(style.cssText));
-      else if (isHiddenState) hiddenStateConsumers.push(uses(style.cssText));
+      const rawDeps = uses(style.cssText);
+      if (isVisible) consumers.push(rawDeps);
+      else if (matches.length > 0 && rawDeps.length) hiddenDeps.push(rawDeps);
+    }
+    if (!isVisible && hiddenDeps.length) {
+      hiddenCandidates.push({ matches, deps: hiddenDeps });
     }
   };
 
@@ -973,6 +1031,7 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
       }
       if (rule instanceof CSSSupportsRule && !CSS.supports(rule.conditionText)) continue;
       if (rule instanceof CSSStyleRule) {
+        collectRevealSelectors(rule, deferredMedia);
         if (deferredMedia) {
           collectDeferredStyle(rule.style);
           continue;
@@ -999,18 +1058,7 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
           } catch (error) { applicabilityKnown = false; applicabilityLimits.add(error.message); }
         }
         if (interactiveParts.length) {
-          let baseMatched = false;
-          for (const part of interactiveParts) {
-            if (/:target\b|::(?:selection|backdrop)\b/i.test(part)) { baseMatched = true; break; }
-            const stripped = stripDynamicBase(part);
-            try {
-              if (document.querySelector(stripped)) { baseMatched = true; break; }
-            } catch {
-              baseMatched = true;
-              break;
-            }
-          }
-          if (baseMatched) collectDeferredStyle(rule.style);
+          interactiveCandidates.push({ interactiveParts, style: rule.style });
         }
       } else if (rule instanceof CSSImportRule) {
         if (rule.styleSheet) {
@@ -1069,7 +1117,53 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
   }
   for (const el of document.querySelectorAll('[style]')) collect(el.style, [el]);
   for (const el of document.querySelectorAll('svg *')) for (const attr of el.attributes) {
-    if (uses(attr.value).length && visibleConsumer(el)) consumers.push(uses(attr.value));
+    const attrDeps = uses(attr.value);
+    if (!attrDeps.length) continue;
+    if (visibleConsumer(el)) consumers.push(attrDeps);
+    else hiddenCandidates.push({ matches: [el], deps: [attrDeps] });
+  }
+  const revealableCache = new WeakMap();
+  const matchesRevealSelector = node => {
+    if (revealableCache.has(node)) return revealableCache.get(node);
+    let ok = false;
+    for (const sel of revealSelectors) {
+      try {
+        if (node.matches(sel)) { ok = true; break; }
+      } catch {}
+    }
+    revealableCache.set(node, ok);
+    return ok;
+  };
+  const hiddenByState = el => {
+    if (el.closest('[hidden], dialog:not([open]), [aria-hidden="true"]')) return true;
+    let foundDisplayNone = false;
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+      if (getComputedStyle(node).display === 'none') {
+        foundDisplayNone = true;
+        if (!matchesRevealSelector(node)) return false;
+      }
+    }
+    return foundDisplayNone;
+  };
+  for (const { matches, deps } of hiddenCandidates) {
+    if (matches.some(hiddenByState)) {
+      for (const depList of deps) hiddenStateConsumers.push(depList);
+    }
+  }
+  for (const { interactiveParts, style } of interactiveCandidates) {
+    let baseMatched = false;
+    for (const part of interactiveParts) {
+      if (/:target\b|::(?:selection|backdrop)\b/i.test(part)) { baseMatched = true; break; }
+      const stripped = stripDynamicBase(part);
+      try {
+        const matchedEls = [...document.querySelectorAll(stripped)];
+        if (matchedEls.some(el => visibleConsumer(el) || hiddenByState(el))) { baseMatched = true; break; }
+      } catch {
+        baseMatched = true;
+        break;
+      }
+    }
+    if (baseMatched) collectDeferredStyle(style);
   }
   const depends = (names, target, seen = new Set()) => names.some(name => {
     if (name === target) return true;
@@ -1464,8 +1558,8 @@ export async function runTokensCheck(rawOpts, sharedBrowser = null) {
       row.deferredToInteractiveState = !row.changed && row.activeConsumers === 0 && Boolean(row.boundToInteractiveState);
       row.deferredToLocalThemeScope = !row.changed && Boolean(row.boundToLocalThemeScope);
       if (inactive) emitLog(`  ${width}px ${row.token}: inactive here; binding observed at another requested width`);
-      else if (row.deferredToHiddenState) emitLog(`  ${width}px ${row.token}: bound to hidden state ([hidden]/dialog/aria-hidden)`);
-      else if (row.deferredToInteractiveState) emitLog(`  ${width}px ${row.token}: deferred to interactive/conditional state (:hover/:focus/:active/:disabled/:checked/:invalid/@media/aria/data/is-*)`);
+      else if (row.deferredToHiddenState) emitLog(`  ${width}px ${row.token}: bound to hidden state ([hidden]/dialog/aria-hidden/display:none)`);
+      else if (row.deferredToInteractiveState) emitLog(`  ${width}px ${row.token}: deferred to interactive/conditional state (:hover/:focus/:active/:disabled/:checked/:invalid/@media/aria-*/data-*/.is-*/.has-*)`);
       else if (row.deferredToLocalThemeScope) emitLog(`  ${width}px ${row.token}: bound inside local theme scope`);
       else if (!row.changed) warning('mutation-no-effect', `${width}px ${row.token}: no visible effect; review overrides, hidden components or local themes`, null, null, 'runtime');
       if (row.duplicateCount) warning('possible-duplicate', `${width}px ${row.token}: ${row.duplicateCount} element(s) matched the old value but did not follow it: ${row.duplicates.map(d => d.element + ' (' + d.properties.join(', ') + ')').join('; ')}`, null, null, 'runtime');

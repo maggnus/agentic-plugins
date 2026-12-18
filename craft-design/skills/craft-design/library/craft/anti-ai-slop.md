@@ -93,6 +93,13 @@ against all **8 markers**:
   4-links-right strip or cramped leftover 3-column footer onto an authored
   piece. Omit header/footer completely when the format works cleaner without
   them; when included, design them to the same standard as the centerpiece.
+- **Flat "plastic" UI beside 35mm photography:** single-color unlit buttons,
+  vector widgets or identical razor `1px` rectangles jarring against real photo
+  grain and depth; give key controls subtle top specular rims, soft shadows or
+  material depth (`color.md`).
+- **Recycled AI placeholder names in forms:** `Elena Rostova`, `Sarah Chen`,
+  `Alex Rivera`, `Jane Doe`—use ordinary, believable local names fitting the
+  specific place and brief.
 - **Competing solid buttons:** max one solid high-contrast CTA per action group.
 - **Defensive simplification:** never strip annotated schematics, plans or rich
   Tufte charts down to bare stat cards just to breeze past geometry checks.

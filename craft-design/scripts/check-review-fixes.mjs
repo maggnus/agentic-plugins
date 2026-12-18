@@ -751,6 +751,110 @@ try {
       assert.equal(ghostModernRes.status, 1, 'B4: absent .ghost:is(:hover, :focus-visible) still triggers mutation-no-effect');
       assert.ok(ghostModernRes.data.findings.some(f => f.code === 'mutation-no-effect' && f.message.includes('--ghost-c')));
 
+      // v17.4 P0: Universal dynamic states ([data-*] except data-craft-id, dynamic [aria-*], .is-*/.has-*)
+      // and display:none containers with a dynamic/media reveal rule (.mobile-drawer + .mobile-drawer.is-open).
+      {
+        const universalTheme = `:root{
+          --bg:#faf8f5;--fg:#18181b;--font-body:sans-serif;
+          --sq-last:#eab308;--sq-hint:#16a34a;--sq-mate:#dc2626;--sq-legal:#2563eb;
+          --sq-check:#7c3aed;--busy-c:#0284c7;--warn-c:#d97706;
+          --drawer-bg:#111827;--drawer-link:#f8fafc;--drawer-icon:#f59e0b;--neg-bg:#0f172a
+        }`;
+        const universalCss = `body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:20px}
+          .sq{width:40px;height:40px;position:relative;display:inline-block}
+          .sq[data-last="true"]::before{content:"";position:absolute;inset:0;background:var(--sq-last)}
+          .sq[data-hint="true"]::after{content:"";position:absolute;inset:4px;border:2px solid var(--sq-hint)}
+          .sq[data-mate="true"]{background:var(--sq-mate)}
+          .sq[data-legal="true"]::before{content:"";position:absolute;inset:8px;background:var(--sq-legal)}
+          .sq:is([data-check="true"], .is-custom-open)::after{content:"";position:absolute;inset:2px;border:1px solid var(--sq-check)}
+          .btn{padding:10px 16px;background:var(--bg);color:var(--fg);border:1px solid var(--fg)}
+          .btn[aria-busy="true"]{color:var(--busy-c)}
+          .btn.has-warning{border-color:var(--warn-c)}
+          .mobile-drawer{display:none;background:var(--drawer-bg);padding:20px}
+          .mobile-drawer a{color:var(--drawer-link)}
+          .mobile-drawer.is-open{display:flex}
+          .neg-panel{background:var(--neg-bg);padding:16px}
+          .neg-panel:not(.is-expanded){display:none}`;
+        const universalBody = `<main>
+          <div class="sq"></div>
+          <button class="btn" type="button" aria-label="Play">Play</button>
+          <p data-craft-id="x">Static craft node</p>
+          <div class="mobile-drawer"><a href="#a">Menu</a><svg width="16" height="16"><circle cx="8" cy="8" r="6" fill="var(--drawer-icon)"/></svg></div>
+          <div class="neg-panel"><span>Collapsed panel</span></div>
+        </main>`;
+        const universalHtml = wrap(universalTheme, universalCss, universalBody);
+        const universalRes = await runTokens(universalHtml, { widths: [1440, 390] });
+        assert.equal(universalRes.status, 0, 'v17.4: universal data-*/aria-*/.is-*/.has-* and .mobile-drawer pass with 0 warnings: ' + universalRes.stdout);
+        for (const tok of ['--sq-last', '--sq-hint', '--sq-mate', '--sq-legal', '--sq-check', '--busy-c', '--warn-c']) {
+          assert.equal(universalRes.data.frames[0].results.find(x => x.token === tok)?.deferredToInteractiveState, true, `${tok} deferredToInteractiveState`);
+        }
+        for (const tok of ['--drawer-bg', '--drawer-link', '--drawer-icon', '--neg-bg']) {
+          assert.equal(universalRes.data.frames[0].results.find(x => x.token === tok)?.deferredToHiddenState, true, `${tok} deferredToHiddenState`);
+        }
+
+        // Negative 1: [data-craft-id="x"] with broken overridden binding still fails with mutation-no-effect.
+        const brokenCraftIdRes = await runTokens(
+          universalHtml
+            .replace('--neg-bg:#0f172a', '--neg-bg:#0f172a;--broken-craft:#be123c')
+            .replace('</style>', '[data-craft-id="x"]{color:var(--broken-craft)}p[data-craft-id="x"]{color:var(--fg)}</style>'),
+          { widths: [1440] }
+        );
+        assert.equal(brokenCraftIdRes.status, 1, 'v17.4: broken [data-craft-id="x"] binding still triggers mutation-no-effect');
+        assert.ok(brokenCraftIdRes.data.findings.some(f => f.code === 'mutation-no-effect' && f.message.includes('--broken-craft')));
+
+        // Negative 2: Static [aria-label="..."] is NOT treated as dynamic state; broken binding fails.
+        const brokenAriaLabelRes = await runTokens(
+          universalHtml
+            .replace('--neg-bg:#0f172a', '--neg-bg:#0f172a;--broken-aria:#9333ea')
+            .replace('</style>', '[aria-label="MissingBtn"]{color:var(--broken-aria)}</style>'),
+          { widths: [1440] }
+        );
+        assert.equal(brokenAriaLabelRes.status, 1, 'v17.4: static [aria-label] with absent target triggers mutation-no-effect');
+        assert.ok(brokenAriaLabelRes.data.findings.some(f => f.code === 'mutation-no-effect' && f.message.includes('--broken-aria')));
+
+        // Negative 3: .nonexistent[data-last="true"] and .nonexistent:is([data-last="true"], .is-custom-open) still fail.
+        const ghostDataRes = await runTokens(
+          universalHtml
+            .replace('--neg-bg:#0f172a', '--neg-bg:#0f172a;--ghost-data:#059669;--ghost-is:#0891b2')
+            .replace('</style>', '.nonexistent[data-last="true"]::before{content:"";background:var(--ghost-data)}.nonexistent:is([data-last="true"], .is-custom-open){color:var(--ghost-is)}</style>'),
+          { widths: [1440] }
+        );
+        assert.equal(ghostDataRes.status, 1, 'v17.4: .nonexistent[data-last="true"] still triggers mutation-no-effect');
+        assert.ok(ghostDataRes.data.findings.some(f => f.code === 'mutation-no-effect' && f.message.includes('--ghost-data')));
+        assert.ok(ghostDataRes.data.findings.some(f => f.code === 'mutation-no-effect' && f.message.includes('--ghost-is')));
+
+        // Negative 4: Dead display:none block without any dynamic/media reveal rule still fails (including pseudo-only .is-open::before).
+        const deadDisplayNoneRes = await runTokens(
+          universalHtml
+            .replace('--neg-bg:#0f172a', '--neg-bg:#0f172a;--dead-none:#b45309')
+            .replace('</style>', '.dead-drawer{display:none;background:var(--dead-none)}.dead-drawer.is-open::before{display:block;content:""}</style>')
+            .replace('</main>', '<div class="dead-drawer">Dead block</div></main>'),
+          { widths: [1440] }
+        );
+        assert.equal(deadDisplayNoneRes.status, 1, 'v17.4: dead display:none block without real reveal rule triggers mutation-no-effect');
+        assert.ok(deadDisplayNoneRes.data.findings.some(f => f.code === 'mutation-no-effect' && f.message.includes('--dead-none')));
+
+        // Negative 5 (R1-B2): Dead display:none blocks with dynamic rules that do NOT change display
+        // (opacity/transform/visibility/color only) must STILL trigger mutation-no-effect.
+        const deadDisplayCases = {
+          'opacity-only': '.dead{display:none;background:var(--dead-b2)}.dead.is-open{opacity:1}',
+          'transform-only': '.dead{display:none;background:var(--dead-b2)}.dead:hover{transform:translateY(-2px)}',
+          'visibility-only': '.dead{display:none;background:var(--dead-b2)}.dead.is-open{visibility:visible}',
+          'dynamic-color-only': '.dead{display:none}.dead.is-open{color:var(--dead-b2)}',
+        };
+        for (const [caseName, deadCss] of Object.entries(deadDisplayCases)) {
+          const deadCaseRes = await runTokens(
+            universalHtml
+              .replace('--neg-bg:#0f172a', '--neg-bg:#0f172a;--dead-b2:#be185d')
+              .replace('</style>', `${deadCss}</style>`)
+              .replace('</main>', '<div class="dead">Dead block</div></main>'),
+            { widths: [1440] }
+          );
+          assert.equal(deadCaseRes.status, 1, `R1-B2 (${caseName}): dead display:none block must trigger mutation-no-effect`);
+          assert.ok(deadCaseRes.data.findings.some(f => f.code === 'mutation-no-effect' && f.message.includes('--dead-b2')), `R1-B2 (${caseName}): reports --dead-b2`);
+        }
+      }
+
       // Local project --project-css runtime mutation check via shared browser.
       const linkedRuntime = await runTokensCheck({ file: linkedScreen, widths: [1440], strict: true, json: true, projectCss: true, logger: silentLogger }, sharedBrowser);
       assert.equal(linkedRuntime.exitCode, 0, 'linked parent stylesheet passes runtime tokens check with --project-css: ' + JSON.stringify(linkedRuntime.report.findings));
@@ -1245,9 +1349,168 @@ try {
         assert.equal(paperFulfilled.status, 0);
         assert.ok(!paperFulfilled.data.advisories.some(a => a.code === 'planned-chapter-missing'), 'C1: fulfilled .chapter-paper section clears planned-chapter-missing');
       }
+
+      // v17.4 P1: overview-390.png + compositionProfile.mobile.viewportRatio + tall mobile scroll hint (non-blocking).
+      {
+        const tallMobileHtml = wrap(
+          ':root{--bg:#f8f9fa;--fg:#111827;--surface:#ffffff;--border:#cbd5e1;--font-body:system-ui,sans-serif;--text-hero:48px;--text-body:16px}',
+          '*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-body)}section{min-height:920px;padding:32px;border-bottom:1px solid var(--border);background:var(--surface)}h1{font-size:var(--text-hero);margin:0 0 12px}',
+          `<main>${Array.from({ length: 7 }, (_, i) => `<section>${i === 0 ? '<h1>Long Editorial</h1>' : `<h2>Act ${i + 1}</h2>`}<p>Act ${i + 1} copy with clear contrast.</p></section>`).join('')}</main>`
+        );
+        writeFileSync(html, tallMobileHtml);
+        const tallMobVerify = await runVerify();
+        assert.equal(tallMobVerify.status, 0, 'tall mobile page passes without blocking review from >6.5x hint: ' + tallMobVerify.stdout);
+        assert.equal(tallMobVerify.data.passed, true);
+        assert.ok(tallMobVerify.data.overview && existsSync(tallMobVerify.data.overview), 'desktop overview-1440.png exists');
+        assert.ok(tallMobVerify.data.overviewMobile && existsSync(tallMobVerify.data.overviewMobile), 'mobile overview-390.png exists');
+        assert.equal(tallMobVerify.data.overviews?.desktop, tallMobVerify.data.overview);
+        assert.equal(tallMobVerify.data.overviews?.mobile, tallMobVerify.data.overviewMobile);
+        assert.equal(tallMobVerify.data.frames.find(f => f.width === 390)?.overview, tallMobVerify.data.overviewMobile);
+        const mobOvBytes = readFileSync(tallMobVerify.data.overviewMobile);
+        assert.equal(mobOvBytes.subarray(1, 4).toString(), 'PNG', 'overview-390.png is a valid PNG');
+        assert.ok(mobOvBytes.readUInt32BE(16) <= 1440 && mobOvBytes.readUInt32BE(20) > 0, 'overview-390.png fits <= 1440px wide');
+        const mobProf = tallMobVerify.data.compositionProfile?.mobile;
+        assert.ok(mobProf && mobProf.width === 390 && mobProf.documentHeight > 5600 && mobProf.viewportRatio > 6.5, `compositionProfile.mobile populated (${JSON.stringify(mobProf)})`);
+        assert.match(tallMobVerify.data.compositionSummary ?? '', /mobile 390×\d+px \(\d+(?:\.\d+)?x vh\)/, 'compositionSummary includes mobile dimensions and vh ratio');
+        assert.match(tallMobVerify.data.compositionSummary ?? '', /> 6\.5x vh/, 'compositionSummary includes soft hint when mobile viewportRatio > 6.5');
+      }
+
+      // v17.4 P1: stdout grouping collapses 32 identical small-target findings in one data-craft-id
+      // while keeping a separate colophon finding visible in stdout AND preserving all raw items in summary.json.
+      {
+        const boardBtns = Array.from({ length: 32 }, (_, i) => `<button id="sq-${i + 1}" class="sq-btn" type="button">${i + 1}</button>`).join('');
+        const groupedHtml = wrap(
+          ':root{--bg:#ffffff;--fg:#111111;--faint:#e5e5e5;--border:#cbd5e1;--font-body:system-ui,sans-serif;--text-xs:12px}',
+          '*{box-sizing:border-box}body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font-family:var(--font-body)}.board{display:grid;grid-template-columns:repeat(8,28px);gap:4px}.sq-btn{width:24px;height:24px;padding:0;border:1px solid var(--border);background:var(--bg);color:var(--fg);font-size:var(--text-xs)}#colophon-note{color:var(--faint);margin-top:24px}',
+          `<main><h1>Board</h1><div class="board" data-craft-id="board">${boardBtns}</div><footer data-craft-id="colophon"><p id="colophon-note">Colophon low contrast</p></footer></main>`
+        );
+        writeFileSync(html, groupedHtml);
+        let rawStdout = '';
+        const origLog = console.log;
+        console.log = v => { rawStdout = v; };
+        let grpStatus;
+        try {
+          grpStatus = await verify([html, '--state', state, '--width', '390', '--wait', '0']);
+        } finally {
+          console.log = origLog;
+        }
+        assert.equal(grpStatus, 1, 'board + colophon defects fail verify with needs-review');
+        const grpData = JSON.parse(rawStdout);
+        assert.equal(grpData.status, 'needs-review');
+        assert.ok(Buffer.byteLength(rawStdout, 'utf8') < 16000, `grouped stdout stays compact (got ${Buffer.byteLength(rawStdout, 'utf8')} bytes)`);
+        const boardRevGroup = grpData.unresolvedReviews.find(r => r.code === 'small-target' && r.craftId === 'board');
+        assert.ok(boardRevGroup, 'stdout unresolvedReviews contains grouped small-target for board');
+        assert.equal(boardRevGroup.count, 32, 'stdout unresolvedReviews groups all 32 small-target findings');
+        assert.deepEqual(boardRevGroup.groupedSelectors, ['#sq-1', '#sq-2', '...'], 'groupedSelectors lists first, second, and ellipsis');
+        assert.ok(grpData.unresolvedReviews.some(r => r.code === 'text-contrast' && r.craftId === 'colophon'), 'colophon finding stays visible in stdout unresolvedReviews');
+        const boardDiagGroup = grpData.diagnostics.find(d => d.code === 'small-target' && d.craftId === 'board');
+        assert.equal(boardDiagGroup?.count, 32, 'stdout diagnostics groups all 32 small-target findings');
+        assert.ok(grpData.diagnostics.some(d => d.code === 'text-contrast' && d.craftId === 'colophon'), 'colophon finding stays visible in stdout diagnostics');
+        const diskSummary = JSON.parse(readFileSync(grpData.report, 'utf8'));
+        assert.equal(diskSummary.unresolvedReviews.filter(r => r.code === 'small-target' && r.craftId === 'board').length, 32, 'summary.json on disk preserves all 32 raw unresolvedReviews');
+        assert.equal(diskSummary.diagnostics.filter(d => d.code === 'small-target' && d.craftId === 'board').length, 32, 'summary.json on disk preserves all 32 raw diagnostics');
+      }
+
+      // v17.4 P1: verify.mjs --only tokens runs tokens + tokens-dark without inspect/PNGs and exits cleanly.
+      {
+        const darkOkHtml = wrap(
+          ':root{--bg:#f8fafc;--fg:#0f172a;--accent:#1d4ed8;--font-body:system-ui,sans-serif}[data-theme="dark"]{--bg:#0f172a;--fg:#f1f5f9;--accent:#60a5fa}',
+          'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:24px}a{color:var(--accent)}',
+          '<main><h1>Token fast pass</h1><a href="#x">Link</a></main>'
+        );
+        writeFileSync(html, darkOkHtml);
+        const tokOnlyRes = await runVerify(['--only', 'tokens']);
+        assert.equal(tokOnlyRes.status, 0, '--only tokens passes on clean dual-theme page: ' + tokOnlyRes.stdout);
+        assert.equal(tokOnlyRes.data.stage, 'tokens-only');
+        assert.equal(tokOnlyRes.data.passed, true);
+        assert.equal(tokOnlyRes.data.frames.length, 0, '--only tokens captures 0 render frames');
+        assert.deepEqual(tokOnlyRes.data.checks.map(c => c.name), ['tokens', 'tokens-dark'], '--only tokens runs tokens + tokens-dark only');
+        assert.equal(tokOnlyRes.data.next, 'Token-only check passed; run full verify.mjs (--width 1440,390 --full) and view final PNGs before delivery.');
+        assert.match(tokOnlyRes.data.report, /index-tokens--[^/]+\/summary\.json$/, '--only tokens uses index-tokens-- dir prefix');
+
+        const darkBrokenHtml = darkOkHtml.replace('a{color:var(--accent)}', 'a{color:var(--accent)}[data-theme="dark"] a{color:var(--fg)}');
+        writeFileSync(html, darkBrokenHtml);
+        const tokOnlyFail = await runVerify(['--only', 'tokens']);
+        assert.equal(tokOnlyFail.status, 1, '--only tokens catches dark-theme mutation-no-effect');
+        assert.equal(tokOnlyFail.data.passed, false);
+        assert.ok(tokOnlyFail.data.diagnostics.some(d => d.check === 'tokens-dark' && d.code === 'mutation-no-effect'));
+      }
     } finally {
       await sharedBrowser.close();
     }
+  }
+
+  // v17.4 P1 (non-browser): --only tokens rejects --stage sketch (exit 2) and .craft-verification/ auto-rotation + --keep-history.
+  {
+    const badOnlyCli = spawnSync(process.execPath, [join(skill, 'scripts/verify.mjs'), mockHtml, '--state', state, '--only', 'tokens', '--stage', 'sketch'], { encoding: 'utf8' });
+    assert.equal(badOnlyCli.status, 2, '--only tokens + --stage sketch exits 2');
+    assert.match(badOnlyCli.stderr, /cannot be combined with --stage/i);
+
+    const rotDir = join(work, 'rotation-test');
+    mkdirSync(rotDir, { recursive: true });
+    const rotState = join(rotDir, '.craft-guide.json');
+    writeFileSync(rotState, readFileSync(state, 'utf8'));
+    const rotIndex = join(rotDir, 'index.html');
+    const rotOther = join(rotDir, 'other.html');
+    writeFileSync(rotIndex, wrap(theme, styles, '<main><h1>Index</h1></main>'));
+    writeFileSync(rotOther, wrap(theme, styles, '<main><h1>Other</h1></main>'));
+    const rotRun = (targetFile, extraArgs) => {
+      let out = null;
+      const origLog = console.log;
+      console.log = v => { out = JSON.parse(v); };
+      try {
+        const mockRunner = (_cmd, args) => {
+          const rawSource = args[0].endsWith('/tokens.mjs') ? args[2] : args[1];
+          const src = rawSource.replace(/[?#].*$/, '');
+          const widths = args[args.indexOf('--width') + 1].split(',').map(Number);
+          const srcHash = sha(readFileSync(src));
+          if (args[0].endsWith('/tokens.mjs')) {
+            return { status: 0, stdout: JSON.stringify({ schemaVersion: 1, source: src, sourceSha256: srcHash, widths, browserAvailable: true, findings: [] }) };
+          }
+          const output = args[args.indexOf('--out') + 1];
+          for (const w of widths) {
+            const png = widths.length > 1 ? output.replace('.png', '-' + w + '.png') : output;
+            const bytes = Buffer.from(`rot-png-${w}`);
+            writeFileSync(png, bytes);
+            writeFileSync(png.replace('.png', '.json'), JSON.stringify({
+              schemaVersion: 1, sourceSha256: srcHash,
+              viewport: { width: w, height: w < 600 ? 844 : 900 },
+              capture: { width: w, height: w < 600 ? 844 : 900, documentHeight: w < 600 ? 844 : 900, fullDocument: true, limited: false },
+              screenshot: png, strips: [], screenshotSha256: sha(bytes),
+              discoveredStates: { hasDarkTheme: false, tabs: [] }, findings: [],
+            }));
+          }
+          return { status: 0, stdout: 'captured' };
+        };
+        const status = verify([targetFile, '--state', rotState, '--width', '1440', ...extraArgs], mockRunner);
+        return { status, data: out };
+      } finally {
+        console.log = origLog;
+      }
+    };
+
+    const verifyDir = join(rotDir, '.craft-verification');
+    assert.equal(rotRun(rotIndex, ['--stage', 'sketch']).status, 0);
+    assert.equal(rotRun(rotIndex, ['--only', 'tokens']).status, 0);
+    assert.equal(rotRun(rotOther, []).status, 0);
+    const full1 = rotRun(rotIndex, []);
+    assert.equal(full1.status, 0);
+    const full2 = rotRun(rotIndex, []);
+    assert.equal(full2.status, 0);
+
+    const afterTwoFull = readdirSync(verifyDir);
+    assert.equal(afterTwoFull.filter(n => n.startsWith('index--')).length, 1, `2 consecutive full runs keep only 1 index--* dir (got ${JSON.stringify(afterTwoFull)})`);
+    assert.equal(afterTwoFull.filter(n => n.startsWith('index-sketch--')).length, 1, 'index-sketch--* preserved by full auto-rotation');
+    assert.equal(afterTwoFull.filter(n => n.startsWith('index-tokens--')).length, 1, 'index-tokens--* preserved by full auto-rotation');
+    assert.equal(afterTwoFull.filter(n => n.startsWith('other--')).length, 1, 'other--* preserved by full auto-rotation');
+    assert.ok(!existsSync(dirname(full1.data.report)), 'older index--* directory removed');
+    assert.ok(existsSync(dirname(full2.data.report)), 'latest index--* directory kept');
+
+    const fullKeep = rotRun(rotIndex, ['--keep-history']);
+    assert.equal(fullKeep.status, 0);
+    const afterKeep = readdirSync(verifyDir);
+    assert.equal(afterKeep.filter(n => n.startsWith('index--')).length, 2, `--keep-history retains both index--* dirs (got ${JSON.stringify(afterKeep)})`);
+    assert.match(fullKeep.data.repeatCommand, /--keep-history/, 'repeatCommand retains --keep-history');
   }
 
   // Non-browser: validatePlan rejects tools.*.status='unavailable' when evidence only says "not needed" / "не нужна".

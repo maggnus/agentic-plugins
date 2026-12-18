@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, mkdtempSync, readdirSync, rmSync, mkdirSyn
 import { basename, extname, dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireReady } from './craft-guide.mjs';
-import { launchBrowser, sha256, exitClean, computeSourceDigest } from './cdp.mjs';
+import { launchBrowser, sha256, exitClean, computeSourceDigest, collectLocalAssets } from './cdp.mjs';
 import { runTokensCheck } from './tokens.mjs';
 import { parseShotArgs, runShot, renderOverviewSheet } from './shot.mjs';
 
@@ -142,9 +142,27 @@ function parseVerifyContext(argv) {
   const stageIndex = args.indexOf('--stage');
   let stage = 'full';
   if (stageIndex >= 0) {
+    if (args[stageIndex + 1] === undefined || args[stageIndex + 1].startsWith('--')) throw new Error('Missing value for --stage.');
     stage = args[stageIndex + 1];
     if (!['calibrate', 'sketch', 'full'].includes(stage)) throw new Error('Invalid --stage; expected calibrate, sketch or full.');
     args.splice(stageIndex, 2);
+  }
+
+  const onlyIndex = args.indexOf('--only');
+  let only = null;
+  if (onlyIndex >= 0) {
+    if (args[onlyIndex + 1] === undefined || args[onlyIndex + 1].startsWith('--')) throw new Error('Missing value for --only.');
+    only = args[onlyIndex + 1];
+    if (only !== 'tokens') throw new Error('Invalid --only; expected tokens.');
+    args.splice(onlyIndex, 2);
+    if (stageIndex >= 0) throw new Error('--only tokens cannot be combined with --stage.');
+    stage = 'tokens-only';
+  }
+
+  let keepHistory = false;
+  for (let kh = args.indexOf('--keep-history'); kh >= 0; kh = args.indexOf('--keep-history')) {
+    keepHistory = true;
+    args.splice(kh, 1);
   }
 
   const modeIndex = args.indexOf('--mode');
@@ -196,9 +214,15 @@ function parseVerifyContext(argv) {
 
   const startedAtMs = Date.now();
   const rawKey = basename(source, extname(source)).replace(/[^\w.]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'artifact';
-  const safeKey = rawKey + (suffix ? '-' + hash(suffix).slice(0, 6) : '') + (stage !== 'full' ? `-${stage}` : '');
+  const stageSuffix = stage === 'full' ? '' : stage === 'tokens-only' ? '-tokens' : `-${stage}`;
+  const safeKey = rawKey + (suffix ? '-' + hash(suffix).slice(0, 6) : '') + stageSuffix;
   const verifyRoot = join(dirname(statePath), '.craft-verification');
   mkdirSync(verifyRoot, { recursive: true });
+  const preExistingDirs = new Set(
+    readdirSync(verifyRoot, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && entry.name.startsWith(safeKey + '--') && !entry.name.slice(safeKey.length + 2).includes('--'))
+      .map(entry => entry.name)
+  );
   const directory = mkdtempSync(join(verifyRoot, safeKey + '--'));
   const scriptRoot = dirname(fileURLToPath(import.meta.url));
   const initialDigest = computeSourceDigest(source, { projectCss });
@@ -212,9 +236,9 @@ function parseVerifyContext(argv) {
   }
 
   return {
-    args, statePath, state, source, suffix, targetSpec, stage, modeVal, modeArgs,
+    args, statePath, state, source, suffix, targetSpec, stage, only, keepHistory, modeVal, modeArgs,
     widths, widthList, inspectArgs, projectCss, projectCssArgs, explicitTheme, themeArgs,
-    startedAtMs, safeKey, verifyRoot, directory, scriptRoot, initialDigest, before,
+    startedAtMs, safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before,
     resolutionsPath, resolutionsData, resolutionsError,
   };
 }
@@ -263,6 +287,78 @@ function mergeDiscoveredStates(reportsByWidth) {
   return { hasDarkTheme, tabs: [...tabsMap.values()] };
 }
 
+const DARK_THEME_DECL_RE = /\[data-theme\s*=\s*["']?dark["']?\]|prefers-color-scheme\s*:\s*dark/i;
+
+function hasDeclaredDarkThemeInSource(source, projectCss) {
+  try {
+    const html = readFileSync(source, 'utf8');
+    if (DARK_THEME_DECL_RE.test(html)) return true;
+    const assets = collectLocalAssets(source, html, { projectCss });
+    return assets.cssFiles.some(f => DARK_THEME_DECL_RE.test(f.content));
+  } catch {
+    return false;
+  }
+}
+
+function groupRepeatedFindings(items, projectItem) {
+  const groups = new Map();
+  for (const item of items) {
+    const key = [
+      item.code ?? '',
+      item.craftId ?? '',
+      item.width ?? '',
+      item.state ?? 'default',
+      item.theme ?? '',
+    ].join('|');
+    let list = groups.get(key);
+    if (!list) { list = []; groups.set(key, list); }
+    list.push(item);
+  }
+  const out = [];
+  for (const group of groups.values()) {
+    if (group.length < 3) {
+      for (const item of group) out.push(projectItem(item));
+      continue;
+    }
+    const sample = projectItem(group[0]);
+    const uniqueSelectors = [];
+    for (const item of group) {
+      if (item.selector && !uniqueSelectors.includes(item.selector)) uniqueSelectors.push(item.selector);
+    }
+    const groupedSelectors = uniqueSelectors.length > 2
+      ? [uniqueSelectors[0], uniqueSelectors[1], '...']
+      : uniqueSelectors;
+    out.push({
+      ...sample,
+      count: group.length,
+      groupedSelectors,
+    });
+  }
+  return out;
+}
+
+function compactFrameForStdout(fr) {
+  const strips = Array.isArray(fr.strips) ? fr.strips : [];
+  return {
+    ...(fr.state ? { state: fr.state } : {}),
+    ...(fr.tabIndex !== undefined ? { tabIndex: fr.tabIndex } : {}),
+    ...(fr.selector ? { selector: fr.selector } : {}),
+    width: fr.width,
+    height: fr.height,
+    capture: fr.capture,
+    screenshot: fr.screenshot,
+    ...(fr.overview ? { overview: fr.overview } : {}),
+    stripCount: strips.length,
+    strips: strips.map(st => ({ index: st.index, screenshot: st.screenshot })),
+    ...(fr.stripScope ? { stripScope: fr.stripScope } : {}),
+    uncoveredIntervals: fr.uncoveredIntervals ?? [],
+    report: fr.report,
+    errors: fr.errors,
+    review: fr.review,
+    advisory: fr.advisory,
+  };
+}
+
 function isAdvisoryTokenFinding(f) {
   return f?.severity === 'advisory' || f?.code === 'svg-colors';
 }
@@ -293,6 +389,22 @@ function buildCompositionProfile(reportsByWidth, frames, guideState) {
     }
   }
   const genStatus = guideState?.plan?.tools?.generation?.status ?? 'unknown';
+  const mobileFrame = frames.find(f => f.width <= 500);
+  let mobileProfile = null;
+  if (mobileFrame) {
+    const mobileReport = reportsByWidth.get(mobileFrame.width);
+    const mobRaw = mobileReport?.compositionProfile;
+    const mobDocH = mobRaw?.documentHeight ?? mobileFrame.capture?.documentHeight ?? null;
+    const mobVpH = mobileReport?.viewport?.height ?? mobileFrame.height ?? 844;
+    if (Number.isFinite(mobDocH) && mobDocH > 0) {
+      const mobRatio = mobRaw?.viewportRatio ?? Math.round((mobDocH / Math.max(1, mobVpH)) * 10) / 10;
+      mobileProfile = {
+        width: mobileFrame.width,
+        documentHeight: mobDocH,
+        viewportRatio: mobRatio,
+      };
+    }
+  }
   const profile = {
     ...raw,
     images: {
@@ -301,6 +413,7 @@ function buildCompositionProfile(reportsByWidth, frames, guideState) {
     },
     declaredFonts,
     ...(renderedFonts.length ? { renderedFonts } : {}),
+    ...(mobileProfile ? { mobile: mobileProfile } : {}),
   };
   const topBg = Array.isArray(profile.sectionBackgrounds) && profile.sectionBackgrounds[0]
     ? `${profile.sectionBackgrounds[0].bg} (${Math.round(profile.sectionBackgrounds[0].heightShare * 100)}%, L=${profile.sectionBackgrounds[0].oklabL})`
@@ -312,7 +425,10 @@ function buildCompositionProfile(reportsByWidth, frames, guideState) {
   const wsPart = ws
     ? `, coverage ${ws.contentCoverageRatio}, maxGap ${ws.maxVerticalGapPx}px, emptyMargins ${ws.emptyMarginShare}`
     : '';
-  const summaryLine = `${desktopFrame.width}×${profile.documentHeight}px (${profile.viewportRatio}x vh), ${profile.topSections} sections, top bg ${topBg}, boxed ${profile.boxedCardSections}/${profile.topSections}, images ${profile.images.count} (area ${Math.round((profile.images.areaShare ?? 0) * 100)}%, firstScreen: ${profile.images.inFirstScreen ? 'yes' : 'no'}, gen: ${genStatus}), type ${typePart}${wsPart}`;
+  const mobilePart = mobileProfile
+    ? `, mobile ${mobileProfile.width}×${mobileProfile.documentHeight}px (${mobileProfile.viewportRatio}x vh)${mobileProfile.viewportRatio > 6.5 ? ' [hint: tall mobile scroll > 6.5x vh — consider 2×2 compact grids]' : ''}`
+    : '';
+  const summaryLine = `${desktopFrame.width}×${profile.documentHeight}px (${profile.viewportRatio}x vh), ${profile.topSections} sections, top bg ${topBg}, boxed ${profile.boxedCardSections}/${profile.topSections}, images ${profile.images.count} (area ${Math.round((profile.images.areaShare ?? 0) * 100)}%, firstScreen: ${profile.images.inFirstScreen ? 'yes' : 'no'}, gen: ${genStatus}), type ${typePart}${wsPart}${mobilePart}`;
   return { compositionProfile: profile, compositionSummary: summaryLine, desktopWidth: desktopFrame.width };
 }
 
@@ -355,14 +471,14 @@ function checkPlannedChapterDrift(guideState, compositionProfile, desktopWidth, 
 
 function finalizeReport(ctx, state) {
   const {
-    args, statePath, state: guideState, source, targetSpec, stage, widthList,
-    startedAtMs, safeKey, verifyRoot, directory, scriptRoot, initialDigest, before,
+    args, statePath, state: guideState, source, targetSpec, stage, keepHistory, widthList,
+    safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before,
     resolutionsData, resolutionsError, projectCss,
   } = ctx;
   const {
     results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
     skippedInSketch = [], tokenReport, activeTokenWarnings, stateCoverage,
-    reportsByWidth = new Map(), overview = null,
+    reportsByWidth = new Map(), overview = null, overviewMobile = null,
   } = state;
 
   const { compositionProfile, compositionSummary, desktopWidth } = buildCompositionProfile(reportsByWidth, frames, guideState);
@@ -381,6 +497,7 @@ function finalizeReport(ctx, state) {
           width: fr.width,
           state: fr.state ?? 'default',
           selector: f.selector ?? null,
+          ...(f.craftId ? { craftId: f.craftId } : {}),
           resolution: matched.resolution,
           rationale: reason,
           ...(matched.reason ? { reason: matched.reason } : {}),
@@ -392,6 +509,7 @@ function finalizeReport(ctx, state) {
           width: fr.width,
           state: fr.state ?? 'default',
           selector: f.selector ?? null,
+          ...(f.craftId ? { craftId: f.craftId } : {}),
           message: f.message,
         });
       }
@@ -414,40 +532,53 @@ function finalizeReport(ctx, state) {
     checkFailures: results.filter(r => r.error || r.evidenceError || (r.exitCode !== 0 && !validationExit(r))).length,
   };
   const tokensOk = stage === 'sketch' ? true : counts.tokenWarnings === 0;
-  const technicalPassed = unchanged && counts.checkFailures === 0 && tokensOk && counts.renderErrors === 0 && frames.length === widthList.length;
+  const framesOk = stage === 'tokens-only' ? true : frames.length === widthList.length;
+  const technicalPassed = unchanged && counts.checkFailures === 0 && tokensOk && counts.renderErrors === 0 && framesOk;
   const reviewResolved = stage === 'sketch' ? true : counts.unresolvedReviews === 0;
   const passed = technicalPassed && reviewResolved;
 
-  if (counts.checkFailures === 0) {
-    for (const entry of readdirSync(verifyRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.name === basename(directory) || !entry.name.startsWith(safeKey + '--') || entry.name.slice(safeKey.length + 2).includes('--')) continue;
-      const oldDir = join(verifyRoot, entry.name);
+  if (!keepHistory && counts.checkFailures === 0) {
+    for (const oldName of preExistingDirs ?? []) {
+      if (oldName === basename(directory)) continue;
+      const oldDir = join(verifyRoot, oldName);
       try {
-        if (statSync(oldDir).mtimeMs <= startedAtMs) rmSync(oldDir, { recursive: true, force: true });
+        rmSync(oldDir, { recursive: true, force: true });
       } catch {}
     }
   }
 
-  const stageArgs = stage !== 'full' ? ['--stage', stage] : [];
-  const repeat = ['node', join(scriptRoot, 'verify.mjs'), targetSpec, '--state', statePath, ...stageArgs, ...args].map(quote).join(' ');
+  const extraVerifyFlags = [
+    ...(stage === 'tokens-only' ? ['--only', 'tokens'] : stage !== 'full' ? ['--stage', stage] : []),
+    ...(keepHistory ? ['--keep-history'] : []),
+  ];
+  const repeat = ['node', join(scriptRoot, 'verify.mjs'), targetSpec, '--state', statePath, ...extraVerifyFlags, ...args].map(quote).join(' ');
   const status = counts.checkFailures ? 'incomplete' : !technicalPassed ? 'failed' : !reviewResolved ? 'needs-review' : 'passed';
   const hasStrips = allFrames.some(f => f.strips?.length > 0);
   const hasMobileTabs = stateFrames.some(f => f.state?.startsWith('tab-') && f.width <= 768);
   const uncoveredIntervals = allFrames.flatMap(f => (f.uncoveredIntervals ?? []).map(u => ({ width: f.width, state: f.state ?? 'default', ...u })));
   const inspectionReadHint = ` For troubleshooting, flags, and --resolutions schema, read references/inspection.md via: node ${quote(join(scriptRoot, 'craft-guide.mjs'))} read --path references/inspection.md`;
   const overviewBasename = overview ? basename(overview) : 'overview-1440.png';
+  const overviewMobileBasename = overviewMobile && overviewMobile !== overview ? basename(overviewMobile) : null;
+  const overviewPairLabel = overviewMobileBasename ? `${overviewBasename} + ${overviewMobileBasename}` : overviewBasename;
   const firstDesktopStrip = frames.find(f => f.width === 1440)?.strips?.[0]?.screenshot
     ? basename(frames.find(f => f.width === 1440).strips[0].screenshot)
     : (frames[0]?.screenshot ? basename(frames[0].screenshot) : 'frame-1440-s1.png');
   const nextMessage = status === 'needs-review'
-    ? 'Unresolved review findings block acceptance (passed: false, exit 1). Inspect each in the final PNGs' + (overview ? ` (${overviewBasename})` : '') + (hasStrips ? ' and ALL 1:1 viewport strips (frame-*-s*.png)' : '') + (hasMobileTabs ? ' as well as mobile tab captures (state-tab-*-390.png)' : '') + ' and fix the layout or supply valid --resolutions FILE before delivery.' + inspectionReadHint
+    ? 'Unresolved review findings block acceptance (passed: false, exit 1). Inspect each in the final PNGs' + (overview ? ` (${overviewPairLabel})` : '') + (hasStrips ? ' and ALL 1:1 viewport strips (frame-*-s*.png)' : '') + (hasMobileTabs ? ' as well as mobile tab captures (state-tab-*-390.png)' : '') + ' and fix the layout or supply valid --resolutions FILE before delivery.' + inspectionReadHint
     : passed
-      ? (stage === 'sketch'
-        ? `Sketch pass complete. View ${overviewBasename} and ${firstDesktopStrip} to critique overall composition, chapter rhythm, imagery, and whitespaceStats before detailing, then run full verify.mjs without --stage sketch.`
-        : stage === 'calibrate'
-          ? 'Calibration passed. View the 1:1 first-screen PNGs, build remaining sections, and run full verify.mjs without --stage calibrate.'
-          : 'View EVERY final PNG' + (overview ? ` (start with ${overviewBasename}` + (hasStrips ? ' plus ALL 1:1 viewport strips frame-*-s*.png)' : ')') : (hasStrips ? ' (including ALL 1:1 viewport strips frame-*-s*.png)' : '')) + (hasMobileTabs ? ' and mobile tab captures (state-tab-*.png)' : '') + ' and reconcile required facts for each width/state with the brief; deliver these exact files.')
+      ? (stage === 'tokens-only'
+        ? 'Token-only check passed; run full verify.mjs (--width 1440,390 --full) and view final PNGs before delivery.'
+        : stage === 'sketch'
+          ? `Sketch pass complete. View ${overviewPairLabel} and ${firstDesktopStrip} to critique overall composition, chapter rhythm, imagery, and whitespaceStats before detailing, then run full verify.mjs without --stage sketch.`
+          : stage === 'calibrate'
+            ? 'Calibration passed. View the 1:1 first-screen PNGs, build remaining sections, and run full verify.mjs without --stage calibrate.'
+            : 'View EVERY final PNG' + (overview ? ` (start with ${overviewPairLabel}` + (hasStrips ? ' plus ALL 1:1 viewport strips frame-*-s*.png)' : ')') : (hasStrips ? ' (including ALL 1:1 viewport strips frame-*-s*.png)' : '')) + (hasMobileTabs ? ' and mobile tab captures (state-tab-*.png)' : '') + ' and reconcile required facts for each width/state with the brief; deliver these exact files.')
       : 'Work remains. Read diagnostics and logs, fix confirmed causes without removing required content or weakening checks, then repeat this full command. An environment failure must be reported as incomplete, not passed.' + (status === 'failed' ? inspectionReadHint : '');
+
+  const desktopOverview = overview && overview !== overviewMobile ? overview : (overview && !overviewMobile ? overview : null);
+  const overviews = (desktopOverview || overviewMobile)
+    ? { ...(desktopOverview ? { desktop: desktopOverview } : {}), ...(overviewMobile ? { mobile: overviewMobile } : {}) }
+    : null;
 
   const report = {
     schemaVersion: 2,
@@ -458,6 +589,8 @@ function finalizeReport(ctx, state) {
     guideEdition: guideState.edition,
     route: guideState.plan.visualPath,
     ...(overview ? { overview } : {}),
+    ...(overviewMobile ? { overviewMobile } : {}),
+    ...(overviews ? { overviews } : {}),
     ...(compositionProfile ? { compositionProfile } : {}),
     ...(compositionSummary ? { compositionSummary } : {}),
     checks: results,
@@ -479,11 +612,13 @@ function finalizeReport(ctx, state) {
     ...(stage === 'sketch' && { skippedInSketch }),
     coverage: {
       content: args.includes('--contract') ? 'explicit expectations only' : 'not checked: compare required facts across every frame',
-      screenshots: frames.some(f => f.capture.internalScrollRegions > 0)
-        ? 'document canvas only; internal scroll regions require separate captures'
-        : frames.length === widthList.length && frames.every(f => f.capture.fullDocument)
-          ? 'full documents'
-          : 'requested frames or regions; not all page content',
+      screenshots: stage === 'tokens-only'
+        ? 'not captured (--only tokens mode)'
+        : frames.some(f => f.capture.internalScrollRegions > 0)
+          ? 'document canvas only; internal scroll regions require separate captures'
+          : frames.length === widthList.length && frames.every(f => f.capture.fullDocument)
+            ? 'full documents'
+            : 'requested frames or regions; not all page content',
     },
     frames,
     ...(stateFrames.length && { stateFrames }),
@@ -495,25 +630,66 @@ function finalizeReport(ctx, state) {
   };
   const reportPath = join(directory, 'summary.json');
   writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
-  const compact = []; let budget = 0;
-  for (const f of diagnostics) {
-    const item = { check: f.check, severity: f.severity, code: f.code, width: f.width, ...(f.state && { state: f.state }), ...(f.theme && { theme: f.theme }), line: f.line, selector: f.selector, message: f.message, repair: f.repair };
+
+  const groupedDiagnostics = groupRepeatedFindings(diagnostics, f => ({
+    check: f.check,
+    severity: f.severity,
+    code: f.code,
+    width: f.width,
+    ...(f.state && { state: f.state }),
+    ...(f.theme && { theme: f.theme }),
+    ...(f.craftId && { craftId: f.craftId }),
+    line: f.line,
+    selector: f.selector,
+    message: f.message,
+    repair: f.repair,
+  }));
+  const compact = []; let budget = 0; let coveredDiagnostics = 0;
+  for (const item of groupedDiagnostics) {
     const bytes = Buffer.byteLength(JSON.stringify(item));
-    if (budget + bytes > 6000) break;
-    compact.push(item); budget += bytes;
+    if (budget + bytes > 6000 && compact.length > 0) break;
+    compact.push(item);
+    budget += bytes;
+    coveredDiagnostics += item.count ?? 1;
   }
+
+  const groupedUnresolved = groupRepeatedFindings(unresolvedReviews, r => ({
+    code: r.code,
+    width: r.width,
+    state: r.state,
+    selector: r.selector,
+    ...(r.craftId && { craftId: r.craftId }),
+    message: r.message,
+  }));
+  const compactUnresolved = []; let unresolvedBudget = 0; let coveredUnresolved = 0;
+  for (const item of groupedUnresolved) {
+    const bytes = Buffer.byteLength(JSON.stringify(item));
+    if (unresolvedBudget + bytes > 6000 && compactUnresolved.length > 0) break;
+    compactUnresolved.push(item);
+    unresolvedBudget += bytes;
+    coveredUnresolved += item.count ?? 1;
+  }
+
   const compactAdvisories = []; let advBudget = 0;
   for (const f of advisories) {
     const item = { check: f.check, severity: 'advisory', code: f.code, width: f.width, ...(f.state && { state: f.state }), selector: f.selector, ...(f.offlineNetwork !== undefined && { offlineNetwork: f.offlineNetwork }), message: f.message };
     const bytes = Buffer.byteLength(JSON.stringify(item));
-    if (advBudget + bytes > 2500) break;
+    if (advBudget + bytes > 2500 && compactAdvisories.length > 0) break;
     compactAdvisories.push(item); advBudget += bytes;
   }
+
+  const compactFrames = frames.map(compactFrameForStdout);
+  const compactStateFrames = stateFrames.map(compactFrameForStdout);
+
   console.log(JSON.stringify({
     ...report,
     report: reportPath,
+    frames: compactFrames,
+    ...(compactStateFrames.length && { stateFrames: compactStateFrames }),
+    unresolvedReviews: compactUnresolved,
+    ...(unresolvedReviews.length > coveredUnresolved ? { remainingUnresolvedReviews: unresolvedReviews.length - coveredUnresolved } : {}),
     diagnostics: compact,
-    remainingDiagnostics: diagnostics.length - compact.length,
+    remainingDiagnostics: Math.max(0, diagnostics.length - coveredDiagnostics),
     advisories: compactAdvisories,
     ...(advisories.length > compactAdvisories.length ? { remainingAdvisories: advisories.length - compactAdvisories.length } : {}),
   }, null, 2));
@@ -580,9 +756,50 @@ export async function verifyInProcess(argv) {
   let tokenReport = null;
   let activeTokenWarnings = 0;
   let overviewPath = null;
+  let overviewMobilePath = null;
   const skippedInSketch = ctx.stage === 'sketch' ? ['tokens', 'tokens-dark', 'inspect-dark', 'tabs'] : [];
   const primaryStaticKeys = new Set();
   const reportsByWidth = new Map();
+
+  const runTokensDarkInProcess = async () => {
+    const tokDarkLog = join(ctx.directory, 'tokens-dark.log');
+    const tokDarkCheck = { name: 'tokens-dark', exitCode: null, error: null, signal: null, log: tokDarkLog };
+    results.push(tokDarkCheck);
+    try {
+      const darkRes = await runTokensCheck({
+        file: ctx.targetSpec,
+        widths: ctx.widthList,
+        mode: ctx.modeVal,
+        theme: 'dark',
+        strict: true,
+        json: true,
+        projectCss: ctx.projectCss,
+        logger: { log: () => {} },
+      }, browser);
+      tokDarkCheck.exitCode = darkRes.exitCode;
+      writeFileSync(tokDarkLog, darkRes.logText);
+      const darkTok = darkRes.report;
+      if (darkTok.schemaVersion !== 1 || darkTok.sourceSha256 !== ctx.before || !darkTok.browserAvailable) {
+        throw new Error('Missing or mismatched dark token evidence.');
+      }
+      writeFileSync(join(ctx.directory, 'tokens-dark.json'), JSON.stringify(darkTok, null, 2) + '\n');
+      tokDarkCheck.hasFindings = darkTok.findings.some(f => !isAdvisoryTokenFinding(f));
+      for (const f of darkTok.findings) {
+        // Do not double-count static warnings already reported in the primary tokens check.
+        if (isStaticTokenFinding(f) && primaryStaticKeys.has(tokenFindingKey(f))) continue;
+        if (isAdvisoryTokenFinding(f)) {
+          advisories.push({ ...f, severity: 'advisory', check: 'tokens-dark', theme: 'dark', repair: repairs[f.code] ?? 'Advisory notice; review visually if relevant.' });
+        } else {
+          activeTokenWarnings++;
+          diagnostics.push({ ...f, check: 'tokens-dark', theme: 'dark', severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
+        }
+      }
+    } catch (error) {
+      if (tokDarkCheck.exitCode === null) tokDarkCheck.exitCode = error?.exitCode ?? 1;
+      if (!existsSync(tokDarkLog)) writeFileSync(tokDarkLog, error.message + '\n');
+      tokDarkCheck.evidenceError = error.message;
+    }
+  };
 
   try {
     // 1. Primary tokens check (reusing browser if available; skipped in --stage sketch for fast canvas feedback).
@@ -634,6 +851,14 @@ export async function verifyInProcess(argv) {
       }
     }
 
+    // Fast --only tokens mode: run tokens (+ tokens-dark if dark theme is declared) without PNG/inspect.
+    if (ctx.stage === 'tokens-only') {
+      const darkDeclared = Boolean(tokenReport?.hasDarkTheme) || hasDeclaredDarkThemeInSource(ctx.source, ctx.projectCss);
+      stateCoverage.darkTheme.declared = darkDeclared;
+      if (darkDeclared && !ctx.explicitTheme) {
+        await runTokensDarkInProcess();
+      }
+    } else {
     // Helper to run an in-process inspect step against the shared browser.
     const runInProcessShot = async (name, shotArgv, logPath, extraShotOpts = {}) => {
       const lines = [];
@@ -732,7 +957,7 @@ export async function verifyInProcess(argv) {
       }
     }
 
-    // Generate compact overview-1440.png contact sheet for desktop frame in full and sketch stages.
+    // Generate compact overview-1440.png and overview-390.png contact sheets in full and sketch stages.
     if ((ctx.stage === 'full' || ctx.stage === 'sketch') && browser && frames.length > 0) {
       const desktopFrame = frames.find(f => f.width === 1440) ?? frames.find(f => f.width >= 768) ?? frames[0];
       if (desktopFrame && existsSync(desktopFrame.screenshot)) {
@@ -752,6 +977,29 @@ export async function verifyInProcess(argv) {
           );
           desktopFrame.overview = ov.path;
           overviewPath = ov.path;
+          if (desktopFrame.width <= 500 && (desktopFrame.strips?.length ?? 0) > 0) {
+            overviewMobilePath = ov.path;
+          }
+        } catch {}
+      }
+      const mobileFrame = frames.find(f => f.width <= 500 && f !== desktopFrame);
+      if (mobileFrame && (mobileFrame.strips?.length ?? 0) > 0 && existsSync(mobileFrame.screenshot)) {
+        const targetMobileOverview = join(ctx.directory, `overview-${mobileFrame.width}.png`);
+        try {
+          const ovMob = await renderOverviewSheet(
+            browser,
+            mobileFrame.strips,
+            {
+              width: mobileFrame.width,
+              height: mobileFrame.height,
+              documentHeight: mobileFrame.capture?.documentHeight ?? mobileFrame.height,
+              sourceName: basename(ctx.source),
+              fallbackScreenshot: mobileFrame.screenshot,
+            },
+            targetMobileOverview,
+          );
+          mobileFrame.overview = ovMob.path;
+          overviewMobilePath = ovMob.path;
         } catch {}
       }
     }
@@ -769,45 +1017,7 @@ export async function verifyInProcess(argv) {
     if (ctx.stage === 'full' && !hasAt && reportsByWidth.size > 0) {
       // 3. Dark theme verification (tokens-dark + inspect-dark) reusing the SAME browser.
       if (discovered.hasDarkTheme && !hasThemeFlag) {
-        {
-          const tokDarkLog = join(ctx.directory, 'tokens-dark.log');
-          const tokDarkCheck = { name: 'tokens-dark', exitCode: null, error: null, signal: null, log: tokDarkLog };
-          results.push(tokDarkCheck);
-          try {
-            const darkRes = await runTokensCheck({
-              file: ctx.targetSpec,
-              widths: ctx.widthList,
-              mode: ctx.modeVal,
-              theme: 'dark',
-              strict: true,
-              json: true,
-              projectCss: ctx.projectCss,
-              logger: { log: () => {} },
-            }, browser);
-            tokDarkCheck.exitCode = darkRes.exitCode;
-            writeFileSync(tokDarkLog, darkRes.logText);
-            const darkTok = darkRes.report;
-            if (darkTok.schemaVersion !== 1 || darkTok.sourceSha256 !== ctx.before || !darkTok.browserAvailable) {
-              throw new Error('Missing or mismatched dark token evidence.');
-            }
-            writeFileSync(join(ctx.directory, 'tokens-dark.json'), JSON.stringify(darkTok, null, 2) + '\n');
-            tokDarkCheck.hasFindings = darkTok.findings.some(f => !isAdvisoryTokenFinding(f));
-            for (const f of darkTok.findings) {
-              // Do not double-count static warnings already reported in the primary tokens check.
-              if (isStaticTokenFinding(f) && primaryStaticKeys.has(tokenFindingKey(f))) continue;
-              if (isAdvisoryTokenFinding(f)) {
-                advisories.push({ ...f, severity: 'advisory', check: 'tokens-dark', theme: 'dark', repair: repairs[f.code] ?? 'Advisory notice; review visually if relevant.' });
-              } else {
-                activeTokenWarnings++;
-                diagnostics.push({ ...f, check: 'tokens-dark', theme: 'dark', severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
-              }
-            }
-          } catch (error) {
-            if (tokDarkCheck.exitCode === null) tokDarkCheck.exitCode = error?.exitCode ?? 1;
-            if (!existsSync(tokDarkLog)) writeFileSync(tokDarkLog, error.message + '\n');
-            tokDarkCheck.evidenceError = error.message;
-          }
-        }
+        await runTokensDarkInProcess();
 
         {
           const darkOutBase = join(ctx.directory, ctx.widthList.length > 1 ? 'frame-dark.png' : `frame-dark-${ctx.widthList[0]}.png`);
@@ -904,6 +1114,7 @@ export async function verifyInProcess(argv) {
         }
       }
     }
+    }
   } finally {
     if (browser) await browser.close();
   }
@@ -911,7 +1122,7 @@ export async function verifyInProcess(argv) {
   return finalizeReport(ctx, {
     results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
     skippedInSketch, tokenReport, activeTokenWarnings, stateCoverage,
-    reportsByWidth, overview: overviewPath,
+    reportsByWidth, overview: overviewPath, overviewMobile: overviewMobilePath,
   });
 }
 
@@ -933,15 +1144,41 @@ function verifyWithRunner(argv, run) {
 
   const steps = ctx.stage === 'sketch'
     ? [['inspect', [ctx.targetSpec, ...ctx.inspectArgs, '--out', join(ctx.directory, 'frame.png'), '--strict']]]
-    : [
-        ['tokens', ['check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, ...ctx.themeArgs, ...ctx.projectCssArgs, '--strict', '--json']],
-        ['inspect', [ctx.targetSpec, ...ctx.inspectArgs, '--out', join(ctx.directory, 'frame.png'), '--strict']],
-      ];
+    : ctx.stage === 'tokens-only'
+      ? [['tokens', ['check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, ...ctx.themeArgs, ...ctx.projectCssArgs, '--strict', '--json']]]
+      : [
+          ['tokens', ['check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, ...ctx.themeArgs, ...ctx.projectCssArgs, '--strict', '--json']],
+          ['inspect', [ctx.targetSpec, ...ctx.inspectArgs, '--out', join(ctx.directory, 'frame.png'), '--strict']],
+        ];
   let tokenReport = null;
   let activeTokenWarnings = 0;
   let overviewPath = null;
+  let overviewMobilePath = null;
   const primaryStaticKeys = new Set();
   const reportsByWidth = new Map();
+
+  const runTokensDarkSync = () => {
+    const tokDarkRes = run(process.execPath, [join(ctx.scriptRoot, 'tokens.mjs'), 'check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, '--theme', 'dark', ...ctx.projectCssArgs, '--strict', '--json'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
+    const tokDarkLog = join(ctx.directory, 'tokens-dark.log');
+    writeFileSync(tokDarkLog, (tokDarkRes.stdout ?? '') + (tokDarkRes.stderr ?? '') + (tokDarkRes.error ? '\n' + tokDarkRes.error.message : ''));
+    const tokDarkCheck = { name: 'tokens-dark', exitCode: tokDarkRes.status ?? null, error: tokDarkRes.error?.message ?? null, signal: tokDarkRes.signal ?? null, log: tokDarkLog };
+    results.push(tokDarkCheck);
+    try {
+      const darkTok = JSON.parse(tokDarkRes.stdout);
+      if (darkTok.schemaVersion !== 1 || darkTok.sourceSha256 !== ctx.before || !darkTok.browserAvailable) throw new Error('Missing or mismatched dark token evidence.');
+      writeFileSync(join(ctx.directory, 'tokens-dark.json'), JSON.stringify(darkTok, null, 2) + '\n');
+      tokDarkCheck.hasFindings = darkTok.findings.some(f => !isAdvisoryTokenFinding(f));
+      for (const f of darkTok.findings) {
+        if (isStaticTokenFinding(f) && primaryStaticKeys.has(tokenFindingKey(f))) continue;
+        if (isAdvisoryTokenFinding(f)) {
+          advisories.push({ ...f, severity: 'advisory', check: 'tokens-dark', theme: 'dark', repair: repairs[f.code] ?? 'Advisory notice; review visually if relevant.' });
+        } else {
+          activeTokenWarnings++;
+          diagnostics.push({ ...f, check: 'tokens-dark', theme: 'dark', severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
+        }
+      }
+    } catch (error) { tokDarkCheck.evidenceError = error.message; }
+  };
 
   for (const [name, options] of steps) {
     const result = run(process.execPath, [join(ctx.scriptRoot, name + '.mjs'), ...options], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
@@ -973,7 +1210,10 @@ function verifyWithRunner(argv, run) {
           const png = join(ctx.directory, ctx.widthList.length > 1 ? 'frame-' + width + '.png' : 'frame.png');
           const reportPath = png.replace(/\.png$/, '.json'), report = validateInspectFrame(reportPath, png, width, ctx.before);
           reportsByWidth.set(width, report);
-          if (report.overview && !overviewPath) overviewPath = report.overview;
+          if (report.overview) {
+            if (width <= 500 && !overviewMobilePath) overviewMobilePath = report.overview;
+            if (!overviewPath) overviewPath = report.overview;
+          }
           const strips = Array.isArray(report.strips) ? report.strips : [];
           frames.push({
             width, height: report.viewport.height, capture: report.capture, screenshot: png,
@@ -992,6 +1232,17 @@ function verifyWithRunner(argv, run) {
     } catch (error) { check.evidenceError = error.message; }
   }
 
+  if (ctx.stage === 'tokens-only') {
+    const darkDeclared = Boolean(tokenReport?.hasDarkTheme) || hasDeclaredDarkThemeInSource(ctx.source, ctx.projectCss);
+    stateCoverage.darkTheme.declared = darkDeclared;
+    if (darkDeclared && !ctx.explicitTheme) runTokensDarkSync();
+    return finalizeReport(ctx, {
+      results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
+      skippedInSketch, tokenReport, activeTokenWarnings, stateCoverage,
+      reportsByWidth, overview: overviewPath, overviewMobile: overviewMobilePath,
+    });
+  }
+
   const discovered = mergeDiscoveredStates(reportsByWidth);
   stateCoverage.darkTheme.declared = Boolean(discovered.hasDarkTheme);
   stateCoverage.tabs.total = discovered.tabs.length;
@@ -1000,26 +1251,7 @@ function verifyWithRunner(argv, run) {
   const hasAt = ctx.inspectArgs.includes('--at'), hasThemeFlag = ctx.inspectArgs.includes('--theme'), hasClickFlag = ctx.inspectArgs.includes('--click');
   if (ctx.stage === 'full' && !hasAt && reportsByWidth.size > 0) {
     if (discovered.hasDarkTheme && !hasThemeFlag) {
-      const tokDarkRes = run(process.execPath, [join(ctx.scriptRoot, 'tokens.mjs'), 'check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, '--theme', 'dark', ...ctx.projectCssArgs, '--strict', '--json'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
-      const tokDarkLog = join(ctx.directory, 'tokens-dark.log');
-      writeFileSync(tokDarkLog, (tokDarkRes.stdout ?? '') + (tokDarkRes.stderr ?? '') + (tokDarkRes.error ? '\n' + tokDarkRes.error.message : ''));
-      const tokDarkCheck = { name: 'tokens-dark', exitCode: tokDarkRes.status ?? null, error: tokDarkRes.error?.message ?? null, signal: tokDarkRes.signal ?? null, log: tokDarkLog };
-      results.push(tokDarkCheck);
-      try {
-        const darkTok = JSON.parse(tokDarkRes.stdout);
-        if (darkTok.schemaVersion !== 1 || darkTok.sourceSha256 !== ctx.before || !darkTok.browserAvailable) throw new Error('Missing or mismatched dark token evidence.');
-        writeFileSync(join(ctx.directory, 'tokens-dark.json'), JSON.stringify(darkTok, null, 2) + '\n');
-        tokDarkCheck.hasFindings = darkTok.findings.some(f => !isAdvisoryTokenFinding(f));
-        for (const f of darkTok.findings) {
-          if (isStaticTokenFinding(f) && primaryStaticKeys.has(tokenFindingKey(f))) continue;
-          if (isAdvisoryTokenFinding(f)) {
-            advisories.push({ ...f, severity: 'advisory', check: 'tokens-dark', theme: 'dark', repair: repairs[f.code] ?? 'Advisory notice; review visually if relevant.' });
-          } else {
-            activeTokenWarnings++;
-            diagnostics.push({ ...f, check: 'tokens-dark', theme: 'dark', severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
-          }
-        }
-      } catch (error) { tokDarkCheck.evidenceError = error.message; }
+      runTokensDarkSync();
 
       const darkOutBase = join(ctx.directory, ctx.widthList.length > 1 ? 'frame-dark.png' : `frame-dark-${ctx.widthList[0]}.png`);
       const darkRes = run(process.execPath, [join(ctx.scriptRoot, 'inspect.mjs'), ctx.targetSpec, ...ctx.inspectArgs, '--theme', 'dark', '--out', darkOutBase, '--strict'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
@@ -1111,7 +1343,7 @@ function verifyWithRunner(argv, run) {
   return finalizeReport(ctx, {
     results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
     skippedInSketch, tokenReport, activeTokenWarnings, stateCoverage,
-    reportsByWidth, overview: overviewPath,
+    reportsByWidth, overview: overviewPath, overviewMobile: overviewMobilePath,
   });
 }
 

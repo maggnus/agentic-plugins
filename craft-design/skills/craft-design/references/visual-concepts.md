@@ -36,6 +36,8 @@ Before generating any image, lock a **5-line Lighting Bible** so every frame loo
 3. **Living Presence (`3:2` / `16:9`):** people inside the real ritual from behind, over the shoulder or in silhouette—never posing.
 4. **Architectural Threshold / Diptych Partner (`16:9` / `4:5`, optional 4th–5th frame):** doorway at dusk, quiet room after hours or material pairing.
 
+> **Sandboxed `image-generator` hosts (e.g., Antigravity):** when generated `.jpg`/`.png` files land in an external artifact directory instead of the workspace, copy each approved frame into the project's local `img/` directory and verify pixel dimensions (`<= 1600px` wide) before referencing it in HTML.
+
 ## Produce, inspect and transfer
 
 For an optional flat layout proposal (`concept.png`), request a flat view (no device mockup/perspective), record tool/provider identity, and treat rendered text as layout inspiration only—the brief governs facts, labels and real referents (never replace real people/products/landmarks with generated imagery).

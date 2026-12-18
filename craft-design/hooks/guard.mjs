@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Cooperative workflow guard, not a sandbox. Active only after guide begin.
-import {readFileSync,writeFileSync,mkdirSync,existsSync,unlinkSync,realpathSync} from 'node:fs';
-import {resolve,join,basename,sep} from 'node:path';
+import {readFileSync,writeFileSync,mkdirSync,existsSync,unlinkSync,realpathSync,lstatSync} from 'node:fs';
+import {resolve,join,basename,dirname,isAbsolute,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {skillRoot,loadState} from '../skills/craft-design/scripts/craft-guide.mjs';
-import {guardDirectory,issueInvocation,resolveGuidePath} from '../skills/craft-design/scripts/guide-runtime.mjs';
+import {guardDirectory,issueInvocation,resolveGuidePath,expandHome} from '../skills/craft-design/scripts/guide-runtime.mjs';
 
 // Deliberately narrow: exactly one literal command, never shell expansion/code.
 export function words(command) {
@@ -43,8 +43,102 @@ const makeDeny=isAgy=>reason=>isAgy
   : {hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'craft-design: '+reason}};
 const makeAllow=isAgy=>isAgy?{decision:'allow'}:{};
 const CHOOSE_TOOLS=/^(Read|Glob|Grep|ToolSearch|tool_search|list_tools|search_tools|AskUserQuestion|TodoWrite|read_file|view_file|view_file_outline|view_code_item|find_by_name|grep_search|list_dir|ask_question|update_steps|search_web|list_resources|read_resource)$/;
+const READ_FILE_TOOLS=/^(Read|read_file|view_file)$/;
+const READ_PATH_KEYS=['file_path','path','Path','AbsolutePath','absolute_path'];
+const STEP_OUTPUT_RE=/\/\.system_generated\/steps\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/output\.txt$/;
 const SHELL_TOOLS=/^(Bash|shell|shell_command|exec_command|run_command|terminal)$/i;
 const realpathOrResolve=p=>{try{return realpathSync(p);}catch{return resolve(p);}};
+
+function extractReadTargetPath(input) {
+  if(!input||typeof input!=='object'||Array.isArray(input))return null;
+  let found=null;
+  for(const key of READ_PATH_KEYS) {
+    if(!(key in input)||input[key]===undefined||input[key]===null)continue;
+    if(typeof input[key]!=='string')return null;
+    const val=input[key].trim();
+    if(!val)continue;
+    if(found!==null&&found!==val)return null;
+    found=val;
+  }
+  return found;
+}
+
+function canonicalizeNoSymlinkLeaf(resolved) {
+  let leafStat=null;
+  try{leafStat=lstatSync(resolved);}catch(err){if(err?.code!=='ENOENT')return null;}
+  if(leafStat) {
+    if(leafStat.isSymbolicLink()||!leafStat.isFile()||leafStat.nlink>1)return null;
+    try{return {real:realpathSync(resolved),stat:leafStat};}catch{return null;}
+  }
+  let cur=dirname(resolved);
+  const tail=[basename(resolved)];
+  while(true) {
+    let st=null;
+    try{st=lstatSync(cur);}catch(err){
+      if(err?.code!=='ENOENT')return null;
+      const parent=dirname(cur);
+      if(parent===cur)return null;
+      tail.unshift(basename(cur));
+      cur=parent;
+      continue;
+    }
+    if(st.isSymbolicLink()) {
+      let realCur;
+      try{realCur=realpathSync(cur);}catch{return null;}
+      let realSt;
+      try{realSt=lstatSync(realCur);}catch{return null;}
+      if(!realSt.isDirectory())return null;
+      return {real:join(realCur,...tail),stat:null};
+    }
+    if(!st.isDirectory())return null;
+    try{return {real:join(realpathSync(cur),...tail),stat:null};}catch{return null;}
+  }
+}
+
+function hasSymlinkStepSegment(resolved) {
+  let cur=dirname(resolved);
+  for(let depth=0;depth<3;depth++) {
+    try{if(lstatSync(cur).isSymbolicLink())return true;}catch(err){if(err?.code!=='ENOENT')return true;}
+    const parent=dirname(cur);
+    if(parent===cur)break;
+    cur=parent;
+  }
+  return false;
+}
+
+// Narrow read-only exception during reading/choose phases: allow read_file/Read/view_file ONLY
+// on the active .craft-guide-packet.md or Antigravity truncated stdout step output.txt.
+export function isAllowedGuideReadTool(toolName,input,cwd,root,activeState) {
+  if(!READ_FILE_TOOLS.test(toolName)||!activeState)return false;
+  const rawPath=extractReadTargetPath(input);
+  if(!rawPath||rawPath.includes('\0'))return false;
+  const rawNorm=rawPath.replaceAll('\\','/');
+  if(rawNorm.split('/').includes('..'))return false;
+  const resolved=resolveGuidePath(cwd,rawPath);
+  const canon=canonicalizeNoSymlinkLeaf(resolved);
+  if(!canon)return false;
+  const {real,stat}=canon;
+  const rootReal=realpathOrResolve(root);
+  const libReal=realpathOrResolve(join(root,'library'));
+  const stateReal=realpathOrResolve(activeState);
+  const dirPrefix=p=>p.endsWith(sep)?p:p+sep;
+  const isInside=(target,dir)=>target===dir||target.startsWith(dirPrefix(dir));
+  if(isInside(real,rootReal)||isInside(real,libReal)||real===stateReal)return false;
+  if(stat) {
+    try {
+      const stateStat=lstatSync(stateReal);
+      if(stat.dev===stateStat.dev&&stat.ino===stateStat.ino)return false;
+    } catch {}
+  }
+  const expectedPacketReal=join(dirname(stateReal),'.craft-guide-packet.md');
+  if(basename(resolved)==='.craft-guide-packet.md'&&real===expectedPacketReal)return true;
+  if(isAbsolute(expandHome(rawPath))) {
+    const normResolved=resolved.replaceAll('\\','/');
+    const normReal=real.replaceAll('\\','/');
+    if(STEP_OUTPUT_RE.test(normResolved)&&STEP_OUTPUT_RE.test(normReal)&&!hasSymlinkStepSegment(resolved))return true;
+  }
+  return false;
+}
 const isSafeSedPrintExpr=expr=>{
   if(typeof expr!=='string'||!expr.trim())return false;
   const parts=expr.split(';').map(s=>s.trim()).filter(Boolean);
@@ -302,7 +396,7 @@ export function guard(event,{root=skillRoot,data=guardDirectory()}={}) {
   const isGuide=argv && basename(argv[0]??'')==='node' && resolveGuidePath(cwd,argv[1]??'')===join(root,'scripts/craft-guide.mjs');
   if(isGuide) {
     if(argv.includes('--no-guard'))return deny('--no-guard cannot be used when the host guard is active.');
-    const verb=argv[2],i=argv.indexOf('--state'),state=i>=0&&argv[i+1]?resolveGuidePath(cwd,argv[i+1]):null;
+    const verb=argv[2],i=argv.indexOf('--state'),state=i>=0&&argv[i+1]&&!argv[i+1].startsWith('--')?resolveGuidePath(cwd,argv[i+1]):null;
     if(!['begin','next','status','decide','catalog','entry','read','cancel','--help'].includes(verb))return deny('Unsupported guide command.');
     if(verb==='cancel') {
       const rest=argv.slice(3),values={};
@@ -317,6 +411,8 @@ export function guard(event,{root=skillRoot,data=guardDirectory()}={}) {
       issueInvocation(root,cwd,argv.slice(2),data);return allow;
     }
     if(activeCorrupt && verb!=='--help')return deny('Guard registry is corrupted. Run node '+join(root,'scripts/craft-guide.mjs')+' cancel --state FILE --reason TEXT to clear it.');
+    if(verb!=='--help' && i>=0 && !state)return deny('--state requires a file path.');
+    if(verb!=='--help' && argv.includes('--packet-file') && !state)return deny('--packet-file requires --state FILE.');
     if(verb==='begin') {
       if(!state)return deny('begin requires --state.');
       mkdirSync(data,{recursive:true,mode:0o700});writeFileSync(registry,JSON.stringify({state,root}),{mode:0o600});
@@ -342,6 +438,7 @@ export function guard(event,{root=skillRoot,data=guardDirectory()}={}) {
     }
     if(active?.pendingStart && verb!=='--help')return deny('Start preparation with a standalone node '+join(root,'scripts/craft-guide.mjs')+' begin --state FILE.');
     if(active && !['catalog','entry','read','cancel','--help'].includes(verb) && state!==active.state)return deny('Use the active state: '+active.state);
+    if(active?.state && ['catalog','entry','read'].includes(verb) && state && state!==active.state)return deny('Use the active state: '+active.state);
     issueInvocation(root,cwd,argv.slice(2),data);return allow;
   }
   if(activeCorrupt)return deny('Guard registry is corrupted. Run node '+join(root,'scripts/craft-guide.mjs')+' cancel --state FILE --reason TEXT to clear it.');
@@ -357,6 +454,7 @@ export function guard(event,{root=skillRoot,data=guardDirectory()}={}) {
   let state;
   try{state=loadState(active.state).state;}catch(error){return deny(error.message);}
   if(state.phase==='ready'||state.phase==='cancelled'){clearRegistry();return allow;}
+  if((state.phase==='reading'||state.phase==='choose')&&isAllowedGuideReadTool(toolName,input,cwd,root,active.state))return allow;
   // During route selection the author may inspect entries, read project brand files and discover tools.
   // Shell writes and arbitrary execution stay blocked; use decide --json.
   if(state.phase==='choose') {

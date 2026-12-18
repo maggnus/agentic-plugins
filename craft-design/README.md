@@ -59,8 +59,10 @@ See [visual concepts](skills/craft-design/references/visual-concepts.md).
 Only one skill is registered: [SKILL.md](skills/craft-design/SKILL.md), a compact router.
 Before authoring a new artifact, `craft-guide.mjs` delivers the capability map, concise
 charter and craft rules (`capability-map + charter.md + charter-craft.md`) in **1 compact
-base packet** (`<= 36 KB`), without duplicating base references into detail packets. Each
-`next` call acknowledges the receipt at the end of the previous packet. Conditional guides
+base packet** (`<= 36 KB`), without duplicating base references into detail packets (full
+packet text is also written to `.craft-guide-packet.md` beside the state file for hosts
+that truncate long stdout). Each `next` call acknowledges the receipt at the end of the
+previous packet. Conditional guides
 (`references/visual-concepts.md`, `references/conventions.md`) load after `decide` only
 when the chosen route/entry requires them; split skills can pull only needed sections via
 `entrySections` or `read --path skills/<id>/sections/ --pick 01,02`, and
@@ -115,16 +117,20 @@ route recording and `verify.mjs` checks.
 In Codex, installing a plugin does **not** trust its hooks: review this plugin's hook in
 `/hooks`. The guard is a workflow check for cooperative authors, not a security sandbox.
 
-### Live Canvas `verify.mjs`, `overview-1440.png` and inspection tiers
+### Live Canvas `verify.mjs`, `overview-1440.png` / `overview-390.png` and inspection tiers
 
-`verify.mjs FILE --state STATE [--stage sketch|calibrate|full]` refuses an incomplete
-guide (accepting both full and `--mode refine` `READY` states), runs strict token and
-render checks in a shared Chromium session, and saves logs, PNGs and `summary.json` in
-`.craft-verification` next to the state. It validates source, PNG and strip hashes,
+`verify.mjs FILE --state STATE [--stage sketch|calibrate|full | --only tokens] [--keep-history]`
+refuses an incomplete guide (accepting both full and `--mode refine` `READY` states), runs
+strict token and render checks in a shared Chromium session, and saves logs, PNGs and
+`summary.json` in `.craft-verification` next to the state (auto-rotating older runs for the
+same stage unless `--keep-history` is passed). It validates source, PNG and strip hashes,
 checks responsive widths together (default `1440,390` at heights `900,844`), emits the
-whole-page contact sheet **`overview-1440.png`**, 1:1 viewport `strips` (`frame-*-s*.png`),
-`compositionProfile` (`whitespaceStats`, `sectionBackgrounds`, `images`), dark/tab state
-captures in `--stage full`, and `repeatCommand`.
+whole-page contact sheets **`overview-1440.png`** and **`overview-390.png`** (4–5 columns
+for narrow mobile strips), 1:1 viewport `strips` (`frame-*-s*.png`), `compositionProfile`
+(`whitespaceStats`, `mobile.viewportRatio`, `sectionBackgrounds`, `images`), grouped
+`stdout` diagnostics/reviews (with full unfiltered details in `summary.json`), dark/tab
+state captures in `--stage full`, and `repeatCommand`. Pass `--only tokens` for a fast
+token + dark-token check without PNG capture or `inspect`.
 
 Findings are separated into three tiers:
 

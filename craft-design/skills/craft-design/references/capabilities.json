@@ -94,7 +94,7 @@
   {
     "id": "inspection",
     "when": "Before delivery and after changing the final artifact",
-    "recommendation": "Run inspect.mjs at requested sizes and view every resulting PNG (including overview-1440.png and 1:1 strips for long pages). --fit enforces no scroll; --contract checks readiness/content/runtime; --mode desktop preserves narrow fixed artboards. shot.mjs only captures. Review findings require repair or resolution; advisory hints are non-blocking. Read references/inspection.md on demand when debugging verify failures or custom contracts.",
+    "recommendation": "Run inspect.mjs at requested sizes and view every resulting PNG (including overview-1440.png, overview-390.png and 1:1 strips for long pages). --fit enforces no scroll; --contract checks readiness/content/runtime; --mode desktop preserves narrow fixed artboards. shot.mjs only captures. Review findings require repair or resolution; advisory hints are non-blocking. Read references/inspection.md on demand when debugging verify failures or custom contracts.",
     "details": [],
     "commands": [
       "inspect.mjs",
@@ -115,7 +115,7 @@
   {
     "id": "delivery",
     "when": "Completing a task or refining existing work",
-    "recommendation": "Keep scope, editability and content (use --mode refine for local revisions). For multi-section pages, run verify.mjs --stage sketch (or --stage calibrate) early, then full verify.mjs at all affected widths together. Errors, token warnings and unresolved reviews block passed (advisory hints do not). Report counts from the latest source-bound results and view overview-1440.png plus every final PNG.",
+    "recommendation": "Keep scope, editability and content (use --mode refine for local revisions). craft-guide.mjs mirrors large packets (>8.5 KB) to .craft-guide-packet.md alongside state (pass --packet-file for a compact stdout card and read .craft-guide-packet.md via read_file; auto-cleaned on READY/cancel). For multi-section pages, run verify.mjs --stage sketch (or --stage calibrate) early, use --only tokens for fast token-only reruns, then full verify.mjs at all affected widths together (--keep-history retains prior run subdirs). Errors, token warnings and unresolved reviews block passed (advisory hints do not). Report counts from the latest source-bound results and view overview-1440.png, overview-390.png plus every final PNG.",
     "details": [],
     "commands": [
       "craft-guide.mjs",

@@ -108,10 +108,15 @@ a layout ran out of ideas.
 4. **Collected length & confident graphic mass:** for a focused landing or
    brand page, target **3–5 expressive, contrasting acts (`~2200–3600px`
    desktop height)**—never a bloated `5300px` scroll of seven repetitive filing
-   drawers. Stop whispering everywhere in timid `0.13`-opacity hairlines when
-   the genre needs **confident graphic mass**: solid dark or chromatic color
-   planes, bold `1.5–2px` structural rules where appropriate, dense editorial
-   typesetting, and assertive contrast.
+   drawers. Never crop a `100svh` cinematic hero down to `840px` merely to shave
+   `60px` toward a `3600px` target if that leaks a pale sliver of the next act
+   into the bottom of `1440×900`—an unbroken first frame beats `60px` saved.
+   On mobile (`390px`), keep compact 4-item stat/fact bands in a **`2×2` grid**
+   rather than stacking `1×4`, keeping mobile scroll collected (`~5.5–6.5× vh`
+   unless content truly requires more). Stop whispering everywhere in timid
+   `0.13`-opacity hairlines when the genre needs **confident graphic mass**:
+   solid dark or chromatic color planes, bold `1.5–2px` structural rules where
+   appropriate, dense editorial typesetting, and assertive contrast.
 
 ### Perceptual balance & optical alignment
 - **Arnheim's visual weight:** balance *mass* (area × contrast × chroma ×
@@ -265,11 +270,12 @@ the brief.
 
 ---
 
-## 8. Pre-ship art-director audit (`overview-1440.png` + `compositionProfile`)
+## 8. Pre-ship art-director audit (`overview-1440.png`, `overview-390.png` + `compositionProfile`)
 
-Inspect **`overview-1440.png`** (whole page at a glance), every 1:1 strip
-(`frame-1440-s*.png`, `frame-390-s*.png`) and `compositionProfile`
-(`whitespaceStats`, `sectionBackgrounds`, `images`) in `summary.json`:
+Inspect **`overview-1440.png`** and **`overview-390.png`** (whole desktop &
+mobile pacing at a glance), every 1:1 strip (`frame-1440-s*.png`,
+`frame-390-s*.png`) and `compositionProfile` (`whitespaceStats`, `mobile`,
+`sectionBackgrounds`, `images`) in `summary.json`:
 
 1. **Cold-Blood Test:** Place `frame-1440-s1.png` mentally next to Aesop, A24,
    Stripe, Teenage Engineering or Pentagram. Does it pull you inside in 1

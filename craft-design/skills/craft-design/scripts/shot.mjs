@@ -528,8 +528,14 @@ export async function renderOverviewSheet(cdpOrOptions, strips, meta = {}, outPa
 
   const pageWidth = Number(meta?.width) || items[0].width || 1440;
   const docHeight = Number(meta?.documentHeight) || items.reduce((m, s) => Math.max(m, (s.y || 0) + (s.height || 0)), 0) || items[0].height || 900;
-  const cols = items.length === 1 ? 1 : items.length === 2 ? 2 : 3;
-  const sheetWidth = cols === 1 ? 1000 : cols === 2 ? 1320 : 1440;
+  const isNarrowMobile = pageWidth <= 500;
+  const cols = isNarrowMobile
+    ? (items.length <= 1 ? 1 : items.length === 2 ? 2 : items.length === 3 ? 3 : items.length === 4 ? 4 : items.length === 5 ? 5 : items.length <= 8 ? 4 : 5)
+    : (items.length === 1 ? 1 : items.length === 2 ? 2 : 3);
+  const sheetWidth = isNarrowMobile
+    ? (cols === 1 ? 520 : cols === 2 ? 920 : cols === 3 ? 1280 : 1440)
+    : (cols === 1 ? 1000 : cols === 2 ? 1320 : 1440);
+  const gridGap = cols >= 4 ? 14 : 18;
   const sourceLabel = meta?.sourceName ? escapeHtmlText(meta.sourceName) : 'page';
   const cardsHtml = items.map((st, i) => {
     const idx = st.index ?? (i + 1);
@@ -547,7 +553,7 @@ export async function renderOverviewSheet(cdpOrOptions, strips, meta = {}, outPa
     .hdr{display:flex;justify-content:space-between;align-items:baseline;gap:16px;padding-bottom:14px;margin-bottom:16px;border-bottom:1px solid rgba(255,255,255,.14)}
     .title{font-weight:700;font-size:14px;letter-spacing:.03em;color:#fafafa}
     .stats{font-size:12px;color:#a1a1aa}
-    .grid{display:grid;grid-template-columns:repeat(${cols},minmax(0,1fr));gap:18px;align-items:start}
+    .grid{display:grid;grid-template-columns:repeat(${cols},minmax(0,1fr));gap:${gridGap}px;align-items:start}
     .tile{margin:0;background:#27272a;border:1px solid rgba(255,255,255,.14);border-radius:6px;overflow:hidden}
     figcaption{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;background:#202024;border-bottom:1px solid rgba(255,255,255,.1);font-size:12px}
     .tag{font-weight:700;color:#fafafa}
@@ -616,6 +622,7 @@ export async function renderOverviewSheet(cdpOrOptions, strips, meta = {}, outPa
       path: resolvedOut,
       width: sheetWidth,
       height: captureHeight,
+      columns: cols,
       stripsCount: items.length,
       sha256: sha256(pngBuf),
     };

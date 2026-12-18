@@ -231,6 +231,19 @@ const emilMerged = read(join(library, 'skills/emil-design-eng/ENTRY.md'));
 assert.ok(Buffer.byteLength(emilMerged) > 25000 && emilMerged.includes('# Design Engineering') && emilMerged.includes('## Review Checklist'), 'emil-design-eng ENTRY.md contains full merged content');
 assert.deepEqual(parseCoreSections(read(join(library, 'skills/taste-skill/ENTRY.md'))), ['01', '02', '05', '10'], 'taste-skill ENTRY.md carries craft.core_sections in frontmatter');
 
+// v17.4 documentation & workflow surface checks.
+assert.ok(read(join(library, 'craft/color.md')).includes('Material Finish beside Photography'), 'color.md documents Material Finish beside Photography');
+assert.ok(read(join(library, 'craft/composition.md')).includes('2×2') && read(join(library, 'craft/composition.md')).includes('overview-390.png'), 'composition.md documents mobile 2×2 grids and overview-390.png');
+assert.ok(read(join(library, 'craft/anti-ai-slop.md')).includes('Elena Rostova'), 'anti-ai-slop.md flags recycled AI placeholder names');
+assert.ok(read(join(skill, 'references/visual-concepts.md')).includes('image-generator'), 'visual-concepts.md notes sandboxed image-generator hosts');
+const inspectionDoc = read(join(skill, 'references/inspection.md'));
+for (const token of ['overview-390.png', '--only tokens', '--keep-history', 'viewportRatio']) {
+  assert.ok(inspectionDoc.includes(token), `references/inspection.md documents ${token}`);
+}
+for (const token of ['.craft-guide-packet.md', 'overview-390.png', '--only tokens', '--keep-history']) {
+  assert.ok(router.includes(token), `SKILL.md mentions ${token}`);
+}
+
 // Run sync-library.mjs --check (rebrand & hygiene verification).
 execFileSync(process.execPath, [join(plugin, 'scripts/sync-library.mjs'), '--check'], { stdio: 'inherit' });
 

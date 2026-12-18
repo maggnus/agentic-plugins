@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findBrowser, launchBrowser } from '../skills/craft-design/scripts/cdp.mjs';
-import { parseShotArgs, runShot } from '../skills/craft-design/scripts/shot.mjs';
+import { parseShotArgs, runShot, renderOverviewSheet } from '../skills/craft-design/scripts/shot.mjs';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), '../skills/craft-design/scripts/inspect.mjs');
 const work = mkdtempSync(join(tmpdir(), 'craft-inspection-test-'));
@@ -460,7 +460,28 @@ try {
       assert.ok(cp.whitespaceStats.contentCoverageRatio > 0 && cp.whitespaceStats.contentCoverageRatio < 1, 'contentCoverageRatio in (0, 1)');
       assert.ok(cp.whitespaceStats.emptyMarginShare >= 0 && cp.whitespaceStats.emptyMarginShare < 1, 'emptyMarginShare in [0, 1)');
 
-      console.log('inspection fixtures passed: clipping, bleed-type, photo-hero contrast, occlusion, repair, scroll policy, WCAG inline links, captions, 8 advisory heuristics, compositionProfile, overview sheet, names, images, fonts, state and hashes');
+      // Mobile contact sheet (width <= 500): renderOverviewSheet uses 4-5 columns and stays <= 1440px wide.
+      const mobileLongHtml = `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>*{box-sizing:border-box}body{margin:0;background:#18181b;color:#fafafa;font:16px/1.5 Arial,sans-serif}
+        section{min-height:820px;padding:24px;border-bottom:1px solid #3f3f46}</style>
+        <body><main>${Array.from({ length: 9 }, (_, i) => `<section><h2>Mobile Act ${i + 1}</h2><p>Compact mobile band ${i + 1}.</p></section>`).join('')}</main></body></html>`;
+      const mobileOverviewPng = join(work, 'overview-390.png');
+      const mobileOvRun = await run('mobile-overview', mobileLongHtml, ['--full', '--overview', mobileOverviewPng], 390, 844);
+      assert.equal(mobileOvRun.status, 0, mobileOvRun.stdout);
+      assert.ok(mobileOvRun.report.strips.length >= 9, `long mobile page generates >= 9 strips (got ${mobileOvRun.report.strips.length})`);
+      assert.ok(existsSync(mobileOverviewPng), 'mobile overview-390.png written to disk');
+      const mobOvBuf = readFileSync(mobileOverviewPng);
+      assert.equal(mobOvBuf.subarray(1, 4).toString(), 'PNG', 'mobile overview-390.png is a valid PNG');
+      const mobOvW = mobOvBuf.readUInt32BE(16), mobOvH = mobOvBuf.readUInt32BE(20);
+      assert.ok(mobOvW > 0 && mobOvW <= 1440 && mobOvH > 0, `mobile overview dimensions (${mobOvW}x${mobOvH}) fit <= 1440px wide`);
+      const directMob5 = await renderOverviewSheet(browser, mobileOvRun.report.strips, { width: 390, height: 844, documentHeight: mobileOvRun.report.capture.documentHeight, sourceName: 'mobile.html' }, join(work, 'overview-390-5col.png'));
+      assert.equal(directMob5.columns, 5, '9+ mobile strips render in 5 columns');
+      assert.ok(directMob5.width <= 1440 && directMob5.height < 2200, `5-col mobile overview stays compact (${directMob5.width}x${directMob5.height})`);
+      const directMob4 = await renderOverviewSheet(browser, mobileOvRun.report.strips.slice(0, 6), { width: 390, height: 844, documentHeight: 4800, sourceName: 'mobile.html' }, join(work, 'overview-390-4col.png'));
+      assert.equal(directMob4.columns, 4, '6-8 mobile strips render in 4 columns');
+      assert.ok(directMob4.width <= 1440, '4-col mobile overview stays <= 1440px wide');
+
+      console.log('inspection fixtures passed: clipping, bleed-type, photo-hero contrast, occlusion, repair, scroll policy, WCAG inline links, captions, 8 advisory heuristics, compositionProfile, overview sheets (desktop+mobile), names, images, fonts, state and hashes');
     } finally {
       await browser.close();
     }

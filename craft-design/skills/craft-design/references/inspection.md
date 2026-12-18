@@ -5,28 +5,40 @@
 `verify.mjs FILE --state STATE --width 1440,390` runs strict theme checks and
 render inspection in a shared Chromium session, validates source, PNG and strip
 hashes, writes `summary.json` and captures into `.craft-verification` next to
-the state, and returns current counts, `compositionProfile`, per-frame reports,
-bounded diagnostics and the exact `repeatCommand`.
+the state (auto-rotating older runs for the same `<stem><stageSuffix>--` prefix
+on completed runs; pass `--keep-history` to keep previous runs), and prints a
+compact grouped `stdout` summary (grouping `>= 3` identical `code + craftId +
+width + state + theme` findings into one entry with `count` and
+`groupedSelectors`, while keeping every raw entry and strip hash in
+`summary.json`).
 
 Choose the stage matching the workflow phase:
 
+- **`--only tokens` (fast token pass, ~4s):** runs `tokens` (plus `tokens-dark`
+  whenever `[data-theme="dark"]` or `prefers-color-scheme: dark` is declared)
+  in one Chromium instance without PNG capture or `inspect` (`stage:
+  "tokens-only"`; cannot be combined with `--stage`). Always finish with full
+  `verify.mjs` and inspect final PNGs before delivery.
 - **`--stage sketch` (Live Canvas Stage 1):** run on the lean visual skeleton
   (`~300–500` lines: real photo series in `img/`, color bands, tonal breaks,
   display scale and primary focal object, before heavy JS or forms). Emits the
-  full-page contact sheet **`overview-1440.png`** plus `frame-1440-s1.png` and
-  `compositionProfile` while skipping `tokens`, `tokens-dark`, `inspect-dark`
-  and tab-click sweeps and not blocking `passed` on `unresolvedReviews` (render
-  `errors` and check failures still block), so you can inspect pacing, graphic
-  mass and dead voids and recut early.
+  full-page contact sheet **`overview-1440.png`** (plus **`overview-390.png`**
+  when mobile strips exist), `frame-1440-s1.png` and `compositionProfile` while
+  skipping `tokens`, `tokens-dark`, `inspect-dark` and tab-click sweeps and not
+  blocking `passed` on `unresolvedReviews` (render `errors` and check failures
+  still block), so you can inspect pacing, graphic mass and dead voids and recut
+  early.
 - **`--stage calibrate`:** fast first-screen calibration (`1440×900` and
   `390×844` without `--full`), deferring `unused-token` and `mutation-no-effect`
   while keeping `literal` warnings blocking.
 - **`--stage full` (default — Stage 2 delivery):** captures the full document,
-  emits **`overview-1440.png`** alongside overlapping **1:1 viewport strips**
+  emits **`overview-1440.png`** and mobile **`overview-390.png`** (4–5 column
+  portrait grid for `width <= 500` when strips exist; recorded in `overview`,
+  `overviewMobile` and `overviews`) alongside overlapping **1:1 viewport strips**
   (`frame-*-s1.png`, `frame-*-s2.png`, … with per-strip hashes and
-  `uncoveredIntervals`), records `compositionProfile`, and—without `--at`—tests
-  declared `[data-theme="dark"]` states and up to 6 inactive tabs
-  (`stateCoverage`, `stateFrames`).
+  `uncoveredIntervals`), records `compositionProfile` (including
+  `mobile.viewportRatio`), and—without `--at`—tests declared `[data-theme="dark"]`
+  states and up to 6 inactive tabs (`stateCoverage`, `stateFrames`).
 
 Use `--fit` only for single-screen no-scroll artifacts (default heights `900`
 desktop, `844` phone). Explicit `--at` keeps a targeted capture.
@@ -39,19 +51,23 @@ repeat the full command after edits; inspect **`overview-1440.png`** and
 regress after a shared style change. Never copy an old PNG or count into the
 final delivery.
 
-## Contact sheet (`overview-1440.png`) & `compositionProfile`
+## Contact sheets (`overview-1440.png`, `overview-390.png`) & `compositionProfile`
 
-For multi-section pages, `verify.mjs` / `inspect.mjs` emit two compositional
-aids designed for the Art-Director Critique Pass in `charter.md`:
+For multi-section pages, `verify.mjs` / `inspect.mjs` emit compositional aids
+designed for the Art-Director Critique Pass in `charter.md`:
 
-- **`overview-1440.png`:** a full-page scaled contact sheet showing every act
-  together in one glance—built to expose filing-cabinet uniformity, dead
-  `160–200px` blank gaps, one-legged left headers, weak tonal contrast and
-  bloated page length that can hide when viewing isolated strips one by one.
+- **`overview-1440.png` & `overview-390.png`:** scaled contact sheets showing
+  desktop (3 columns) and mobile `<= 500px` (4–5 columns, `<= 1440px` wide)
+  acts in one glance—built to expose filing-cabinet uniformity, dead `160–200px`
+  blank gaps, one-legged left headers, weak tonal contrast and bloated scroll
+  length that can hide when viewing isolated strips one by one.
 - **`compositionProfile`** (recorded in `summary.json` and desktop frame JSON):
   - **`whitespaceStats`:** summarizes vertical inter-section voids, empty
     canvas ratios, horizontal column balance and total document height to flag
     dead-void bloat.
+  - **`mobile`:** records `{ width, documentHeight, viewportRatio }` from the
+    mobile capture (`390px`) and appends a non-blocking scroll-length hint to
+    `compositionSummary` when `viewportRatio > 6.5`.
   - **`sectionBackgrounds`:** samples resolved background surfaces and
     lightness across major bands to detect single-tone monotony and verify
     planned `.on-dark` / `.band-chromatic` / `.chapter-paper` chapters.
@@ -142,10 +158,14 @@ href="...">`, distinct from untrusted external CSS CDNs flagged by
 - Scoped alternate chapters (`.on-dark`, `.band-chromatic`, `.chapter-paper`,
   `.chapter-light`) re-declare dependent tokens inside the theme block and are
   verified cleanly alongside `:root` and `[data-theme="dark"]`.
-- Tokens inactive at one width but bound at another requested width, or bound
-  exclusively to dynamic pseudo-classes (`:hover`, `:focus-visible`, `:active`,
-  `:disabled`, `:invalid`) or inactive media blocks, are deferred rather than
-  flagged as `mutation-no-effect`; `border: 0` does not trigger
+- Tokens inactive at one width but bound at another requested width, bound to
+  conditional state selectors (`:hover`, `:focus-visible`, `:active`,
+  `:disabled`, `:invalid`, any `[data-*]` except `data-craft-id`, dynamic
+  `[aria-*]`, `.is-*`/`.has-*` whose base exists in DOM, or inactive `@media`),
+  or bound inside `display: none` containers with a dynamic/media reveal rule
+  (e.g., `.mobile-drawer` + `.mobile-drawer.is-open`) are deferred rather than
+  flagged as `mutation-no-effect`; dead `display: none` blocks and broken
+  visible bindings still fail. `border: 0` does not trigger
   `possible-duplicate`.
 - Bundled design-system scales remain protected in `exceptions` even when key
   brand tokens (`--accent`, `--font-*`) are adapted; custom author tokens still

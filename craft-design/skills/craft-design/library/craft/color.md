@@ -93,6 +93,18 @@ Achromatic translucent `rgba(0,0,0,α)` / `rgba(255,255,255,α)` /
 (photographic scrims) without bloating `:root`; borders and hairlines still
 use `var(--border)`.
 
+### Material Finish beside Photography
+
+When buttons, cards, forms or interactive widgets sit next to real 35mm
+photography, avoid flat single-color rectangles and identical razor `1px` boxes:
+- Give primary buttons subtle physical edge and lift—a delicate top specular
+  highlight (`inset 0 1px 0 rgba(255,255,255,0.18)`), soft grounding shadow or
+  slight tonal gradient instead of a dead flat fill.
+- Unify large flat surfaces with barely perceptible paper/film grain
+  (`::before`, `opacity <= 0.05`, `pointer-events: none`) and give tactile
+  interactive objects genuine depth (recessed trays, beveled rims, layered
+  tonal shading) so UI and photography belong to the same physical room.
+
 ## Perceptual color & light physics
 
 - **Helmholtz–Kohlrausch:** high-chroma hues read brighter than grey at equal
