@@ -3108,8 +3108,15 @@ export function auditTokenContrast(source, { projectCss = false, sourceLabel = n
         } else if (/^--(.+)-on$/.test(name)) {
           const base = `--${name.slice(2, -3)}`;
           if (scope.has(base)) checkPair(name, base, 'on-fill', textMin);
-        } else if (/^--.+-(?:ink)$/.test(name) && name !== '--ink') {
-          checkPair(name, primaryGround, 'status-text', textMin);
+        } else if (/^--(.+)-ink$/.test(name) && name !== '--ink') {
+          const prefix = name.slice(2, -4);
+          if (scope.has(`--${prefix}-bg`)) {
+            checkPair(name, `--${prefix}-bg`, 'on-fill', textMin);
+          } else if (scope.has(`--${prefix}`)) {
+            checkPair(name, `--${prefix}`, 'on-fill', textMin);
+          } else if (/^(?:status-)?(?:ok|success|warn|warning|danger|error|destructive|info|positive|negative|accent|brand|primary|secondary)$/.test(prefix)) {
+            checkPair(name, primaryGround, 'status-text', textMin);
+          }
         }
       }
     }

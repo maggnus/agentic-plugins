@@ -950,7 +950,7 @@ async function renderOnePng(browser, url, outPngPath, { width = 1440, height = 9
 }
 
 export async function exportPng(source, options = {}, sharedBrowser = null) {
-  const { outPath, scale = 2, width = null, height = null, full = false, theme = null, wait = 0 } = options;
+  const { outPath, scale = 2, width = null, height = null, full = false, theme = null, wait = 0, artboard = null } = options;
   if (!outPath) throw new Error('exportPng requires --out <file.png|dir>');
   if (![1, 2, 3].includes(Number(scale))) throw new Error('--scale must be 1, 2 or 3');
   const absSource = resolve(source);
@@ -972,17 +972,22 @@ export async function exportPng(source, options = {}, sharedBrowser = null) {
     if (isDesignManifestFile(absSource)) {
       const manifest = loadDesignManifest(absSource);
       if (!manifest.artboards.length) throw new Error('design.json contains no valid artboards');
+      const selectedBoards = artboard ? manifest.artboards.filter(b => b.id === artboard) : manifest.artboards;
+      if (artboard && !selectedBoards.length) throw new Error(`Artboard not found in design.json: ${artboard}`);
       const target = resolve(outPath);
       const outputs = [];
-      for (const board of manifest.artboards) {
+      for (const board of selectedBoards) {
         const bScale = board.scale || Number(scale);
-        const bw = width ? Number(width) : board.width;
-        const bh = height ? Number(height) : (board.height || (bw < 600 ? 844 : 900));
-        const dest = /\.png$/i.test(target) && manifest.artboards.length === 1
-          ? target
+        const bw = (selectedBoards.length === 1 && width) ? Number(width) : (board.width || (width ? Number(width) : 1440));
+        const bh = (selectedBoards.length === 1 && height) ? Number(height) : (board.height || (height ? Number(height) : (bw < 600 ? 844 : 900)));
+        const dest = /\.png$/i.test(target)
+          ? (selectedBoards.length === 1
+            ? target
+            : join(dirname(target), `${basename(target, extname(target))}-${safeSlug(board.id)}${bScale > 1 ? `@${bScale}x` : ''}.png`))
           : join(target, `${safeSlug(board.id)}${bScale > 1 ? `@${bScale}x` : ''}.png`);
+        const wantFull = full || (!board.height && !height);
         const res = await renderOnePng(browser, pathToFileURL(board.absFile).href, dest, {
-          width: bw, height: bh, scale: bScale, full: full || !board.height, theme, wait,
+          width: bw, height: bh, scale: bScale, full: wantFull, theme, wait,
         });
         outputs.push({ id: board.id, ...res });
       }
@@ -1167,6 +1172,7 @@ export async function runExport(argv) {
           results.push(await exportPng(source, {
             outPath: targetOut, scale: spec.scale || scale, width: spec.width || null,
             height: spec.height || null, full: Boolean(spec.full), theme: spec.theme || theme, wait,
+            artboard: spec.artboard || null,
           }, browser));
         } else if (spec.format === 'html-bundle') {
           const entry = spec.file ? resolve(manifest.root, spec.file) : manifest.artboards[0]?.absFile;

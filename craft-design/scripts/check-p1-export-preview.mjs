@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -91,6 +91,14 @@ try {
     const badAudit = auditTokenContrast(badCvdCss);
     assert.equal(badAudit.passed, false, 'low-contrast --fg fails audit');
     assert.ok(badAudit.cvdWarningCount > 0, 'similar-luminance red/green collapses under protanopia/deuteranopia and emits CVD warning');
+
+    // Overlay/section ink tokens (--hero-ink) pair with --hero-bg when present and are not falsely checked against light --bg.
+    const heroInkCss = join(work, 'hero-ink.css');
+    writeFileSync(heroInkCss, `:root { --bg: #f3eee3; --fg: #181c19; --hero-bg: #121513; --hero-ink: #f6f1e6; --overlay-ink: #ffffff; --status-danger-ink: #9b1c1c; }\n`);
+    const heroAudit = auditTokenContrast(heroInkCss);
+    assert.equal(heroAudit.passed, true, 'paired --hero-ink on --hero-bg and unpaired --overlay-ink pass cleanly: ' + JSON.stringify(heroAudit.themes[0].failingPairs));
+    assert.ok(heroAudit.themes[0].pairs.some(p => p.fg === '--hero-ink' && p.bg === '--hero-bg'), '--hero-ink is audited against --hero-bg');
+    assert.ok(heroAudit.themes[0].pairs.some(p => p.fg === '--status-danger-ink' && p.bg === '--bg'), '--status-danger-ink is audited against --bg');
   }
 
   // Build realistic fixture workspace for package, PDF, PNG, html-bundle, preview, and batch verify tests.
@@ -274,6 +282,14 @@ document.getElementById('btn-theme').onclick = () => {
       assert.equal(pngBuf.readUInt32BE(16), 1600, '@2x PNG width is exact 1600px');
       assert.equal(pngBuf.readUInt32BE(20), 1200, '@2x PNG height is exact 1200px');
       assert.equal(pngRes.width, 1600);
+
+      // 8b. design.json PNG export respects artboard filter and writes a single PNG file without forcing full-page height.
+      const abPng = join(work, 'hero-single@2x.png');
+      const abPngRes = await exportPng(manifestPath, { outPath: abPng, artboard: 'landing-desktop', width: 800, height: 500, scale: 2 }, browser);
+      assert.equal(abPngRes.outputs.length, 1, 'artboard filter exports only selected artboard');
+      assert.equal(statSync(abPng).isFile(), true, 'single-artboard .png target writes a file, not a directory');
+      assert.equal(abPngRes.outputs[0].width, 1600);
+      assert.equal(abPngRes.outputs[0].height, 1000);
 
       // 9. Package preview.html renders cleanly in Chromium & switches themes live.
       const pkgPreviewUrl = pathToFileURL(join(work, 'out-pkg/preview.html')).href;
