@@ -385,7 +385,7 @@ function computeFlaggedStrips(allFrames) {
     // static baseline SVGs/tables/scrims are never re-flagged across every tab or dark-mode pass.
     if (!isStateFrame) {
       for (const g of meta.largeVerticalGaps ?? []) {
-        if (Number.isFinite(g?.fromY) && Number.isFinite(g?.toY)) {
+        if (Number.isFinite(g?.fromY) && Number.isFinite(g?.toY) && Number(g?.gapPx ?? (g.toY - g.fromY)) >= 240) {
           zones.push({ y0: g.fromY, y1: g.toY, reason: 'large-vertical-gap' });
         }
       }
@@ -799,7 +799,7 @@ function buildCompositionProfile(reportsByWidth, frames, guideState) {
     ? `, coverage ${ws.contentCoverageRatio}, maxGap ${ws.maxVerticalGapPx}px, emptyMargins ${ws.emptyMarginShare}`
     : '';
   const mobilePart = mobileProfile
-    ? `, mobile ${mobileProfile.width}×${mobileProfile.documentHeight}px (${mobileProfile.viewportRatio}x vh)${mobileProfile.viewportRatio > 6.5 ? ' [hint: tall mobile scroll > 6.5x vh — consider 2×2 compact grids]' : ''}`
+    ? `, mobile ${mobileProfile.width}×${mobileProfile.documentHeight}px (${mobileProfile.viewportRatio}x vh)${mobileProfile.viewportRatio > 6.5 ? ' [hint: tall mobile scroll > 6.5x vh — consider tighter section pacing or compact multi-column rows where fitting]' : ''}`
     : '';
   const summaryLine = `${desktopFrame.width}×${profile.documentHeight}px (${profile.viewportRatio}x vh), ${profile.topSections} sections, top bg ${topBg}, boxed ${profile.boxedCardSections}/${profile.topSections}, images ${profile.images.count} (area ${Math.round((profile.images.areaShare ?? 0) * 100)}%, firstScreen: ${profile.images.inFirstScreen ? 'yes' : 'no'}, gen: ${genStatus}), type ${typePart}${wsPart}${mobilePart}`;
   return { compositionProfile: profile, compositionSummary: summaryLine, desktopWidth: desktopFrame.width };

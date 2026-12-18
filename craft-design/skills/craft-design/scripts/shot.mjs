@@ -795,6 +795,14 @@ export async function runShot(rawOpts, sharedBrowser = null) {
             entry = { kind: 'console', message: msg.params.args.map(a => a.value ?? a.description ?? '').join(' ') };
           } else if (msg.method === 'Network.requestWillBeSent') {
             requests.set(msg.params.requestId, { url: msg.params.request?.url ?? '', type: msg.params.type ?? '' });
+          } else if (msg.method === 'Network.responseReceived') {
+            const resp = msg.params.response ?? {};
+            const status = Number(resp.status ?? 0);
+            const reqType = msg.params.type ?? requests.get(msg.params.requestId)?.type ?? '';
+            const reqUrl = resp.url ?? requests.get(msg.params.requestId)?.url ?? '';
+            if (status >= 400 && reqUrl && (reqType === 'Font' || reqType === 'Stylesheet' || /fonts\.googleapis\.com|\.(?:woff2?|ttf|otf|eot)(?:$|\?)/i.test(reqUrl))) {
+              networkFailures.push({ url: reqUrl, type: reqType || 'Stylesheet', status, errorText: `HTTP ${status}` });
+            }
           } else if (msg.method === 'Network.loadingFailed') {
             const req = requests.get(msg.params.requestId) ?? {};
             const reqUrl = req.url ?? '';

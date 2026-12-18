@@ -223,12 +223,14 @@ Eleven contrasting visual worlds for briefs without a fixed brand or design syst
 - **Posture:** clear display-to-deck scale jump, unboxed typographic pull quotes, margin annotations, `2–4` curated photographic plates/diagrams, mono restricted to datelines/folios/captions.
 - **Authentic vs. parody:** effortless print cadence vs. beige `1px`-bordered card stacks masquerading as a magazine.
 
-## Section alternation patterns
+## Section alternation patterns & spatial archetypes
 
-Vary silhouettes along shared vertical rails instead of repeating uniform card grids or 3× zigzag splits:
+Vary both whole-page spatial archetypes (Full-Bleed Cinema, Sculptural Poster, Dual-Track Sticky Index, Daylight Print Zine, Live Artifact First, Precision Workbench) and section silhouettes along shared vertical rails instead of repeating uniform card grids or 3× zigzag splits:
 - **Full-bleed plate (`[editorial]`):** edge-to-edge photo or graphic stage + quiet type zone + directional scrim.
+- **Sticky index rail + scrolling gallery (`320px / 1fr`, `[editorial]` `[publication]`):** anchored left masthead, table of contents, or live status paired with generous scrolling plates, monographs, and interactive objects on the right.
+- **Live artifact opening (`[editorial]` `[instrument]`):** place the real playable board, specimen, map, or interactive tool straight inside the opening viewport so visitors experience the craft in the first second.
 - **Asymmetric spread (`5fr / 7fr`, `[all]`):** thesis/index on the narrow track; centerpiece visual, list, or object on the wide track.
 - **Photo diptych (`7fr / 5fr`, `[editorial]` `[publication]`):** two contrasting crops (macro + wide) without uniform borders.
-- **Unboxed fact / playbill band (`[editorial]` `[publication]`):** giant tabular numerals or clean typographic schedule on ground or a contrast plane.
+- **Unboxed playbill / ledger band (`[editorial]` `[publication]`):** clean typographic schedule or catalog on ground or an earned contrast plane.
 - **Dossier + margin track (`7fr / 3fr`, `[publication]`):** prose paired with sticky sidenotes, folios, and figures.
 - **Workbench / ruled ledger (`[instrument]`):** live interactive canvas or hairline tabular rows (`tabular-nums`) paired with a compact control rail (`280px / 1fr`).

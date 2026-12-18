@@ -544,10 +544,10 @@ try {
       const foundContrast = cap256Run.report.findings.filter(f => f.code === 'text-contrast').map(f => f.selector).sort();
       assert.deepEqual(foundContrast, ['#fc-1', '#fc-2', '#fc-3', '#fc-4'], 'all 4 text-contrast findings survive 256 small-target findings');
 
-      // Off-screen focus-only skip-links (.skip-link at left:-9999px) are exempt from mobile small-target,
-      // while visible small on-screen links/buttons remain flagged.
+      // Off-screen focus-only skip-links (.skip-link at left:-9999px) under body { overflow-x: clip }
+      // are exempt from mobile small-target AND text-clipped / control-clipped, while visible small links stay flagged.
       const skipLinkHtml = `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <style>body{margin:0;padding:16px;background:#fff;color:#111;font:16px/1.5 Arial,sans-serif}
+        <style>body{margin:0;padding:16px;background:#fff;color:#111;font:16px/1.5 Arial,sans-serif;overflow-x:clip}
         .skip-link{position:absolute;left:-9999px;top:0;width:16px;height:16px}
         .tiny-vis{display:inline-block;width:20px;height:20px;background:#111;color:#fff;font-size:12px}</style>
         <body>
@@ -556,8 +556,33 @@ try {
         </body></html>`;
       const skipLinkRun = await run('skip-link-390', skipLinkHtml, ['--strict'], 390, 844);
       const smallTargetSels = skipLinkRun.report.findings.filter(f => f.code === 'small-target').map(f => f.selector);
+      const skipClipSels = skipLinkRun.report.findings.filter(f => (f.code === 'text-clipped' || f.code === 'control-clipped') && f.selector === '#skip-main');
       assert.ok(!smallTargetSels.includes('#skip-main'), 'off-screen .skip-link is exempt from small-target');
+      assert.equal(skipClipSels.length, 0, 'off-screen .skip-link under overflow-x: clip is exempt from text-clipped/control-clipped');
       assert.ok(smallTargetSels.includes('#tiny-vis'), 'visible small link still triggers small-target');
+
+      // HTTP 400 on a webfont stylesheet/font asset surfaces as review: font-load-error (e.g. invalid Google Fonts :wght@ range).
+      const http = await import('node:http');
+      const fontSrv = http.createServer((req, res) => {
+        if (req.url?.includes('bad-font.woff2')) {
+          res.writeHead(400, { 'Content-Type': 'text/plain' });
+          res.end('Bad font request');
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`<!doctype html><html lang="en"><head><style>@font-face{font-family:"BrokenWeight";src:url("/bad-font.woff2") format("woff2");}body{margin:0;padding:16px;font-family:"BrokenWeight",sans-serif;background:#fff;color:#111}</style></head><body><h1>Font HTTP 400 test</h1></body></html>`);
+      });
+      await new Promise(ok => fontSrv.listen(0, '127.0.0.1', ok));
+      try {
+        const port = fontSrv.address().port;
+        const png400 = join(work, 'font-400.png');
+        const font400Opts = parseShotArgs([`http://127.0.0.1:${port}/`, '--width', '720', '--height', '480', '--out', png400, '--inspect', '--wait', '300']);
+        await runShot({ ...font400Opts, logger: { log() {}, error() {} } }, browser);
+        const font400Report = JSON.parse(readFileSync(join(work, 'font-400.json'), 'utf8'));
+        assert.ok(font400Report.findings.some(f => f.code === 'font-load-error' && f.evidence?.status === 400), 'HTTP 400 font response surfaces font-load-error with status 400');
+      } finally {
+        await new Promise(ok => fontSrv.close(ok));
+      }
 
       console.log('inspection fixtures passed: clipping, bleed-type, photo-hero contrast, non-local-image, per-code cap, off-screen skip-link, occlusion, repair, scroll policy, WCAG inline links, captions, 8 advisory heuristics, compositionProfile, overview sheets (desktop+mobile), names, images, fonts, state and hashes');
     } finally {

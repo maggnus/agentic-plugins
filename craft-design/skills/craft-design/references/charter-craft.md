@@ -12,7 +12,7 @@ Open with the subject's defining artifact in its most compelling form — a full
 
 ## 2. Typography, color & atmosphere (the distilled essentials)
 
-- **Typography carries the room:** use **1–2 clearly distinct families** (verified for target script and Google Fonts weight ranges — missing weights break the entire stylesheet!) and **4–5 reused scale steps** emphasized via weight, italic, and tone rather than inventing sizes. Set body measure `< 80ch` (`58–68ch` in long-form), give serifs slightly taller leading, and NEVER use single-word color/italic headline gimmicks or decorative ALL-CAPS eyebrows.
+- **Typography carries the room:** use **1–2 clearly distinct families** (verified for target script and Google Fonts weight ranges — missing weights break the entire stylesheet!) and **4–5 reused scale steps** emphasized via weight, italic, and tone rather than inventing sizes. Set body measure `< 80ch` (`58–68ch` in long-form), give serifs slightly taller leading, use `font-optical-sizing: auto`, `hanging-punctuation: first last`, `tabular-nums` for clocks/tables/prices, branded `::selection` tint, and NEVER use single-word color/italic headline gimmicks or decorative ALL-CAPS eyebrows.
 - **Color & tactile finish:** commit to a dominant subtly-toned ground (toned light `< 0.02` chroma or deep ink dark — never sterile raw `#fff`/`#000`) plus `0–2` harmonious `oklch` accents. Build real depth where the aesthetic earns it: subtle SVG paper/film grain, directional light, shared single `1px` hairlines (`border-top: none` between touching containers), soft ambient shadow only as seasoning (never hard dark drops on every card).
 
 ## 3. Copywriting & voice as first-class craft

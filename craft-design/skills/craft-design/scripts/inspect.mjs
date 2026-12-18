@@ -43,6 +43,16 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
         const r = p.getBoundingClientRect();
         if (r.width <= 1.5 && r.height <= 1.5) return true;
       }
+      // Off-screen focus-only skip links (e.g. .skip-link positioned at left: -9999px or top: -200px)
+      if (p.localName === 'a' && (s.position === 'absolute' || s.position === 'fixed')) {
+        const r = p.getBoundingClientRect();
+        if (r.right <= 0 || r.bottom <= 0 || r.left < -500 || r.top < -500) {
+          const href = (p.getAttribute('href') || '').trim();
+          const cls = typeof p.className === 'string' ? p.className : '';
+          const txt = (p.textContent || '').trim();
+          if (href.startsWith('#') || /skip|sr-only|visually-hidden/i.test(cls) || /\b(?:skip|jump)\s+to\b/i.test(txt)) return true;
+        }
+      }
     }
     return false;
   };
@@ -612,7 +622,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     )) {
       recordVisualBox(r);
     }
-    if (el.localName === 'svg' && el.closest('svg') === el && (r.width >= 64 || r.height >= 48) && r.width >= 24 && r.height >= 24) {
+    if (el.localName === 'svg' && el.closest('svg') === el && (r.width >= 120 || r.height >= 96) && r.width >= 32 && r.height >= 32) {
       svgZones.push([Math.round(r.top + scrollY0), Math.round(r.bottom + scrollY0)]);
     }
     if (el.localName === 'table' && r.width > 0 && r.height > 0) {
@@ -1856,6 +1866,56 @@ export async function inspectPage(send, options = {}) {
         rect: null,
         message: 'A declared font failed to load; compare requested and actual fonts.',
         evidence: { ...face, offlineNetwork: false },
+      });
+    }
+  }
+
+  // Flag HTTP >= 400 webfont stylesheet / font responses (e.g. broken Google Fonts :wght@ URL returning HTTP 400),
+  // which otherwise leave document.fonts empty and silently fall back to system fonts.
+  const seenFontUrls = new Set();
+  for (const nf of networkFailures) {
+    if (!Number.isFinite(nf.status) || nf.status < 400) continue;
+    const isFontAsset = nf.type === 'Font' || /fonts\.googleapis\.com|fonts\.gstatic\.com|\.(?:woff2?|ttf|otf|eot)(?:$|\?)/i.test(nf.url || '');
+    if (!isFontAsset || seenFontUrls.has(nf.url)) continue;
+    seenFontUrls.add(nf.url);
+    report.findings.push({
+      code: 'font-load-error',
+      severity: 'review',
+      offlineNetwork: false,
+      selector: null,
+      craftId: null,
+      rect: null,
+      message: `Webfont request returned HTTP ${nf.status} (${nf.url}); verify declared family names and supported weight ranges.`,
+      evidence: { url: nf.url, status: nf.status, type: nf.type },
+    });
+  }
+  // Advisory for silent non-Latin script fallback (e.g. Latin-only webfont rendering Cyrillic/CJK/Arabic in system fallback).
+  const loadedCustomFamilies = new Set(
+    (report.fontFaces ?? [])
+      .filter(f => f.status === 'loaded')
+      .map(f => String(f.family ?? '').trim().replace(/^["']|["']$/g, '').toLowerCase())
+      .filter(Boolean)
+  );
+  const NON_LATIN_SCRIPT_RE = /[\u0400-\u052F\u0370-\u03FF\u0590-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+  const seenFallbackFams = new Set();
+  for (const sample of report.fonts) {
+    if (!NON_LATIN_SCRIPT_RE.test(sample.sample || '')) continue;
+    const primaryReq = String(sample.requested || '').split(',')[0]?.trim().replace(/^["']|["']$/g, '');
+    if (!primaryReq || !loadedCustomFamilies.has(primaryReq.toLowerCase())) continue;
+    const actualList = Array.isArray(sample.actual) ? sample.actual : [];
+    if (!actualList.length) continue;
+    const usedCustom = actualList.some(f => f.isCustomFont && Number(f.glyphCount) > 0);
+    const dedupeKey = primaryReq.toLowerCase();
+    if (!usedCustom && !seenFallbackFams.has(dedupeKey)) {
+      seenFallbackFams.add(dedupeKey);
+      report.advisory.push({
+        code: 'font-script-fallback',
+        severity: 'advisory',
+        selector: sample.selector ?? null,
+        craftId: null,
+        rect: null,
+        message: `Webfont "${primaryReq}" is loaded but lacks glyphs for non-Latin text ("${String(sample.sample).slice(0, 40)}"), falling back to system font "${actualList[0]?.familyName ?? 'system'}". Pick a script-verified family.`,
+        evidence: { requested: primaryReq, sample: sample.sample, actual: actualList },
       });
     }
   }
