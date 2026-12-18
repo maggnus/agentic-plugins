@@ -1,3 +1,9 @@
+## [17.2.0](https://github.com/maggnus/agentic-plugins/compare/v17.1.0...v17.2.0) (2026-12-18)
+
+### Features
+
+* **craft-design:** embed empirical optics, color psychophysics, and interaction physics ([dc19293](https://github.com/maggnus/agentic-plugins/commit/dc19293ff2f6b44ad64c4d81dd56d2787721e09a))
+
 ## [17.1.0](https://github.com/maggnus/agentic-plugins/compare/v17.0.0...v17.1.0) (2026-12-18)
 
 ### Features
