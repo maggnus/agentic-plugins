@@ -286,6 +286,7 @@ header.topbar{display:flex;align-items:center;gap:10px;padding:8px 14px;border-b
     <button data-theme-mode="auto" aria-pressed="true" title="Document default theme">Theme: Auto</button>
     <button data-theme-mode="light" aria-pressed="false" title="Force data-theme=light in memory">Light</button>
     <button data-theme-mode="dark" aria-pressed="false" title="Force data-theme=dark in memory">Dark</button>
+    <button data-theme-mode="high-contrast" aria-pressed="false" title="Force data-theme=high-contrast in memory">High Contrast</button>
   </div>
   <div class="group" role="group" aria-label="Camera">
     <button id="btn-fit" title="Fit all (Cmd/Ctrl+0)">Fit</button>
@@ -295,6 +296,7 @@ header.topbar{display:flex;align-items:center;gap:10px;padding:8px 14px;border-b
   </div>
   <button id="btn-grid" aria-pressed="false" title="Toggle 8px grid (Shift+G)">Grid 8px</button>
   <button id="btn-ids" aria-pressed="false" title="Toggle data-craft-id labels">IDs</button>
+  <button id="btn-reduced-motion" aria-pressed="false" title="Preview with reduced motion">Reduce Motion</button>
 </header>
 <main class="viewport" id="viewport">
   <div class="stage" id="stage"></div>
@@ -320,11 +322,13 @@ const verifyBadge = document.getElementById('verify-badge');
 const zoomResetBtn = document.getElementById('btn-zoom-reset');
 const gridBtn = document.getElementById('btn-grid');
 const idsBtn = document.getElementById('btn-ids');
+const reducedMotionBtn = document.getElementById('btn-reduced-motion');
 
 let state = INITIAL;
 let layoutMode = localStorage.getItem('craft-board-layout') || 'pair';
 let showGrid = localStorage.getItem('craft-board-grid') === '1';
 let showIds = localStorage.getItem('craft-board-ids') === '1';
+let reduceMotion = localStorage.getItem('craft-board-rm') === '1';
 let themeMode = 'auto';
 let cam = { x: 48, y: 64, zoom: 1 };
 let boards = [];
@@ -504,10 +508,28 @@ function applyThemeToBoard(board, force) {
   let doc;
   try { doc = board.iframe.contentDocument; } catch { return; }
   if (!doc || !doc.documentElement) return;
+  if (board.initialTheme === undefined) {
+    board.initialTheme = doc.documentElement.getAttribute('data-theme');
+  }
   if (themeMode === 'auto') {
-    if (force) doc.documentElement.removeAttribute('data-theme');
+    if (force) {
+      if (board.initialTheme !== null) doc.documentElement.setAttribute('data-theme', board.initialTheme);
+      else doc.documentElement.removeAttribute('data-theme');
+    }
   } else {
     doc.documentElement.setAttribute('data-theme', themeMode);
+  }
+  const rmId = '__craft-preview-reduced-motion';
+  const existing = doc.getElementById(rmId);
+  if (reduceMotion) {
+    if (!existing && doc.head) {
+      const st = doc.createElement('style');
+      st.id = rmId;
+      st.textContent = '*,*::before,*::after{animation-duration:0.001ms!important;animation-iteration-count:1!important;transition-duration:0.001ms!important;scroll-behavior:auto!important}';
+      doc.head.appendChild(st);
+    }
+  } else if (existing) {
+    existing.remove();
   }
 }
 
@@ -783,6 +805,13 @@ idsBtn.addEventListener('click', () => {
   showIds = !showIds;
   localStorage.setItem('craft-board-ids', showIds ? '1' : '0');
   updateOverlays();
+});
+reducedMotionBtn.setAttribute('aria-pressed', String(reduceMotion));
+reducedMotionBtn.addEventListener('click', () => {
+  reduceMotion = !reduceMotion;
+  localStorage.setItem('craft-board-rm', reduceMotion ? '1' : '0');
+  reducedMotionBtn.setAttribute('aria-pressed', String(reduceMotion));
+  for (const b of boards) applyThemeToBoard(b, false);
 });
 
 renderBoard(INITIAL, false);

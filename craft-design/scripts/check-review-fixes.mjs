@@ -1810,6 +1810,64 @@ try {
         const syncDiskTokens = JSON.parse(readFileSync(join(dirname(syncOut.report), 'tokens.json'), 'utf8'));
         assert.equal(syncDiskTokens.truncatedStdout, undefined, 'verifyWithRunner writes full uncapped tokens.json via --out');
         assert.ok(Array.isArray(syncDiskTokens.frames) && syncDiskTokens.frames.length === 2, 'verifyWithRunner tokens.json keeps full frames array');
+
+        // P0: dark-first dual-theme (<html data-theme="dark">) auto-verifies opposite LIGHT polarity
+        // and catches light-mode contrast regression without manual --theme light.
+        const darkFirstHtml = (lightFg) =>
+          `<!doctype html><html lang="en" data-theme="dark"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>/* tokens:start */\n`
+          + `:root{--bg:#f8f9fa;--fg:${lightFg};--surface:#ffffff;--border:#cfd4dc;--accent:#164b35;--accent-on:#ffffff;--font-body:system-ui,sans-serif}\n`
+          + `[data-theme="dark"]{--bg:#121518;--fg:#eef2f5;--surface:#1b2025;--border:#343c45;--accent:#6bd4a5;--accent-on:#0b1510}\n`
+          + `/* tokens:end */\n`
+          + `body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:24px}main{background:var(--surface);border:1px solid var(--border);padding:24px}button{min-height:44px;min-width:120px;background:var(--accent);color:var(--accent-on);border:1px solid var(--border);padding:8px 16px}</style>`
+          + `<body><main><h1>Dark-First System</h1><p>Body text must pass in both polarities.</p><button type="button" data-theme-toggle id="df-toggle">Switch Theme</button></main>`
+          + `<script>document.getElementById('df-toggle').onclick=()=>{const h=document.documentElement;h.setAttribute('data-theme',h.getAttribute('data-theme')==='dark'?'light':'dark');};</script></body></html>`;
+        writeFileSync(html, darkFirstHtml('#cfd3d8'));
+        const dfBad = await runVerify();
+        assert.equal(dfBad.status, 1, 'dark-first page with broken light contrast fails verify automatically: ' + dfBad.stdout);
+        assert.equal(dfBad.summary.stateCoverage.darkTheme.default, true);
+        assert.equal(dfBad.summary.stateCoverage.lightTheme.checked, true);
+        assert.ok(dfBad.summary.unresolvedReviews.some(r => r.code === 'text-contrast' && r.state === 'light-theme'), 'catches light-theme contrast on dark-first page');
+
+        writeFileSync(html, darkFirstHtml('#14171b'));
+        const dfGood = await runVerify();
+        assert.equal(dfGood.status, 0, 'dark-first dual-theme page with valid light polarity passes cleanly: ' + dfGood.stdout);
+        assert.equal(dfGood.summary.stateCoverage.darkTheme.checked, true);
+        assert.equal(dfGood.summary.stateCoverage.lightTheme.checked, true);
+        assert.ok(dfGood.data.overviews?.lightDesktop && existsSync(dfGood.data.overviews.lightDesktop), 'emits overview-light-1440.png');
+
+        // P0: declared [data-theme="high-contrast"] auto-verifies WCAG AAA >= 7:1 text and >= 4.5:1 control borders.
+        const hcHtml = (hcFg, hcBorder) => wrap(
+          `:root{--bg:#f4f5f7;--fg:#14171b;--surface:#ffffff;--border:#868b94;--accent:#14171b;--accent-on:#ffffff;--font-body:system-ui,sans-serif}\n`
+          + `[data-theme="high-contrast"]{--bg:#ffffff;--fg:${hcFg};--surface:#ffffff;--border:${hcBorder};--accent:#000000;--accent-on:#ffffff}`,
+          `*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:24px}main{background:var(--surface);border:1.5px solid var(--border);padding:24px}label{display:block;margin-bottom:6px}input{display:block;width:100%;max-width:280px;min-height:44px;padding:8px 12px;margin-bottom:12px;background:var(--surface);color:var(--fg);border:1.5px solid var(--border)}button{min-height:44px;min-width:96px;padding:8px 16px;background:var(--accent);color:var(--accent-on);border:1.5px solid var(--accent)}`,
+          `<main><h1>High Contrast Spec</h1><p>AAA text contrast check.</p><label for="hc-in">Name</label><input id="hc-in" type="text" value="Ada"><button type="button">Save</button></main>`
+        );
+        writeFileSync(html, hcHtml('#666666', '#949494'));
+        const hcBad = await runVerify();
+        assert.equal(hcBad.status, 1, 'high-contrast tier catches < 7:1 text and < 4.5:1 borders: ' + hcBad.stdout);
+        assert.equal(hcBad.summary.stateCoverage.highContrast.declared, true);
+        assert.equal(hcBad.summary.stateCoverage.highContrast.checked, true);
+        assert.ok(hcBad.summary.unresolvedReviews.some(r => r.code === 'text-contrast' && r.state === 'high-contrast'), 'flags < 7:1 text in high-contrast');
+        assert.ok(hcBad.summary.unresolvedReviews.some(r => r.code === 'high-contrast-border' && r.state === 'high-contrast'), 'flags < 4.5:1 input border in high-contrast');
+
+        writeFileSync(html, hcHtml('#000000', '#595959'));
+        const hcGood = await runVerify();
+        assert.equal(hcGood.status, 0, 'AAA-compliant high-contrast tier passes cleanly: ' + hcGood.stdout);
+        assert.ok(hcGood.data.overviews?.highContrastDesktop && existsSync(hcGood.data.overviews.highContrastDesktop), 'emits overview-high-contrast-1440.png');
+
+        // P0: prefers-reduced-motion: reduce CDP check catches base opacity: 0 content that vanishes when animations cancel.
+        const rmBrokenHtml = wrap(
+          ':root{--bg:#f8f9fa;--fg:#111315;--font-body:system-ui,sans-serif}',
+          `body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:24px}
+           .reveal{opacity:0;animation:fade-in 300ms ease forwards}
+           @keyframes fade-in{to{opacity:1}}
+           @media (prefers-reduced-motion: reduce){.reveal{animation:none !important}}`,
+          `<main><h1 class="reveal" data-craft-id="hero-title">Hidden Under Reduced Motion</h1><p>Static copy.</p></main>`
+        );
+        writeFileSync(html, rmBrokenHtml);
+        const rmBad = await runVerify();
+        assert.equal(rmBad.status, 1, 'reduced-motion check catches content vanishing to opacity: 0: ' + rmBad.stdout);
+        assert.ok(rmBad.summary.unresolvedReviews.some(r => r.code === 'reduced-motion-hidden'), 'reports reduced-motion-hidden review finding');
       }
     } finally {
       await sharedBrowser.close();
@@ -2169,5 +2227,36 @@ try {
     visualContract: { source: 'project-brand', brandSource: 'brand.css' },
     use: ['inspection'],
   }), 'accepts unavailable with factual absence evidence');
+
+  // P0 (non-browser): multi-theme [data-theme="high-contrast"] + custom theme export/import roundtrip & capabilities.json sync.
+  {
+    const multiCss = [
+      ':root { --bg: #f4f5f7; --fg: #14171b; --border: #868b94; --accent: #14171b; }',
+      '[data-theme="dark"] { --bg: #141619; --fg: #eceef1; --border: #70757e; --accent: #eceef1; }',
+      '[data-theme="high-contrast"] { --bg: #ffffff; --fg: #000000; --border: #595959; --accent: #000000; }',
+    ].join('\n');
+    const multiFile = join(work, 'multi-theme.css');
+    writeFileSync(multiFile, multiCss);
+    const expCss = exportTokens(multiFile, { format: 'css' });
+    assert.ok(expCss.output.includes('[data-theme="high-contrast"]'), 'export --format css keeps high-contrast block');
+    assert.equal(expCss.extraThemes?.['high-contrast'], 4);
+    const expTw = exportTokens(multiFile, { format: 'tailwind-v4' });
+    assert.ok(expTw.output.includes('[data-theme="high-contrast"]'), 'export --format tailwind-v4 keeps high-contrast block');
+    const expDtcg = exportTokens(multiFile, { format: 'dtcg' });
+    assert.deepEqual(expDtcg.json.$extensions['craft-design'].extraThemes, ['high-contrast']);
+    assert.equal(expDtcg.json.color.fg.$extensions['craft-design'].modes['high-contrast'], '#000000');
+    const reimp = importTokens({ sources: [{ file: 'multi.dtcg.json', json: expDtcg.json }] });
+    assert.deepEqual(reimp.warnings, [], 'multi-theme DTCG roundtrip imports cleanly with 0 warnings');
+    assert.ok(reimp.css.includes('[data-theme="high-contrast"]'), 'importTokens restores [data-theme="high-contrast"] block');
+    assert.ok(reimp.css.includes('--fg: #000000;'));
+
+    const caps = JSON.parse(readFileSync(join(skill, 'references/capabilities.json'), 'utf8'));
+    const deliveryRec = caps.find(c => c.id === 'delivery')?.recommendation ?? '';
+    const inspectRec = caps.find(c => c.id === 'inspection')?.recommendation ?? '';
+    const assetsRec = caps.find(c => c.id === 'assets')?.recommendation ?? '';
+    assert.ok(deliveryRec.includes('7.5 KB') && !deliveryRec.includes('8.5 KB'), 'capabilities.json delivery threshold matches 7.5 KB');
+    assert.ok(!deliveryRec.includes('every final PNG') && !inspectRec.includes('view every resulting PNG'), 'capabilities.json uses tiered visual inspection');
+    assert.ok(assetsRec.includes('images.mjs import'), 'capabilities.json documents images.mjs import');
+  }
   console.log('Review regression checks passed' + (process.env.CI ? ' (browser cases skipped in CI)' : ''));
 } finally { rmSync(work, { recursive: true, force: true }); }

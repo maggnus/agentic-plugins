@@ -67,9 +67,16 @@ schema** so `verify.mjs`, `shot.mjs --theme dark`, `tokens.mjs export --format d
   overrides in `[data-theme="dark"]`, and initialize the document with
   `<html data-theme="dark">`. Clicking `[data-theme-toggle]` switches
   `data-theme` between `"dark"` and `"light"` (removing the dark override so
-  `:root` light tokens apply). `verify.mjs` captures the dark-first default
-  automatically; verify the light polarity explicitly with
-  `inspect.mjs --theme light` and `tokens.mjs check --theme light`.
+  `:root` light tokens apply). `verify.mjs` detects dark-first automatically and
+  verifies the opposite `light` polarity (`tokens-light` + `inspect-light` +
+  `overview-light-*.png`).
+- **High-contrast & custom themes (`[data-theme="high-contrast"]` / `[data-theme="<id>"]`):**
+  Declare additional named themes inside `/* tokens:start */ ... /* tokens:end */`.
+  `tokens.mjs export` preserves all `[data-theme="<id>"]` scopes across `css`,
+  `dtcg` (`$extensions["craft-design"].modes.<id>`), and `tailwind-v4`, and
+  `tokens.mjs import` roundtrips them cleanly. `verify.mjs` automatically tests
+  declared `[data-theme="high-contrast"]` and `@media (prefers-contrast: more)`
+  tiers against WCAG AAA (`>= 7:1` normal / `>= 4.5:1` large text / `>= 3:1` borders).
 - **Pure dark-only (no light mode):** Declare dark tokens directly in `:root`
   and omit `[data-theme-toggle]`.
 - **Do not use `[data-theme="light"]` as a second mode over a dark `:root`:**

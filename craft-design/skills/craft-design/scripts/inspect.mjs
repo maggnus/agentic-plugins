@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { exitClean } from './cdp.mjs';
 
 // Serialized into Chromium. Keep this function independent of module scope.
-export function measureLayout({ fit = false, width = innerWidth, height = innerHeight, maxFindings = 1000, maxPerCode = 40, maxAdvisory = 100 } = {}) {
+export function measureLayout({ fit = false, width = innerWidth, height = innerHeight, maxFindings = 1000, maxPerCode = 40, maxAdvisory = 100, highContrast = false, reducedMotion = false } = {}) {
   const findings = [], advisory = [], seen = new Set(), seenAdvisory = new Set(), fontSamples = new Map();
   const codeCounts = Object.create(null), overflowCounts = Object.create(null);
   const complexTextZones = [], svgZones = [], tableZones = [];
@@ -428,9 +428,12 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     const s = style(el), fg = over(colour(s.color), bg);
     const a = luminance(fg), b = luminance(bg), ratio = (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
     const large = parseFloat(s.fontSize) >= 24 || parseFloat(s.fontSize) >= 18.66 && Number(s.fontWeight) >= 700;
-    if (ratio + .02 < (large ? 3 : 4.5) && !el.closest(':disabled,[aria-disabled="true"]'))
-      add('text-contrast', 'review', el, 'Computed solid-colour text contrast is below the reference threshold.',
-        { ratio: Math.round(ratio * 100) / 100, threshold: large ? 3 : 4.5, foreground: s.color, background: bg.slice(0, 3) });
+    const minRatio = highContrast ? (large ? 4.5 : 7) : (large ? 3 : 4.5);
+    if (ratio + .02 < minRatio && !el.closest(':disabled,[aria-disabled="true"]'))
+      add('text-contrast', 'review', el, highContrast
+        ? 'Computed solid-colour text contrast is below the WCAG AAA high-contrast threshold.'
+        : 'Computed solid-colour text contrast is below the reference threshold.',
+        { ratio: Math.round(ratio * 100) / 100, threshold: minRatio, ...(highContrast ? { highContrast: true } : {}), foreground: s.color, background: bg.slice(0, 3) });
   };
 
   const root = document.documentElement;
@@ -692,8 +695,45 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
       })();
       if (!isInlineProseLink && !isOffscreenSkipLink && innerWidth <= 768 && (targetRect.width < 44 || targetRect.height < 44)) add('small-target', 'review', el,
         'Target is smaller than the skill’s 44 px touch guideline; check spacing and the intended platform.');
+      if (highContrast && !isOffscreenSkipLink && el.matches('button, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea') && !el.closest(':disabled,[aria-disabled="true"]')) {
+        const parentChain = [];
+        for (let p = el.parentElement; p; p = p.parentElement) parentChain.unshift(p);
+        let pbg = [255, 255, 255, 1];
+        for (const p of parentChain) pbg = over(colour(style(p).backgroundColor), pbg);
+        const pLum = luminance(pbg);
+        const cr = rgb => { const l = luminance(rgb); return (Math.max(l, pLum) + .05) / (Math.min(l, pLum) + .05); };
+        const fillC = colour(s.backgroundColor);
+        const fillRatio = fillC[3] >= 0.5 ? cr(over(fillC, pbg)) : 1;
+        const bw = Math.max(parseFloat(s.borderTopWidth) || 0, parseFloat(s.borderBottomWidth) || 0, parseFloat(s.borderLeftWidth) || 0, parseFloat(s.borderRightWidth) || 0);
+        const borderC = bw >= 0.75 ? colour(s.borderTopColor) : [0, 0, 0, 0];
+        const borderRatio = borderC[3] >= 0.25 ? cr(over(borderC, pbg)) : 1;
+        const ow = parseFloat(s.outlineWidth) || 0;
+        const outlineC = ow >= 0.75 && s.outlineStyle !== 'none' ? colour(s.outlineColor) : [0, 0, 0, 0];
+        const outlineRatio = outlineC[3] >= 0.25 ? cr(over(outlineC, pbg)) : 1;
+        const bestRatio = Math.max(fillRatio, borderRatio, outlineRatio);
+        if (bestRatio + .02 < 4.5) {
+          add('high-contrast-border', 'review', el, 'Control lacks a >= 4.5:1 border or fill contrast against its surface in high-contrast mode.',
+            { ratio: Math.round(bestRatio * 100) / 100, threshold: 4.5, borderWidth: bw, fillRatio: Math.round(fillRatio * 100) / 100, borderRatio: Math.round(borderRatio * 100) / 100 }, r);
+        }
+      }
       if (fit && outside(r)) add('outside-frame', 'error', el, 'Control is outside the required single-screen frame.');
       occlusion(el, r, true);
+    }
+  }
+  if (reducedMotion) {
+    for (const el of document.querySelectorAll('h1, h2, h3, main > section, main > article, [data-craft-id]')) {
+      if (el.closest('[hidden], [aria-hidden="true"], template, noscript, dialog:not([open]), [role="tabpanel"][hidden]')) continue;
+      if (isSrOnly(el)) continue;
+      const cs = style(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      const txt = (el.innerText || '').trim();
+      if (!txt) continue;
+      if (Number(cs.opacity) < 0.1) {
+        add('reduced-motion-hidden', 'review', el, 'Primary content renders invisible (opacity < 0.1) under prefers-reduced-motion: reduce; keep finished state opacity: 1 in base CSS.',
+          { opacity: Number(cs.opacity), textSample: txt.slice(0, 60) }, r);
+      }
     }
   }
   for (const el of document.querySelectorAll('[hidden]')) {
@@ -1165,12 +1205,25 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     }
   }
   let hasDarkCss = false;
+  let hasHighContrastCss = false;
+  let hasHighContrastAttrCss = false;
+  const declaredThemes = new Set();
   const fontFaceSources = [];
   const scanSheetRules = (list, sheetBase) => {
     for (const rule of list || []) {
       if (rule instanceof CSSStyleRule) {
-        if (!hasDarkCss && /\[data-theme\s*=\s*["']?dark["']?\]/i.test(rule.selectorText) && rule.style.length > 0) {
-          hasDarkCss = true;
+        if (rule.style.length > 0) {
+          if (!hasDarkCss && /\[data-theme\s*=\s*["']?dark["']?\]/i.test(rule.selectorText)) {
+            hasDarkCss = true;
+          }
+          if (!hasHighContrastAttrCss && /\[data-theme\s*=\s*["']?high-contrast["']?\]/i.test(rule.selectorText)) {
+            hasHighContrastAttrCss = true;
+            hasHighContrastCss = true;
+          }
+          for (const tm of rule.selectorText.matchAll(/\[data-theme\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\]]+))\]/gi)) {
+            const tid = (tm[1] ?? tm[2] ?? tm[3] ?? '').trim().toLowerCase();
+            if (/^[a-z0-9][a-z0-9_-]{0,63}$/.test(tid)) declaredThemes.add(tid);
+          }
         }
         const bgRaw = (rule.style.getPropertyValue('background-image') || '') + ' ' + (rule.style.getPropertyValue('background') || '');
         if (/url\(/i.test(bgRaw)) {
@@ -1195,6 +1248,11 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
         const fam = (rule.style.getPropertyValue('font-family') || '').trim().replace(/^["']|["']$/g, '');
         const src = rule.style.getPropertyValue('src') || '';
         fontFaceSources.push({ family: fam, src });
+      } else if (typeof CSSMediaRule !== 'undefined' && rule instanceof CSSMediaRule) {
+        const cond = rule.conditionText || rule.media?.mediaText || '';
+        if (/prefers-contrast\s*:\s*more/i.test(cond) && rule.cssRules?.length > 0) {
+          hasHighContrastCss = true;
+        }
       }
       if (rule.cssRules) scanSheetRules(rule.cssRules, sheetBase);
     }
@@ -1203,6 +1261,9 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     try { scanSheetRules(sheet.cssRules, sheet.href || location.href); } catch {}
   }
   const hasThemeToggle = Boolean(document.querySelector('[data-theme-toggle], [data-set-theme], button[aria-label*="dark" i], button[aria-label*="theme" i], button[aria-label*="тема" i], button[aria-label*="темн" i], button[aria-label*="тёмн" i]'));
+  const hasHighContrastToggle = Boolean(document.querySelector('[data-set-theme="high-contrast"]'));
+  const initialThemeRaw = (document.documentElement.getAttribute('data-theme') || '').trim().toLowerCase();
+  const initialTheme = /^[a-z0-9][a-z0-9_-]{0,63}$/.test(initialThemeRaw) ? initialThemeRaw : null;
   const tabSeen = new Set(), tabNodes = [], tabs = [];
   for (const el of document.querySelectorAll('[role="tab"], [role="tablist"] button, .tabs button, [data-tabs] button, button[aria-controls], button[data-tab], button[data-view], a[role="tab"]')) {
     if (tabSeen.has(el)) continue;
@@ -1638,7 +1699,16 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
   };
 
   return { viewport: { width, height }, layoutViewport: { width: innerWidth, height: innerHeight }, document: { width: root.scrollWidth, height: root.scrollHeight },
-    fit, findings, advisory, overflowCounts, truncated, discoveredStates: { hasDarkTheme: hasDarkCss || hasThemeToggle, tabs }, coverage: { textNodes: textCount, complexBackgroundsSkipped: complexBackgrounds },
+    fit, findings, advisory, overflowCounts, truncated,
+    discoveredStates: {
+      hasDarkTheme: hasDarkCss || hasThemeToggle,
+      hasHighContrastTheme: hasHighContrastCss || hasHighContrastToggle,
+      hasHighContrastAttr: hasHighContrastAttrCss || hasHighContrastToggle,
+      initialTheme,
+      declaredThemes: [...declaredThemes].sort(),
+      tabs,
+    },
+    coverage: { textNodes: textCount, complexBackgroundsSkipped: complexBackgrounds },
     compositionProfile,
     visualZones: {
       complexText: mergeIntervals(complexTextZones),
@@ -1808,8 +1878,105 @@ export async function checkTabKeyboard(send, report) {
   }
 }
 
+export async function checkReducedMotion(send, report, { restoreMediaFeatures = [] } = {}) {
+  try {
+    const beforeRes = await send('Runtime.evaluate', {
+      expression: `(() => {
+        const items = [];
+        const sel = el => el.id ? '#' + CSS.escape(el.id) : (el.getAttribute('data-craft-id') ? '[data-craft-id="' + CSS.escape(el.getAttribute('data-craft-id')) + '"]' : el.localName);
+        const nodes = [...document.querySelectorAll('h1, h2, h3, main > section, main > article, [data-craft-id]')].slice(0, 120);
+        window.__craftRmNodes = [];
+        for (const el of nodes) {
+          if (el.closest('[hidden], [aria-hidden="true"], template, noscript, dialog:not([open])')) continue;
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden') continue;
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const txt = (el.innerText || '').trim();
+          if (!txt || Number(st.opacity) < 0.5) continue;
+          const idx = window.__craftRmNodes.push(el) - 1;
+          items.push({ idx, selector: sel(el), craftId: el.getAttribute('data-craft-id') || null, textSample: txt.slice(0, 60) });
+        }
+        return items;
+      })()`,
+      returnByValue: true,
+    });
+    const baseline = beforeRes.result?.value ?? [];
+    await send('Emulation.setEmulatedMedia', {
+      features: [
+        ...restoreMediaFeatures.filter(f => f.name !== 'prefers-reduced-motion'),
+        { name: 'prefers-reduced-motion', value: 'reduce' },
+      ],
+    });
+    const afterRes = await send('Runtime.evaluate', {
+      expression: `new Promise(ok => setTimeout(() => {
+        void document.documentElement.offsetHeight;
+        const nodes = window.__craftRmNodes || [];
+        const hidden = [];
+        for (let i = 0; i < nodes.length; i++) {
+          const el = nodes[i];
+          const st = getComputedStyle(el);
+          if (st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) < 0.1) {
+            const r = el.getBoundingClientRect();
+            hidden.push({ idx: i, opacity: Number(st.opacity), rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } });
+          }
+        }
+        const activeAnims = (document.getAnimations?.() ?? []).filter(a => {
+          if (a.playState !== 'running') return false;
+          const timing = a.effect?.getComputedTiming?.() ?? {};
+          const dur = Number(timing.duration ?? 0);
+          const iters = Number(timing.iterations ?? 1);
+          return (!Number.isFinite(iters) || iters > 1 || dur > 50);
+        }).slice(0, 5).map(a => ({
+          name: a.animationName || a.id || 'animation',
+          duration: a.effect?.getComputedTiming?.().duration ?? null,
+          iterations: a.effect?.getComputedTiming?.().iterations ?? null,
+        }));
+        delete window.__craftRmNodes;
+        ok({ hidden, activeAnims });
+      }, 50))`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const after = afterRes.result?.value ?? { hidden: [], activeAnims: [] };
+    for (const h of after.hidden.slice(0, 10)) {
+      const info = baseline[h.idx];
+      if (!info) continue;
+      report.findings.push({
+        code: 'reduced-motion-hidden',
+        severity: 'review',
+        selector: info.selector,
+        craftId: info.craftId,
+        rect: h.rect,
+        message: 'Element became invisible (opacity < 0.1) under prefers-reduced-motion: reduce; keep finished visible state opacity: 1 in base CSS.',
+        evidence: { opacity: h.opacity, textSample: info.textSample },
+      });
+    }
+    if (after.activeAnims.length > 0) {
+      report.advisory.push({
+        code: 'reduced-motion-animation',
+        severity: 'advisory',
+        selector: null,
+        craftId: null,
+        rect: null,
+        message: `${after.activeAnims.length} animation(s) kept running under prefers-reduced-motion: reduce; stop or collapse motion inside @media (prefers-reduced-motion: reduce).`,
+        evidence: { animations: after.activeAnims },
+      });
+    }
+    report.discoveredStates.reducedMotion = {
+      tested: true,
+      hiddenCount: after.hidden.length,
+      activeAnimations: after.activeAnims.length,
+    };
+  } catch (err) {
+    report.limitations.push('Reduced-motion emulation check unavailable: ' + err.message);
+  } finally {
+    await send('Emulation.setEmulatedMedia', { features: restoreMediaFeatures }).catch(() => {});
+  }
+}
+
 export async function inspectPage(send, options = {}) {
-  const { networkFailures = [], skipTabKeyboard = false, ...layoutOpts } = options;
+  const { networkFailures = [], skipTabKeyboard = false, skipReducedMotion = false, restoreMediaFeatures = [], ...layoutOpts } = options;
   const result = await send('Runtime.evaluate', { expression: `(${measureLayout.toString()})(${JSON.stringify(layoutOpts)})`, returnByValue: true });
   if (result.exceptionDetails || !result.result?.value) throw new Error('layout inspection failed: ' + (result.exceptionDetails?.text ?? 'no report'));
   const report = result.result.value;
@@ -1923,6 +2090,9 @@ export async function inspectPage(send, options = {}) {
   report.discoveredStates.tabKeyboard = { applicable: false, tested: false, passed: null, tablists: [] };
   if (!skipTabKeyboard) {
     await checkTabKeyboard(send, report);
+  }
+  if (!skipReducedMotion && !layoutOpts.reducedMotion) {
+    await checkReducedMotion(send, report, { restoreMediaFeatures });
   }
   report.summary = {
     errors: report.findings.filter(f => f.severity === 'error').length,

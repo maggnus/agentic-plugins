@@ -1,7 +1,8 @@
 # Design System Checklist
 
-Run this audit before running `verify.mjs` and again while viewing every final
-1:1 PNG. **P0 = must pass before delivery; P1 = should pass for studio finish.**
+Run this audit before running `verify.mjs` and again during tiered visual
+inspection (`overview-1440.png`, `overview-390.png`, opening frames, state
+overviews, and `flaggedStrips`). **P0 = must pass before delivery; P1 = should pass for studio finish.**
 
 ## P0 — Must pass
 
@@ -16,10 +17,10 @@ Run this audit before running `verify.mjs` and again while viewing every final
   switching between `"dark"` and `"light"`; single-polarity dark-only systems
   keep dark tokens in `:root` without `[data-theme-toggle]`). Both polarities
   must satisfy `>= 4.5:1` for normal text and `>= 3:1` for large text (`>= 24px`
-  or `>= 18.66px` bold) and UI components/borders. Verify default and
-  `frame-dark-*.png` via `verify.mjs` (and for dark-first dual-theme products,
-  also check light polarity with `inspect.mjs --theme light` and
-  `tokens.mjs check --theme light`).
+  or `>= 18.66px` bold) and UI components/borders (and `>= 7:1` / `>= 4.5:1` /
+  `>= 3:1` borders in `[data-theme="high-contrast"]`). `verify.mjs` checks both
+  polarities automatically (including light polarity on dark-first pages) plus
+  any declared `[data-theme="high-contrast"]` tier.
 - [ ] **Complete live state matrix.** Interactive controls demonstrate real,
   accessible states: `default`, `hover`, `focus-visible`, `active`, `disabled`,
   `error`, and `loading`. Hover never dims text below contrast minimums;

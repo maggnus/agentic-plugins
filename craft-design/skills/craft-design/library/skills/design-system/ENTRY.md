@@ -177,15 +177,17 @@ pass `--project-css` to `tokens.mjs check` and `tokens.mjs export`.
 
 1. Walk through `references/checklist.md` (every P0 item must pass).
 2. Run `verify.mjs` at `1440,390` — confirm zero `errors`, zero `tokenWarnings`,
-   and zero `unresolvedReviews` across **both default and `[data-theme="dark"]`
-   captures** plus interactive tab states. For dark-first dual-theme systems
-   starting on `<html data-theme="dark">`, `verify.mjs` checks dark-first by
-   default; additionally verify the light polarity with
-   `inspect.mjs --theme light --width 1440,390 --strict` and
-   `tokens.mjs check --theme light --width 1440,390 --strict`.
-3. View **every final PNG** (`1440`, `390`, all 1:1 `strips`, `frame-dark-*.png`,
-   and tab captures): confirm the specimen reads like a studio monograph, passes
-   the logo-off test, and proves the system in its live product slice.
+   and zero `unresolvedReviews` across **default, opposite polarity (`dark` or
+   `light` on dark-first pages), declared `[data-theme="high-contrast"]`, and
+   interactive tab states**. `verify.mjs` automatically tests the opposite
+   polarity on both light-first and dark-first (`<html data-theme="dark">`)
+   dual-theme pages as well as declared `[data-theme="high-contrast"]` tiers.
+3. Apply **tiered visual inspection** on the rendered captures (`overview-1440.png`,
+   `overview-390.png`, `frame-1440-s1.png`, `frame-390-s1.png`, plus
+   `overview-dark-*.png` / `overview-light-*.png` / `overview-high-contrast-*.png` /
+   `overview-tabs.png` if generated, and `flaggedStrips` at 1:1): confirm the
+   specimen reads like a studio monograph, passes the logo-off test, and proves
+   the system in its live product slice.
 
 ## Output contract
 

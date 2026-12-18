@@ -24,11 +24,12 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { launchBrowser, findBrowser, sha256, timed, exitClean, collectLocalAssets, computeSourceDigest } from './cdp.mjs';
-import { inspectPage, checkTabKeyboard } from './inspect.mjs';
+import { inspectPage, checkTabKeyboard, checkReducedMotion } from './inspect.mjs';
 import { validateContract, waitForExpectations, evaluateExpectations } from './contract.mjs';
 import { validateScenario, applyScenario } from './scenario.mjs';
 
-const USAGE = 'usage: node shot.mjs <file-or-url> [--width 1440,390] [--height 900] [--mode auto|desktop|mobile] [--theme dark|light] [--full] [--strips] [--strips-near-click] [--overview sheet.png] [--scenario fixture.json] [--at <y|selector>] [--click <selector>]... [--out shot.png] [--inspect [--fit] [--strict] [--contract file.json]]';
+const USAGE = 'usage: node shot.mjs <file-or-url> [--width 1440,390] [--height 900] [--mode auto|desktop|mobile] [--theme <name>] [--high-contrast] [--reduced-motion] [--full] [--strips] [--strips-near-click] [--overview sheet.png] [--scenario fixture.json] [--at <y|selector>] [--click <selector>]... [--out shot.png] [--inspect [--fit] [--strict] [--contract file.json]]';
+const THEME_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const MAX_CAPTURE_HEIGHT = 16000;
 
 function cliError(message, exitCode = 2) {
@@ -63,6 +64,8 @@ export function parseShotArgs(argv) {
   const fit = bool('--fit');
   const strict = bool('--strict');
   const projectCss = bool('--project-css');
+  const highContrast = bool('--high-contrast');
+  const reducedMotion = bool('--reduced-motion');
   const mode = flag('--mode', 'auto');
   const theme = flag('--theme');
   const contractPath = flag('--contract');
@@ -85,7 +88,7 @@ export function parseShotArgs(argv) {
     !Number.isFinite(wait) || wait < 0 ||
     ((fit || strict || contractPath) && !inspect) ||
     !['auto', 'desktop', 'mobile'].includes(mode) ||
-    (theme !== undefined && !['dark', 'light'].includes(theme))
+    (theme !== undefined && !THEME_NAME_RE.test(theme))
   ) {
     throw cliError(USAGE, 2);
   }
@@ -103,8 +106,10 @@ export function parseShotArgs(argv) {
     fit,
     strict,
     projectCss,
+    highContrast,
+    reducedMotion,
     mode,
-    theme,
+    theme: theme !== undefined ? theme.toLowerCase() : undefined,
     contractPath,
     scenarioPath,
     overview,
@@ -678,6 +683,8 @@ export async function runShot(rawOpts, sharedBrowser = null) {
     fit: false,
     strict: false,
     projectCss: false,
+    highContrast: false,
+    reducedMotion: false,
     mode: 'auto',
     theme: undefined,
     contractPath: undefined,
@@ -686,13 +693,14 @@ export async function runShot(rawOpts, sharedBrowser = null) {
     overviewPrefix: undefined,
     skipHoverContrast: false,
     skipTabKeyboard: false,
+    skipReducedMotion: false,
     out: undefined,
     logger: null,
     ...rawOpts,
   };
   const log = opts.logger?.log ?? ((...a) => console.log(...a));
   const logErr = opts.logger?.error ?? ((...a) => console.error(...a));
-  const { target, widths, height: heightFlag, wait, at, clicks, full, strips: stripsFlag, stripsNearClick, inspect, fit, strict, projectCss, mode, theme, contractPath, scenarioPath, overview, overviewPrefix, skipHoverContrast, skipTabKeyboard, out: outFlag } = opts;
+  const { target, widths, height: heightFlag, wait, at, clicks, full, strips: stripsFlag, stripsNearClick, inspect, fit, strict, projectCss, highContrast, reducedMotion, mode, theme, contractPath, scenarioPath, overview, overviewPrefix, skipHoverContrast, skipTabKeyboard, skipReducedMotion, out: outFlag } = opts;
 
   let contract = null, contractBytes;
   try {
@@ -819,6 +827,13 @@ export async function runShot(rawOpts, sharedBrowser = null) {
         await s('Network.enable');
       }
       await s('Page.enable');
+      const effectiveHighContrast = Boolean(highContrast || theme === 'high-contrast');
+      const mediaFeatures = [];
+      if (effectiveHighContrast) mediaFeatures.push({ name: 'prefers-contrast', value: 'more' });
+      if (reducedMotion) mediaFeatures.push({ name: 'prefers-reduced-motion', value: 'reduce' });
+      if (mediaFeatures.length) {
+        await s('Emulation.setEmulatedMedia', { features: mediaFeatures });
+      }
       await s('Emulation.setDeviceMetricsOverride', metricsFor(height));
       if (mobile) await s('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
       const loaded = page.once('Page.loadEventFired', 20000);
@@ -830,64 +845,68 @@ export async function runShot(rawOpts, sharedBrowser = null) {
 
       let themeSwitch = null, themeToggleSelector = null;
       if (theme) {
+        const currentTheme = ((await s('Runtime.evaluate', { expression: `document.documentElement.getAttribute('data-theme')`, returnByValue: true })).result.value || '').trim().toLowerCase();
+        const clickVisibleToggle = async (tier1, tier2) => {
+          const togglePrep = (await s('Runtime.evaluate', {
+            expression: `(async () => {
+              const visible = el => {
+                const st = getComputedStyle(el);
+                return Boolean(el.getClientRects().length) && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0;
+              };
+              const notDialogOrSettings = el => {
+                if (el.getAttribute('aria-haspopup') === 'dialog' || el.getAttribute('aria-haspopup') === 'menu') return false;
+                const lbl = (el.getAttribute('aria-label') || '') + ' ' + (el.textContent || '');
+                return !/(?:settings|menu|config|dialog|modal|open|настройк|меню|параметр)/i.test(lbl);
+              };
+              let list = ${tier1 ? `[...document.querySelectorAll(${JSON.stringify(tier1)})].filter(visible)` : '[]'};
+              if (!list.length && ${Boolean(tier2)}) list = [...document.querySelectorAll(${JSON.stringify(tier2 || '')})].filter(el => visible(el) && notDialogOrSettings(el));
+              if (!list.length) return { found: false };
+              const el = list[0];
+              const desc = el.id ? '#' + el.id : el.tagName.toLowerCase() + (el.getAttribute('aria-label') ? '[aria-label="' + el.getAttribute('aria-label') + '"]' : '');
+              let safeTop = 0, safeBottom = innerHeight;
+              for (const f of document.querySelectorAll('body *')) {
+                const fs = getComputedStyle(f);
+                if ((fs.position !== 'fixed' && fs.position !== 'sticky') || !f.getClientRects().length || fs.visibility === 'hidden' || fs.display === 'none') continue;
+                if (f === el || f.contains(el) || el.contains(f)) continue;
+                const fr = f.getBoundingClientRect();
+                if (fr.width < innerWidth * 0.35 || fr.height <= 0 || fr.height >= innerHeight * 0.45) continue;
+                if (fr.top <= 40) safeTop = Math.max(safeTop, fr.bottom + 2);
+                if (fr.bottom >= innerHeight - 40) safeBottom = Math.min(safeBottom, fr.top - 2);
+              }
+              const r0 = el.getBoundingClientRect();
+              const absTop = r0.top + scrollY;
+              const maxScroll = Math.max(0, document.documentElement.scrollHeight - innerHeight);
+              const safeCenter = safeTop + Math.max(0, safeBottom - safeTop) / 2;
+              const targetY = Math.max(0, Math.min(maxScroll, absTop + r0.height / 2 - safeCenter));
+              window.scrollTo({ top: targetY, behavior: 'instant' });
+              await new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)));
+              const r = el.getBoundingClientRect();
+              const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+              if (cx < 0 || cy < 0 || cx >= innerWidth || cy >= innerHeight) return { found: true, reachable: false, selector: desc };
+              const hit = document.elementFromPoint(cx, cy);
+              if (!hit || (hit !== el && !el.contains(hit) && !hit.contains(el))) return { found: true, reachable: false, selector: desc };
+              return { found: true, reachable: true, cx, cy, selector: desc };
+            })()`,
+            awaitPromise: true,
+            returnByValue: true,
+          })).result.value;
+          const buttonFound = Boolean(togglePrep?.found);
+          themeToggleSelector = togglePrep?.selector ?? null;
+          if (buttonFound && togglePrep.reachable) {
+            await s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: togglePrep.cx, y: togglePrep.cy, button: 'none' });
+            await s('Input.dispatchMouseEvent', { type: 'mousePressed', x: togglePrep.cx, y: togglePrep.cy, button: 'left', clickCount: 1 });
+            await s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: togglePrep.cx, y: togglePrep.cy, button: 'left', clickCount: 1 });
+            await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
+          }
+          return buttonFound;
+        };
         if (theme === 'dark') {
-          const currentTheme = (await s('Runtime.evaluate', { expression: `document.documentElement.getAttribute('data-theme')`, returnByValue: true })).result.value;
           if (currentTheme === 'dark') {
             themeSwitch = 'already-dark';
           } else {
             const THEME_TIER1 = '[data-theme-toggle], [data-set-theme="dark"], [aria-pressed][aria-label*="dark" i], [aria-pressed][aria-label*="theme" i], [aria-pressed][aria-label*="тема" i], [aria-pressed][aria-label*="тёмн" i], [aria-pressed][aria-label*="темн" i]';
             const THEME_TIER2 = 'button[aria-label*="dark" i], button[aria-label*="тёмн" i], button[aria-label*="темн" i], button[aria-label*="theme" i], button[aria-label*="тема" i]';
-            const togglePrep = (await s('Runtime.evaluate', {
-              expression: `(async () => {
-                const visible = el => {
-                  const st = getComputedStyle(el);
-                  return Boolean(el.getClientRects().length) && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0;
-                };
-                const notDialogOrSettings = el => {
-                  if (el.getAttribute('aria-haspopup') === 'dialog' || el.getAttribute('aria-haspopup') === 'menu') return false;
-                  const lbl = (el.getAttribute('aria-label') || '') + ' ' + (el.textContent || '');
-                  return !/(?:settings|menu|config|dialog|modal|open|настройк|меню|параметр)/i.test(lbl);
-                };
-                let list = [...document.querySelectorAll(${JSON.stringify(THEME_TIER1)})].filter(visible);
-                if (!list.length) list = [...document.querySelectorAll(${JSON.stringify(THEME_TIER2)})].filter(el => visible(el) && notDialogOrSettings(el));
-                if (!list.length) return { found: false };
-                const el = list[0];
-                const desc = el.id ? '#' + el.id : el.tagName.toLowerCase() + (el.getAttribute('aria-label') ? '[aria-label="' + el.getAttribute('aria-label') + '"]' : '');
-                let safeTop = 0, safeBottom = innerHeight;
-                for (const f of document.querySelectorAll('body *')) {
-                  const fs = getComputedStyle(f);
-                  if ((fs.position !== 'fixed' && fs.position !== 'sticky') || !f.getClientRects().length || fs.visibility === 'hidden' || fs.display === 'none') continue;
-                  if (f === el || f.contains(el) || el.contains(f)) continue;
-                  const fr = f.getBoundingClientRect();
-                  if (fr.width < innerWidth * 0.35 || fr.height <= 0 || fr.height >= innerHeight * 0.45) continue;
-                  if (fr.top <= 40) safeTop = Math.max(safeTop, fr.bottom + 2);
-                  if (fr.bottom >= innerHeight - 40) safeBottom = Math.min(safeBottom, fr.top - 2);
-                }
-                const r0 = el.getBoundingClientRect();
-                const absTop = r0.top + scrollY;
-                const maxScroll = Math.max(0, document.documentElement.scrollHeight - innerHeight);
-                const safeCenter = safeTop + Math.max(0, safeBottom - safeTop) / 2;
-                const targetY = Math.max(0, Math.min(maxScroll, absTop + r0.height / 2 - safeCenter));
-                window.scrollTo({ top: targetY, behavior: 'instant' });
-                await new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)));
-                const r = el.getBoundingClientRect();
-                const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-                if (cx < 0 || cy < 0 || cx >= innerWidth || cy >= innerHeight) return { found: true, reachable: false, selector: desc };
-                const hit = document.elementFromPoint(cx, cy);
-                if (!hit || (hit !== el && !el.contains(hit) && !hit.contains(el))) return { found: true, reachable: false, selector: desc };
-                return { found: true, reachable: true, cx, cy, selector: desc };
-              })()`,
-              awaitPromise: true,
-              returnByValue: true,
-            })).result.value;
-            const buttonFound = Boolean(togglePrep?.found);
-            themeToggleSelector = togglePrep?.selector ?? null;
-            if (buttonFound && togglePrep.reachable) {
-              await s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: togglePrep.cx, y: togglePrep.cy, button: 'none' });
-              await s('Input.dispatchMouseEvent', { type: 'mousePressed', x: togglePrep.cx, y: togglePrep.cy, button: 'left', clickCount: 1 });
-              await s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: togglePrep.cx, y: togglePrep.cy, button: 'left', clickCount: 1 });
-              await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
-            }
+            const buttonFound = await clickVisibleToggle(THEME_TIER1, THEME_TIER2);
             const afterTheme = (await s('Runtime.evaluate', { expression: `document.documentElement.getAttribute('data-theme')`, returnByValue: true })).result.value;
             if (afterTheme === 'dark') {
               themeSwitch = 'clicked';
@@ -898,10 +917,33 @@ export async function runShot(rawOpts, sharedBrowser = null) {
             }
             await s('Runtime.evaluate', { expression: 'window.scrollTo({ top: 0, behavior: "instant" })' });
           }
+        } else if (theme === 'light' && currentTheme === 'dark') {
+          const LIGHT_TIER1 = '[data-theme-toggle], [data-set-theme="light"], [aria-pressed][aria-label*="light" i], [aria-pressed][aria-label*="theme" i], [aria-pressed][aria-label*="тема" i], [aria-pressed][aria-label*="светл" i]';
+          const LIGHT_TIER2 = 'button[aria-label*="light" i], button[aria-label*="светл" i], button[aria-label*="theme" i], button[aria-label*="тема" i]';
+          const buttonFound = await clickVisibleToggle(LIGHT_TIER1, LIGHT_TIER2);
+          const afterTheme = ((await s('Runtime.evaluate', { expression: `document.documentElement.getAttribute('data-theme')`, returnByValue: true })).result.value || '').trim().toLowerCase();
+          if (afterTheme !== 'dark') {
+            themeSwitch = 'clicked';
+          } else {
+            await s('Runtime.evaluate', { expression: `document.documentElement.setAttribute('data-theme', 'light')` });
+            await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
+            themeSwitch = buttonFound ? 'broken-toggle-fallback' : 'attribute-fallback';
+          }
+          await s('Runtime.evaluate', { expression: 'window.scrollTo({ top: 0, behavior: "instant" })' });
+        } else if (currentTheme === theme) {
+          themeSwitch = `already-${theme}`;
         } else {
-          await s('Runtime.evaluate', { expression: `document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)})` });
-          await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
-          themeSwitch = 'attribute-fallback';
+          const explicitBtn = `[data-set-theme="${theme}"]`;
+          const buttonFound = await clickVisibleToggle(explicitBtn, null);
+          const afterTheme = ((await s('Runtime.evaluate', { expression: `document.documentElement.getAttribute('data-theme')`, returnByValue: true })).result.value || '').trim().toLowerCase();
+          if (afterTheme === theme) {
+            themeSwitch = 'clicked';
+          } else {
+            await s('Runtime.evaluate', { expression: `document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)})` });
+            await s('Runtime.evaluate', { expression: SETTLE, awaitPromise: true });
+            themeSwitch = buttonFound ? 'broken-toggle-fallback' : 'attribute-fallback';
+          }
+          if (buttonFound) await s('Runtime.evaluate', { expression: 'window.scrollTo({ top: 0, behavior: "instant" })' });
         }
       }
       if (wait > 0) await new Promise(ok => setTimeout(ok, wait));
@@ -1105,7 +1147,7 @@ export async function runShot(rawOpts, sharedBrowser = null) {
           sourceSha256: sourceDigest ? sourceDigest.sourceSha256 : null,
           ...(sourceDigest?.assetsSha256 ? { assetsSha256: sourceDigest.assetsSha256 } : {}),
           renderedHtmlSha256: sha256(rendered.result.value),
-          state: { clicks, fragment: suffix, at, full, mode, mobile, theme: theme ?? null, ...(themeSwitch ? { themeSwitch } : {}) },
+          state: { clicks, fragment: suffix, at, full, mode, mobile, theme: theme ?? null, ...(effectiveHighContrast ? { highContrast: true } : {}), ...(reducedMotion ? { reducedMotion: true } : {}), ...(themeSwitch ? { themeSwitch } : {}) },
         };
         if (scenario) evidence.state.scenario = { path: resolve(scenarioPath), sha256: sha256(scenarioBytes), apply: scenario.apply, ...appliedScenario };
       }
@@ -1116,13 +1158,29 @@ export async function runShot(rawOpts, sharedBrowser = null) {
         // Ensure any finite CSS animation re-triggered by captureBeyondViewport screenshots
         // settles cleanly to its resting state before layout/rect inspection.
         await s('Runtime.evaluate', { expression: FINISH_FINITE_ANIMATIONS, awaitPromise: true });
-        // Defer tabKeyboard until AFTER contract expectations so keyboard focus/click probes cannot perturb contract evaluation.
-        const report = await inspectPage(s, { fit, width, height, skipTabKeyboard: true, networkFailures });
-        if (sourceFile && !report.discoveredStates.hasDarkTheme) {
+        // Defer tabKeyboard and reducedMotion until AFTER contract expectations so probes cannot perturb contract evaluation.
+        const report = await inspectPage(s, {
+          fit,
+          width,
+          height,
+          highContrast: effectiveHighContrast,
+          reducedMotion,
+          skipTabKeyboard: true,
+          skipReducedMotion: true,
+          restoreMediaFeatures: mediaFeatures,
+          networkFailures,
+        });
+        if (sourceFile && (!report.discoveredStates.hasDarkTheme || !report.discoveredStates.hasHighContrastTheme)) {
           try {
             const localAssets = collectLocalAssets(sourceFile, readFileSync(sourceFile, 'utf8'), { projectCss });
-            if (localAssets.cssFiles.some(c => /\[data-theme\s*=\s*["']?dark["']?\]/i.test(c.content))) {
+            if (!report.discoveredStates.hasDarkTheme && localAssets.cssFiles.some(c => /\[data-theme\s*=\s*["']?dark["']?\]/i.test(c.content))) {
               report.discoveredStates.hasDarkTheme = true;
+            }
+            if (!report.discoveredStates.hasHighContrastTheme && localAssets.cssFiles.some(c => /\[data-theme\s*=\s*["']?high-contrast["']?\]|prefers-contrast\s*:\s*more/i.test(c.content))) {
+              report.discoveredStates.hasHighContrastTheme = true;
+              if (localAssets.cssFiles.some(c => /\[data-theme\s*=\s*["']?high-contrast["']?\]/i.test(c.content))) {
+                report.discoveredStates.hasHighContrastAttr = true;
+              }
             }
           } catch {}
         }
@@ -1135,8 +1193,8 @@ export async function runShot(rawOpts, sharedBrowser = null) {
             selector: themeToggleSelector,
             craftId: null,
             rect: null,
-            message: 'Visible theme toggle button did not switch data-theme to "dark" on real click; fell back to attribute mutation.',
-            evidence: { themeSwitch, selector: themeToggleSelector },
+            message: `Visible theme toggle button did not switch data-theme to "${theme}" on real click; fell back to attribute mutation.`,
+            evidence: { themeSwitch, targetTheme: theme, selector: themeToggleSelector },
           });
         }
         if (hoverFindings.length) report.findings.push(...hoverFindings);
@@ -1166,6 +1224,9 @@ export async function runShot(rawOpts, sharedBrowser = null) {
         }
         if (clicks.length === 0 && !skipTabKeyboard) {
           await checkTabKeyboard(s, report);
+        }
+        if (clicks.length === 0 && !theme && !reducedMotion && !skipReducedMotion) {
+          await checkReducedMotion(s, report, { restoreMediaFeatures: mediaFeatures });
         }
         for (const error of runtime.errors) report.findings.push({ code: 'runtime-error', severity: contract?.noRuntimeErrors ? 'error' : 'review',
           selector: null, message: 'The browser reported an exception or console error.', evidence: error });

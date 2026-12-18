@@ -1486,6 +1486,9 @@ async function browserCheck(file, widths, tokens, semanticTokens, report, { mode
       const s = page.send;
       try {
         await s('Page.enable');
+        if (theme === 'high-contrast') {
+          await s('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-contrast', value: 'more' }] });
+        }
         const mobile = mode === 'mobile' || (mode === 'auto' && width < 600);
         await s('Emulation.setDeviceMetricsOverride', { width, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile });
         const loaded = page.once('Page.loadEventFired', 20000);
@@ -1710,14 +1713,23 @@ function flatten(node, name, path, type, out, ctx) {
     const craftExt = isObject(node.$extensions?.['craft-design']) ? node.$extensions['craft-design'] : null;
     const ext = craftExt?.name;
     if (has('$extends') || has('$ref')) ctx.error(`${where}: $extends and $ref are not supported`);
-    const modeDark = isObject(craftExt?.modes) && Object.hasOwn(craftExt.modes, 'dark') ? craftExt.modes.dark : undefined;
+    const craftModes = isObject(craftExt?.modes) ? craftExt.modes : null;
+    const modeDark = craftModes && Object.hasOwn(craftModes, 'dark') ? craftModes.dark : undefined;
+    const extraModes = {};
+    if (craftModes) {
+      for (const mk of Object.keys(craftModes)) {
+        if (mk === 'dark' || mk === 'light') continue;
+        if (/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(mk)) extraModes[mk.toLowerCase()] = craftModes[mk];
+      }
+    }
+    const hasExtraModes = Object.keys(extraModes).length > 0;
     if (craftExt?.darkOnly === true) {
       const darkVal = modeDark !== undefined ? modeDark : node.$value;
-      out.push({ path, name: typeof ext === 'string' ? ext : name, type: t, light: undefined, dark: darkVal, darkOnly: true });
+      out.push({ path, name: typeof ext === 'string' ? ext : name, type: t, light: undefined, dark: darkVal, darkOnly: true, ...(hasExtraModes ? { extraModes } : {}) });
       return;
     }
-    if (modeDark !== undefined && !(isObject(node.$value) && sameKeys(node.$value, ['light', 'dark']))) {
-      out.push({ path, name: typeof ext === 'string' ? ext : name, type: t, light: node.$value, dark: modeDark });
+    if ((modeDark !== undefined || hasExtraModes) && !(isObject(node.$value) && sameKeys(node.$value, ['light', 'dark']))) {
+      out.push({ path, name: typeof ext === 'string' ? ext : name, type: t, light: node.$value, dark: modeDark, ...(hasExtraModes ? { extraModes } : {}) });
       return;
     }
     leaf(node.$value, typeof ext === 'string' ? ext : name, t); return;
@@ -1858,13 +1870,26 @@ export function importTokens({ sources, dark = [], map = null, prefix = '', dark
     if (!name) { ctx.error(`${leaf.path || 'root'} (dark): declared only in the dark set; give it a light value too`); continue; }
     leaf.name = name;
   }
-  const light = new Map(), night = new Map();
+  const light = new Map(), night = new Map(), extraScopes = new Map();
+  const getExtraScope = id => {
+    let scope = extraScopes.get(id);
+    if (!scope) { scope = new Map(); extraScopes.set(id, scope); }
+    return scope;
+  };
   const put = (scope, name, raw, where, type) => {
     if (raw === undefined) return;
     const css = render(raw, type, where, ctx, (suffix, value) => scope.set(name + suffix, value));
     if (css !== null) scope.set(name, css);
   };
-  for (const leaf of leaves) { put(light, leaf.name, leaf.light, leaf.path || 'root', leaf.type); put(night, leaf.name, leaf.dark, `${leaf.path} (dark)`, leaf.type); }
+  for (const leaf of leaves) {
+    put(light, leaf.name, leaf.light, leaf.path || 'root', leaf.type);
+    put(night, leaf.name, leaf.dark, `${leaf.path} (dark)`, leaf.type);
+    if (leaf.extraModes) {
+      for (const [modeId, modeVal] of Object.entries(leaf.extraModes)) {
+        put(getExtraScope(modeId), leaf.name, modeVal, `${leaf.path} (${modeId})`, leaf.type);
+      }
+    }
+  }
   for (const leaf of overlay) put(night, leaf.name, leaf.dark ?? leaf.light, `${leaf.path} (dark)`, leaf.type);
   if (map) {
     if (!isObject(map)) throw new Error('map must be an object of { "--name": value }');
@@ -1895,26 +1920,45 @@ export function importTokens({ sources, dark = [], map = null, prefix = '', dark
     for (const name of scope.keys()) visit(name, []);
   };
   check(light, ':root'); check(night, darkSelector, light);
+  for (const [modeId, modeScope] of extraScopes) check(modeScope, `[data-theme="${modeId}"]`, light);
   if (errors.length) throw new Error(`${errors.length} error(s), nothing written:\n  ${errors.join('\n  ')}`);
-  // Custom properties resolve where they are declared, so a dark scope on an
-  // inner element needs every token whose chain reaches a dark value.
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const [name, css] of light) if (!night.has(name) && refs(css).some(ref => night.has(ref))) { night.set(name, css); grew = true; }
-  }
+  // Custom properties resolve where they are declared, so a theme scope on an
+  // inner element needs every token whose chain reaches an overridden value.
+  const propagateDeps = scope => {
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const [name, css] of light) if (!scope.has(name) && refs(css).some(ref => scope.has(ref))) { scope.set(name, css); grew = true; }
+    }
+  };
+  propagateDeps(night);
+  for (const modeScope of extraScopes.values()) propagateDeps(modeScope);
   if (mappedOnly && map) {
     const keep = new Set();
-    const add = name => { if (keep.has(name)) return; keep.add(name); for (const ref of refs(light.get(name) ?? '')) add(ref); for (const ref of refs(night.get(name) ?? '')) add(ref); };
+    const add = name => {
+      if (keep.has(name)) return;
+      keep.add(name);
+      for (const ref of refs(light.get(name) ?? '')) add(ref);
+      for (const ref of refs(night.get(name) ?? '')) add(ref);
+      for (const modeScope of extraScopes.values()) {
+        for (const ref of refs(modeScope.get(name) ?? '')) add(ref);
+      }
+    };
     Object.keys(map).forEach(add);
     for (const name of [...light.keys()]) if (!keep.has(name)) light.delete(name);
     for (const name of [...night.keys()]) if (!keep.has(name)) night.delete(name);
+    for (const modeScope of extraScopes.values()) {
+      for (const name of [...modeScope.keys()]) if (!keep.has(name)) modeScope.delete(name);
+    }
   }
   const ordered = scope => [...light.keys(), ...[...scope.keys()].filter(n => !light.has(n))].filter(n => scope.has(n));
   const block = (selector, scope) => scope.size ? `${selector} {\n${ordered(scope).map(n => `  ${n}: ${scope.get(n)};`).join('\n')}\n}\n` : '';
+  const extraBlocks = [...extraScopes.entries()].sort(([a], [b]) => a.localeCompare(b))
+    .map(([modeId, modeScope]) => block(`[data-theme="${modeId}"]`, modeScope)).join('');
   const files = [...sources, ...dark].map(s => s.file).filter(Boolean).join(', ');
   const css = `/* Imported by tokens.mjs import${command ? ': ' + command : files ? ' from ' + files : ''}. Edit the sources or the map and re-import; do not edit by hand. */\n`
-    + block(':root', light) + block(darkSelector, night);
-  return { css, warnings, count: light.size, darkCount: night.size };
+    + block(':root', light) + block(darkSelector, night) + extraBlocks;
+  const extraThemeCounts = Object.fromEntries([...extraScopes.entries()].filter(([, sc]) => sc.size > 0).map(([k, sc]) => [k, sc.size]));
+  return { css, warnings, count: light.size, darkCount: night.size, ...(Object.keys(extraThemeCounts).length ? { extraThemes: extraThemeCounts } : {}) };
 }
 
 export const REGISTRY = ['--bg', '--surface', '--surface-2', '--fg', '--fg-2', '--muted', '--border', '--border-strong', '--accent', '--accent-on', '--font-display', '--font-body', '--font-mono'];
@@ -2017,7 +2061,9 @@ function toTokenMap(input, label) {
   return map;
 }
 
-function collectThemeTokensFromCss(cssText, rootMap, darkMap, lightMap) {
+const THEME_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+
+function collectThemeTokensFromCss(cssText, rootMap, darkMap, lightMap, extraThemes = new Map()) {
   const range = cssMarkerRange(cssText, 0);
   const slice = range ? cssText.slice(range.start, range.end) : cssText;
   for (const d of declarations(slice, 0)) {
@@ -2036,6 +2082,15 @@ function collectThemeTokensFromCss(cssText, rootMap, darkMap, lightMap) {
       if (/^(?::root|:host)$/i.test(s)) rootMap.set(d.prop, val);
       else if (/^(?:(?::root|html)\s*)?\[data-theme\s*=\s*["']?dark["']?\]$/i.test(s) || s === '.dark') darkMap.set(d.prop, val);
       else if (/^(?:(?::root|html)\s*)?\[data-theme\s*=\s*["']?light["']?\]$/i.test(s)) lightMap.set(d.prop, val);
+      else {
+        const tm = s.match(/^(?:(?::root|html)\s*)?\[data-theme\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\]]+))\]$/i);
+        const rawId = (tm?.[1] ?? tm?.[2] ?? tm?.[3] ?? '').trim().toLowerCase();
+        if (rawId && THEME_ID_RE.test(rawId) && rawId !== 'dark' && rawId !== 'light') {
+          let map = extraThemes.get(rawId);
+          if (!map) { map = new Map(); extraThemes.set(rawId, map); }
+          map.set(d.prop, val);
+        }
+      }
     }
   }
 }
@@ -2046,12 +2101,22 @@ function loadTokenScopes(source, { projectCss = false, sourceLabel = null } = {}
     const root = toTokenMap(isDirectMap ? source : (source.root ?? source.tokens ?? null), 'root');
     const dark = toTokenMap(isDirectMap ? null : source.dark, 'dark');
     const light = toTokenMap(isDirectMap ? null : source.light, 'light');
+    const extraThemes = new Map();
+    if (!isDirectMap && isObject(source.extraThemes)) {
+      for (const [id, map] of Object.entries(source.extraThemes)) {
+        const cleanId = id.trim().toLowerCase();
+        if (THEME_ID_RE.test(cleanId) && cleanId !== 'dark' && cleanId !== 'light') {
+          const m = toTokenMap(map, cleanId);
+          if (m.size) extraThemes.set(cleanId, m);
+        }
+      }
+    }
     if (!root.size && light.size) {
       for (const [k, v] of light) root.set(k, v);
       light.clear();
     }
     if (!root.size && !dark.size) throw new Error('no CSS tokens provided for export');
-    return { root, dark, light, sourceLabel: sourceLabel ?? source.sourceLabel ?? null };
+    return { root, dark, light, extraThemes, sourceLabel: sourceLabel ?? source.sourceLabel ?? null };
   }
   if (typeof source !== 'string' || !source.trim()) {
     throw new Error('export requires a source HTML/CSS file path or parsed token object');
@@ -2063,11 +2128,11 @@ function loadTokenScopes(source, { projectCss = false, sourceLabel = null } = {}
   const content = readFileSync(absPath, 'utf8');
   const relPath = relative(process.cwd(), absPath);
   const label = sourceLabel ?? (relPath && !relPath.startsWith('..') && !isAbsolute(relPath) ? relPath : basename(absPath));
-  const root = new Map(), dark = new Map(), light = new Map();
+  const root = new Map(), dark = new Map(), light = new Map(), extraThemes = new Map();
   const isCssFile = /\.css$/i.test(absPath) || (!/\.html?$/i.test(absPath) && !/<(?:!doctype|html|head|body|style)\b/i.test(content));
 
   if (isCssFile) {
-    collectThemeTokensFromCss(content, root, dark, light);
+    collectThemeTokensFromCss(content, root, dark, light, extraThemes);
   } else {
     const parts = htmlParts(content);
     let inlineRange = null;
@@ -2075,14 +2140,14 @@ function loadTokenScopes(source, { projectCss = false, sourceLabel = null } = {}
     const assets = collectLocalAssets(absPath, content, { projectCss });
     if (projectCss || !inlineRange) {
       for (const cssFile of assets.cssFiles) {
-        collectThemeTokensFromCss(cssFile.content, root, dark, light);
+        collectThemeTokensFromCss(cssFile.content, root, dark, light, extraThemes);
       }
     }
     if (inlineRange) {
-      collectThemeTokensFromCss(content.slice(inlineRange.start, inlineRange.end), root, dark, light);
+      collectThemeTokensFromCss(content.slice(inlineRange.start, inlineRange.end), root, dark, light, extraThemes);
     } else {
       for (const styleBlock of parts.styles) {
-        collectThemeTokensFromCss(styleBlock.css, root, dark, light);
+        collectThemeTokensFromCss(styleBlock.css, root, dark, light, extraThemes);
       }
     }
   }
@@ -2094,7 +2159,7 @@ function loadTokenScopes(source, { projectCss = false, sourceLabel = null } = {}
   if (!root.size && !dark.size) {
     throw new Error(`no CSS custom properties found in ${label}`);
   }
-  return { root, dark, light, sourceLabel: label };
+  return { root, dark, light, extraThemes, sourceLabel: label };
 }
 
 function isPureShadowValue(name, clean) {
@@ -2146,22 +2211,21 @@ function inferDirectDtcgType(name, rawValue) {
   return 'string';
 }
 
-function inferAllDtcgTypes(root, dark) {
+function inferAllDtcgTypes(root, dark, extraThemes = new Map()) {
   const types = new Map();
-  for (const [name, value] of root) {
-    const direct = inferDirectDtcgType(name, value);
-    if (direct) types.set(name, direct);
-  }
-  for (const [name, value] of dark) {
-    if (!types.has(name)) {
-      const direct = inferDirectDtcgType(name, value);
-      if (direct) types.set(name, direct);
+  const allScopes = [root, dark, ...extraThemes.values()];
+  for (const scope of allScopes) {
+    for (const [name, value] of scope) {
+      if (!types.has(name)) {
+        const direct = inferDirectDtcgType(name, value);
+        if (direct) types.set(name, direct);
+      }
     }
   }
-  // Propagate types across pure var(--target) aliases in both root and dark scopes.
+  // Propagate types across pure var(--target) aliases in all scopes.
   for (let changed = true; changed;) {
     changed = false;
-    for (const scope of [root, dark]) {
+    for (const scope of allScopes) {
       for (const [name, value] of scope) {
         if (types.has(name)) continue;
         const m = value.match(/^var\(\s*(--[\w-]+)\s*\)$/);
@@ -2173,7 +2237,8 @@ function inferAllDtcgTypes(root, dark) {
     }
   }
   // Fallback heuristic by name for unresolved aliases.
-  for (const name of [...root.keys(), ...dark.keys()]) {
+  const allNames = new Set(allScopes.flatMap(sc => [...sc.keys()]));
+  for (const name of allNames) {
     if (types.has(name)) continue;
     if (/^--(?:bg|surface|canvas|panel|fg|ink|muted|meta|border|accent|primary|secondary|success|warn|warning|danger|error|info|color)(?:-|$)/i.test(name)) types.set(name, 'color');
     else if (/^--(?:space|spacing|gap|radius|text|size|font-size|section|container|gutter|tracking)(?:-|$)/i.test(name) || /^--font-.*-(?:size|tracking|letter-spacing)$/i.test(name)) types.set(name, 'dimension');
@@ -2260,15 +2325,21 @@ export function exportTokens(source, { format = 'css', projectCss = false, sourc
   if (!EXPORT_FORMATS.has(format)) {
     throw new Error(`unsupported export format "${format}"; expected css, dtcg or tailwind-v4`);
   }
-  const { root, dark, light, sourceLabel: resolvedLabel } = loadTokenScopes(source, { projectCss, sourceLabel });
+  const { root, dark, light, extraThemes = new Map(), sourceLabel: resolvedLabel } = loadTokenScopes(source, { projectCss, sourceLabel });
   const rootNames = [...root.keys()].sort(compareTokenNames);
   const darkNames = [...dark.keys()].sort(compareTokenNames);
   const lightNames = [...light.keys()].sort(compareTokenNames);
-  const types = inferAllDtcgTypes(root, dark);
+  const extraThemeIds = [...extraThemes.keys()].sort();
+  const extraThemeCounts = Object.fromEntries(extraThemeIds.map(id => [id, extraThemes.get(id).size]));
+  const types = inferAllDtcgTypes(root, dark, extraThemes);
 
   const renderCssBlock = (selector, map, names) => (
     names.length ? `${selector} {\n${names.map(n => `  ${n}: ${map.get(n)};`).join('\n')}\n}\n` : ''
   );
+  const renderExtraBlocks = () => extraThemeIds.map(id => {
+    const map = extraThemes.get(id);
+    return renderCssBlock(`[data-theme="${id}"]`, map, [...map.keys()].sort(compareTokenNames));
+  }).filter(Boolean);
 
   if (format === 'css') {
     const header = resolvedLabel
@@ -2278,9 +2349,10 @@ export function exportTokens(source, { format = 'css', projectCss = false, sourc
       renderCssBlock(':root', root, rootNames),
       renderCssBlock('[data-theme="light"]', light, lightNames),
       renderCssBlock('[data-theme="dark"]', dark, darkNames),
+      ...renderExtraBlocks(),
     ].filter(Boolean);
     const output = `${header}\n${blocks.join('\n')}`;
-    return { format, output, count: rootNames.length, darkCount: darkNames.length, lightCount: lightNames.length };
+    return { format, output, count: rootNames.length, darkCount: darkNames.length, lightCount: lightNames.length, ...(extraThemeIds.length ? { extraThemes: extraThemeCounts } : {}) };
   }
 
   if (format === 'dtcg') {
@@ -2323,6 +2395,7 @@ export function exportTokens(source, { format = 'css', projectCss = false, sourc
         schemaVersion: 1,
         ...(resolvedLabel ? { source: resolvedLabel } : {}),
         ...(darkNames.length ? { darkSelector: '[data-theme="dark"]' } : {}),
+        ...(extraThemeIds.length ? { extraThemes: extraThemeIds } : {}),
       },
     };
 
@@ -2346,6 +2419,10 @@ export function exportTokens(source, { format = 'css', projectCss = false, sourc
       const modes = {};
       if (dark.has(item.name)) modes.dark = toDtcgValue(dark.get(item.name), item.type, pathByToken);
       if (light.has(item.name)) modes.light = toDtcgValue(light.get(item.name), item.type, pathByToken);
+      for (const id of extraThemeIds) {
+        const m = extraThemes.get(id);
+        if (m.has(item.name)) modes[id] = toDtcgValue(m.get(item.name), item.type, pathByToken);
+      }
       const ext = { name: item.name, ...(Object.keys(modes).length ? { modes } : {}) };
       buckets.get(item.group).push([item.key, {
         $value: lightVal,
@@ -2361,7 +2438,7 @@ export function exportTokens(source, { format = 'css', projectCss = false, sourc
     }
 
     const output = JSON.stringify(doc, null, 2) + '\n';
-    return { format, output, json: doc, count: rootNames.length, darkCount: darkNames.length, lightCount: lightNames.length };
+    return { format, output, json: doc, count: rootNames.length, darkCount: darkNames.length, lightCount: lightNames.length, ...(extraThemeIds.length ? { extraThemes: extraThemeCounts } : {}) };
   }
 
   // format === 'tailwind-v4'
@@ -2372,11 +2449,13 @@ export function exportTokens(source, { format = 'css', projectCss = false, sourc
     renderCssBlock(':root', root, rootNames),
     renderCssBlock('[data-theme="light"]', light, lightNames),
     renderCssBlock('[data-theme="dark"]', dark, darkNames),
+    ...renderExtraBlocks(),
   ].filter(Boolean);
 
   const seenTw = new Set();
   const twDynamicLines = [];
   const twInlineLines = [];
+  const hasThemeOverride = name => dark.has(name) || light.has(name) || extraThemeIds.some(id => extraThemes.get(id).has(name));
   for (const name of rootNames) {
     const type = types.get(name) ?? 'string';
     const twName = tailwindNameFor(name, type);
@@ -2385,8 +2464,8 @@ export function exportTokens(source, { format = 'css', projectCss = false, sourc
     // Avoid self-referential `--x: var(--x)` when a token already uses the Tailwind namespace.
     if (twName === name) {
       // Dynamic theme-overridden prefix tokens must go in plain `@theme` (not `@theme inline`)
-      // so Tailwind v4 utilities reference `var(--color-*)` and react to `[data-theme="dark"]`.
-      if (dark.has(name) || light.has(name)) {
+      // so Tailwind v4 utilities reference `var(--color-*)` and react to `[data-theme="*"]`.
+      if (hasThemeOverride(name)) {
         twDynamicLines.push(`  ${twName}: ${root.get(name)};`);
       } else {
         twInlineLines.push(`  ${twName}: ${root.get(name)};`);
@@ -2398,7 +2477,7 @@ export function exportTokens(source, { format = 'css', projectCss = false, sourc
   const themeDynamicBlock = twDynamicLines.length ? `@theme {\n${twDynamicLines.join('\n')}\n}\n` : '';
   const themeInlineBlock = twInlineLines.length ? `@theme inline {\n${twInlineLines.join('\n')}\n}\n` : '';
   const output = `${header}\n${[...baseBlocks, themeDynamicBlock, themeInlineBlock].filter(Boolean).join('\n')}`;
-  return { format, output, count: rootNames.length, darkCount: darkNames.length, lightCount: lightNames.length };
+  return { format, output, count: rootNames.length, darkCount: darkNames.length, lightCount: lightNames.length, ...(extraThemeIds.length ? { extraThemes: extraThemeCounts } : {}) };
 }
 
 const TOKENS_STDOUT_CAP = 7500;
@@ -2654,8 +2733,8 @@ export async function main(argv) {
   const theme = take('--theme', null);
   const strictIndex = args.indexOf('--strict'), strict = strictIndex >= 0;
   if (strict) args.splice(strictIndex, 1);
-  if (args.length !== 1 || args[0].startsWith('--') || widths.some(w => !Number.isInteger(w) || w < 1 || w > 10000) || !['auto', 'desktop', 'mobile'].includes(mode) || (theme !== null && !['dark', 'light'].includes(theme))) {
-    throw new Error('usage: tokens.mjs check file.html [--width 1440,390] [--mode auto|desktop|mobile] [--theme dark|light] [--project-css] [--strict] [--json] [--out <file>]');
+  if (args.length !== 1 || args[0].startsWith('--') || widths.some(w => !Number.isInteger(w) || w < 1 || w > 10000) || !['auto', 'desktop', 'mobile'].includes(mode) || (theme !== null && !THEME_ID_RE.test(theme))) {
+    throw new Error('usage: tokens.mjs check file.html [--width 1440,390] [--mode auto|desktop|mobile] [--theme <name>] [--project-css] [--strict] [--json] [--out <file>]');
   }
   const sourcePath = resolve(String(args[0]).replace(/[?#].*$/, ''));
   const targetOut = out ? resolve(out) : null;

@@ -53,6 +53,9 @@ const repairs = {
   'small-target': 'Increase interactive target size to at least 44x44px on viewports <= 768px (inline prose links are exempt).',
   'non-local-image': 'Copy and optimize the image into this artifact\'s local img/ folder using images.mjs import <source-file> <artifact-dir> and reference it with a relative path such as img/hero.jpg (never /Users/..., /tmp/..., file://, or ../ outside the artifact directory).',
   'overview-render-failed': 'Inspect the individual viewport strip PNGs directly or check browser availability.',
+  'high-contrast-border': 'Ensure controls in [data-theme="high-contrast"] / prefers-contrast: more carry a solid border or fill with >= 4.5:1 contrast against their surface (keep flat surfaces separated by --border with no shadows).',
+  'reduced-motion-hidden': 'Keep finished visible state (opacity: 1; transform: none) in base CSS so prefers-reduced-motion: reduce never hides primary content.',
+  'reduced-motion-animation': 'Stop or collapse non-essential animations inside @media (prefers-reduced-motion: reduce).',
 };
 
 function resolutionReason(item) {
@@ -187,7 +190,7 @@ function parseVerifyContext(argv) {
   for (let n = args.indexOf('--strict'); n >= 0; n = args.indexOf('--strict')) args.splice(n, 1);
 
   const VALUE_FLAGS = new Set(['--height', '--wait', '--at', '--mode', '--theme', '--contract', '--scenario', '--click', '--width', '--resolutions']);
-  const BOOL_FLAGS = new Set(['--full', '--strips', '--strips-near-click', '--fit', '--inspect', '--project-css']);
+  const BOOL_FLAGS = new Set(['--full', '--strips', '--strips-near-click', '--fit', '--inspect', '--project-css', '--high-contrast', '--reduced-motion']);
   for (let idx = 0; idx < args.length; idx++) {
     const a = args[idx];
     if (VALUE_FLAGS.has(a)) {
@@ -214,7 +217,7 @@ function parseVerifyContext(argv) {
   const projectCssArgs = projectCss ? ['--project-css'] : [];
   const themeIndex = inspectArgs.indexOf('--theme');
   const explicitTheme = themeIndex >= 0 ? inspectArgs[themeIndex + 1] : null;
-  if (explicitTheme !== null && !['dark', 'light'].includes(explicitTheme)) throw new Error('Invalid --theme; expected dark or light.');
+  if (explicitTheme !== null && !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(explicitTheme)) throw new Error('Invalid --theme; expected a valid theme id (e.g. dark, light, high-contrast).');
   const themeArgs = explicitTheme ? ['--theme', explicitTheme] : [];
 
   const startedAtMs = Date.now();
@@ -279,20 +282,38 @@ function validateInspectFrame(reportPath, png, width, expectedSha256) {
 
 function mergeDiscoveredStates(reportsByWidth) {
   let hasDarkTheme = false;
+  let hasHighContrastTheme = false;
+  let hasHighContrastAttr = false;
+  let initialTheme = null;
+  const declaredThemes = new Set();
   const tabsMap = new Map();
   for (const r of reportsByWidth.values()) {
     const ds = r?.discoveredStates;
     if (!ds) continue;
     if (ds.hasDarkTheme) hasDarkTheme = true;
+    if (ds.hasHighContrastTheme) hasHighContrastTheme = true;
+    if (ds.hasHighContrastAttr) hasHighContrastAttr = true;
+    if (!initialTheme && ds.initialTheme) initialTheme = ds.initialTheme;
+    for (const tid of ds.declaredThemes ?? []) declaredThemes.add(tid);
     for (const t of ds.tabs ?? []) {
       const key = t.selector || `${t.index}|${t.text}`;
       if (!tabsMap.has(key)) tabsMap.set(key, t);
     }
   }
-  return { hasDarkTheme, tabs: [...tabsMap.values()] };
+  return {
+    hasDarkTheme,
+    hasHighContrastTheme,
+    hasHighContrastAttr,
+    initialTheme,
+    declaredThemes: [...declaredThemes].sort(),
+    tabs: [...tabsMap.values()],
+  };
 }
 
 const DARK_THEME_DECL_RE = /\[data-theme\s*=\s*["']?dark["']?\]|prefers-color-scheme\s*:\s*dark/i;
+const HIGH_CONTRAST_DECL_RE = /\[data-theme\s*=\s*["']?high-contrast["']?\]|prefers-contrast\s*:\s*more/i;
+const HIGH_CONTRAST_ATTR_RE = /\[data-theme\s*=\s*["']?high-contrast["']?\]/i;
+const INITIAL_DARK_HTML_RE = /<html\b[^>]*\bdata-theme\s*=\s*["']?dark["']?/i;
 
 function hasDeclaredDarkThemeInSource(source, projectCss) {
   try {
@@ -300,6 +321,30 @@ function hasDeclaredDarkThemeInSource(source, projectCss) {
     if (DARK_THEME_DECL_RE.test(html)) return true;
     const assets = collectLocalAssets(source, html, { projectCss });
     return assets.cssFiles.some(f => DARK_THEME_DECL_RE.test(f.content));
+  } catch {
+    return false;
+  }
+}
+
+function hasDeclaredHighContrastInSource(source, projectCss) {
+  try {
+    const html = readFileSync(source, 'utf8');
+    let any = HIGH_CONTRAST_DECL_RE.test(html);
+    let attr = HIGH_CONTRAST_ATTR_RE.test(html);
+    if (!any || !attr) {
+      const assets = collectLocalAssets(source, html, { projectCss });
+      if (!any) any = assets.cssFiles.some(f => HIGH_CONTRAST_DECL_RE.test(f.content));
+      if (!attr) attr = assets.cssFiles.some(f => HIGH_CONTRAST_ATTR_RE.test(f.content));
+    }
+    return { any, attr };
+  } catch {
+    return { any: false, attr: false };
+  }
+}
+
+function isDarkFirstHtmlSource(source) {
+  try {
+    return INITIAL_DARK_HTML_RE.test(readFileSync(source, 'utf8').slice(0, 4096));
   } catch {
     return false;
   }
@@ -852,7 +897,10 @@ function finalizeReport(ctx, state) {
     results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
     skippedInSketch = [], tokenReport, activeTokenWarnings, stateCoverage,
     reportsByWidth = new Map(), overview = null, overviewMobile = null,
-    overviewDarkDesktop = null, overviewDarkMobile = null, overviewTabs = null,
+    overviewDarkDesktop = null, overviewDarkMobile = null,
+    overviewLightDesktop = null, overviewLightMobile = null,
+    overviewHighContrastDesktop = null, overviewHighContrastMobile = null,
+    overviewTabs = null,
   } = state;
 
   const { compositionProfile, compositionSummary, desktopWidth } = buildCompositionProfile(reportsByWidth, frames, guideState);
@@ -908,7 +956,7 @@ function finalizeReport(ctx, state) {
   const unchanged = computeSourceDigest(source, { projectCss }).sourceSha256 === before;
   const validationExit = r => r.exitCode === 1 && (
     r.name === 'tokens' ? tokenReport?.findings?.some(f => !isAdvisoryTokenFinding(f)) :
-    r.name === 'tokens-dark' ? r.hasFindings :
+    r.name.startsWith('tokens-') ? r.hasFindings :
     r.name === 'inspect' ? frames.some(f => f.errors > 0) :
     r.hasErrors
   );
@@ -951,6 +999,10 @@ function finalizeReport(ctx, state) {
     ...(overviewMobile ? { mobile: overviewMobile } : {}),
     ...(overviewDarkDesktop ? { darkDesktop: overviewDarkDesktop } : {}),
     ...(overviewDarkMobile ? { darkMobile: overviewDarkMobile } : {}),
+    ...(overviewLightDesktop ? { lightDesktop: overviewLightDesktop } : {}),
+    ...(overviewLightMobile ? { lightMobile: overviewLightMobile } : {}),
+    ...(overviewHighContrastDesktop ? { highContrastDesktop: overviewHighContrastDesktop } : {}),
+    ...(overviewHighContrastMobile ? { highContrastMobile: overviewHighContrastMobile } : {}),
     ...(overviewTabs ? { tabs: overviewTabs } : {}),
   };
   const overviews = Object.keys(overviewsMap).length ? overviewsMap : null;
@@ -965,7 +1017,7 @@ function finalizeReport(ctx, state) {
       if (!baselineOpenNames.includes(name)) baselineOpenNames.push(name);
     }
   }
-  const extraOverviewNames = [overviewDarkDesktop, overviewDarkMobile, overviewTabs].filter(Boolean).map(p => basename(p));
+  const extraOverviewNames = [overviewDarkDesktop, overviewDarkMobile, overviewLightDesktop, overviewLightMobile, overviewHighContrastDesktop, overviewHighContrastMobile, overviewTabs].filter(Boolean).map(p => basename(p));
   const baselineLabel = baselineOpenNames.length ? baselineOpenNames.join(', ') : 'the rendered PNGs';
   const extraOverviewNote = extraOverviewNames.length ? ` + ${extraOverviewNames.join(', ')}` : '';
   const flaggedNote = flaggedStrips.length
@@ -1067,9 +1119,11 @@ function finalizeReport(ctx, state) {
     advBudget += bytes;
   }
 
-  const stateSummary = (stateCoverage.darkTheme.declared || stateCoverage.tabs.total > 0)
+  const stateSummary = (stateCoverage.darkTheme.declared || stateCoverage.lightTheme?.declared || stateCoverage.highContrast?.declared || stateCoverage.tabs.total > 0)
     ? {
-        darkTheme: stateCoverage.darkTheme.checked ? 'checked' : (stateCoverage.darkTheme.declared ? 'declared' : false),
+        darkTheme: stateCoverage.darkTheme.checked ? (stateCoverage.darkTheme.default ? 'default' : 'checked') : (stateCoverage.darkTheme.declared ? 'declared' : false),
+        ...(stateCoverage.lightTheme?.declared ? { lightTheme: stateCoverage.lightTheme.checked ? 'checked' : 'declared' } : {}),
+        ...(stateCoverage.highContrast?.declared ? { highContrast: stateCoverage.highContrast.checked ? 'checked' : 'declared' } : {}),
         tabsTotal: stateCoverage.tabs.total,
         tabsChecked: stateCoverage.tabs.checked,
         ...(stateCoverage.tabs.keyboard?.applicable ? { tabKeyboardPassed: stateCoverage.tabs.keyboard.passed } : {}),
@@ -1117,6 +1171,8 @@ function finalizeReport(ctx, state) {
 function emptyStateCoverage() {
   return {
     darkTheme: { declared: false, checked: false, frames: [] },
+    lightTheme: { declared: false, checked: false, frames: [] },
+    highContrast: { declared: false, checked: false, frames: [] },
     tabs: { total: 0, totalChecks: 0, checked: 0, keyboard: { applicable: false, tested: false, passed: null }, perWidth: [], frames: [] },
   };
 }
@@ -1345,48 +1401,53 @@ export async function verifyInProcess(argv) {
   let overviewMobilePath = null;
   let overviewDarkDesktopPath = null;
   let overviewDarkMobilePath = null;
+  let overviewLightDesktopPath = null;
+  let overviewLightMobilePath = null;
+  let overviewHighContrastDesktopPath = null;
+  let overviewHighContrastMobilePath = null;
   let overviewTabsPath = null;
   const skippedInSketch = ctx.stage === 'sketch' ? ['tokens', 'tokens-dark', 'inspect-dark', 'tabs'] : [];
   const primaryStaticKeys = new Set();
   const reportsByWidth = new Map();
 
-  const runTokensDarkInProcess = async () => {
-    const tokDarkLog = join(ctx.directory, 'tokens-dark.log');
-    const tokDarkCheck = { name: 'tokens-dark', exitCode: null, error: null, signal: null, log: tokDarkLog };
-    results.push(tokDarkCheck);
+  const runTokensThemeInProcess = async (themeName) => {
+    const checkName = `tokens-${themeName}`;
+    const tokThemeLog = join(ctx.directory, `${checkName}.log`);
+    const tokThemeCheck = { name: checkName, exitCode: null, error: null, signal: null, log: tokThemeLog };
+    results.push(tokThemeCheck);
     try {
-      const darkRes = await runTokensCheck({
+      const themeRes = await runTokensCheck({
         file: ctx.targetSpec,
         widths: ctx.widthList,
         mode: ctx.modeVal,
-        theme: 'dark',
+        theme: themeName,
         strict: true,
         json: true,
         projectCss: ctx.projectCss,
         logger: { log: () => {} },
       }, browser);
-      tokDarkCheck.exitCode = darkRes.exitCode;
-      writeFileSync(tokDarkLog, darkRes.logText);
-      const darkTok = darkRes.report;
-      if (darkTok.schemaVersion !== 1 || darkTok.sourceSha256 !== ctx.before || !darkTok.browserAvailable) {
-        throw new Error('Missing or mismatched dark token evidence.');
+      tokThemeCheck.exitCode = themeRes.exitCode;
+      writeFileSync(tokThemeLog, themeRes.logText);
+      const themeTok = themeRes.report;
+      if (themeTok.schemaVersion !== 1 || themeTok.sourceSha256 !== ctx.before || !themeTok.browserAvailable) {
+        throw new Error(`Missing or mismatched ${themeName} token evidence.`);
       }
-      writeFileSync(join(ctx.directory, 'tokens-dark.json'), JSON.stringify(darkTok, null, 2) + '\n');
-      tokDarkCheck.hasFindings = darkTok.findings.some(f => !isAdvisoryTokenFinding(f));
-      for (const f of darkTok.findings) {
+      writeFileSync(join(ctx.directory, `${checkName}.json`), JSON.stringify(themeTok, null, 2) + '\n');
+      tokThemeCheck.hasFindings = themeTok.findings.some(f => !isAdvisoryTokenFinding(f));
+      for (const f of themeTok.findings) {
         // Do not double-count static warnings already reported in the primary tokens check.
         if (isStaticTokenFinding(f) && primaryStaticKeys.has(tokenFindingKey(f))) continue;
         if (isAdvisoryTokenFinding(f)) {
-          advisories.push({ ...f, severity: 'advisory', check: 'tokens-dark', theme: 'dark', repair: repairs[f.code] ?? 'Advisory notice; review visually if relevant.' });
+          advisories.push({ ...f, severity: 'advisory', check: checkName, theme: themeName, repair: repairs[f.code] ?? 'Advisory notice; review visually if relevant.' });
         } else {
           activeTokenWarnings++;
-          diagnostics.push({ ...f, check: 'tokens-dark', theme: 'dark', severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
+          diagnostics.push({ ...f, check: checkName, theme: themeName, severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
         }
       }
     } catch (error) {
-      if (tokDarkCheck.exitCode === null) tokDarkCheck.exitCode = error?.exitCode ?? 1;
-      if (!existsSync(tokDarkLog)) writeFileSync(tokDarkLog, error.message + '\n');
-      tokDarkCheck.evidenceError = error.message;
+      if (tokThemeCheck.exitCode === null) tokThemeCheck.exitCode = error?.exitCode ?? 1;
+      if (!existsSync(tokThemeLog)) writeFileSync(tokThemeLog, error.message + '\n');
+      tokThemeCheck.evidenceError = error.message;
     }
   };
 
@@ -1440,12 +1501,26 @@ export async function verifyInProcess(argv) {
       }
     }
 
-    // Fast --only tokens mode: run tokens (+ tokens-dark if dark theme is declared) without PNG/inspect.
+    // Fast --only tokens mode: run tokens (+ opposite polarity / high-contrast if declared) without PNG/inspect.
     if (ctx.stage === 'tokens-only') {
       const darkDeclared = Boolean(tokenReport?.hasDarkTheme) || hasDeclaredDarkThemeInSource(ctx.source, ctx.projectCss);
+      const darkFirst = isDarkFirstHtmlSource(ctx.source);
+      const hc = hasDeclaredHighContrastInSource(ctx.source, ctx.projectCss);
       stateCoverage.darkTheme.declared = darkDeclared;
       if (darkDeclared && !ctx.explicitTheme) {
-        await runTokensDarkInProcess();
+        if (darkFirst) {
+          stateCoverage.darkTheme.checked = true;
+          stateCoverage.darkTheme.default = true;
+          stateCoverage.lightTheme.declared = true;
+          await runTokensThemeInProcess('light');
+          stateCoverage.lightTheme.checked = true;
+        } else {
+          await runTokensThemeInProcess('dark');
+        }
+      }
+      if (hc.any && !ctx.explicitTheme) {
+        stateCoverage.highContrast.declared = true;
+        if (hc.attr) await runTokensThemeInProcess('high-contrast');
       }
     } else {
     // Helper to run an in-process inspect step against the shared browser.
@@ -1493,7 +1568,7 @@ export async function verifyInProcess(argv) {
         const png = join(ctx.directory, ctx.widthList.length > 1 ? `frame-${width}.png` : 'frame.png');
         const logPath = join(ctx.directory, ctx.widthList.length > 1 ? `inspect-${width}.log` : 'inspect.log');
         const checkName = ctx.widthList.length > 1 ? `inspect-${width}` : 'inspect';
-        const check = await runInProcessShot(checkName, [ctx.targetSpec, ...wArgs, '--out', png, '--strict'], logPath, { skipHoverContrast: true, skipTabKeyboard: true });
+        const check = await runInProcessShot(checkName, [ctx.targetSpec, ...wArgs, '--out', png, '--strict'], logPath, { skipHoverContrast: true, skipTabKeyboard: true, skipReducedMotion: true });
         try {
           const reportPath = png.replace(/\.png$/, '.json');
           const report = validateInspectFrame(reportPath, png, width, ctx.before);
@@ -1615,7 +1690,9 @@ export async function verifyInProcess(argv) {
 
     // Union discoveredStates across ALL checked widths (not only firstReport).
     const discovered = mergeDiscoveredStates(reportsByWidth);
+    const isDarkFirst = discovered.initialTheme === 'dark';
     stateCoverage.darkTheme.declared = Boolean(discovered.hasDarkTheme);
+    stateCoverage.highContrast.declared = Boolean(discovered.hasHighContrastTheme);
     stateCoverage.tabs.total = discovered.tabs.length;
     populateKeyboardCoverage(stateCoverage, reportsByWidth);
 
@@ -1624,97 +1701,137 @@ export async function verifyInProcess(argv) {
     const hasClickFlag = ctx.inspectArgs.includes('--click');
 
     if (ctx.stage === 'full' && !hasAt && reportsByWidth.size > 0) {
-      // 3. Dark theme verification (tokens-dark + inspect-dark) reusing the SAME browser.
-      if (discovered.hasDarkTheme && !hasThemeFlag) {
-        await runTokensDarkInProcess();
-
-        {
-          const darkOutBase = join(ctx.directory, ctx.widthList.length > 1 ? 'frame-dark.png' : `frame-dark-${ctx.widthList[0]}.png`);
-          const darkLog = join(ctx.directory, 'inspect-dark.log');
-          const darkCheck = await runInProcessShot('inspect-dark', [ctx.targetSpec, ...ctx.inspectArgs, '--theme', 'dark', '--out', darkOutBase, '--strict'], darkLog);
-          try {
-            let darkErrors = 0;
-            for (const width of ctx.widthList) {
-              const png = join(ctx.directory, `frame-dark-${width}.png`);
-              const reportPath = png.replace(/\.png$/, '.json');
-              const report = validateInspectFrame(reportPath, png, width, ctx.before);
-              const errCount = report.findings.filter(f => f.severity === 'error').length;
-              const revFindings = report.findings.filter(f => f.severity === 'review');
-              const advCount = (report.advisory ?? []).length;
-              darkErrors += errCount;
-              stateFrames.push({
-                state: 'dark-theme', width, height: report.viewport.height, capture: report.capture,
-                screenshot: png, strips: report.strips ?? [], uncoveredIntervals: report.uncoveredIntervals ?? [],
-                report: reportPath, sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
-                ...(Object.keys(report.overflowCounts ?? {}).length ? { overflowCounts: report.overflowCounts } : {}),
-                errors: errCount, review: revFindings.length, advisory: advCount, reviewFindings: revFindings,
-                _inspectMeta: {
-                  findings: report.findings,
-                  advisory: report.advisory ?? [],
-                  scrollY: report.regionRects?.scroll?.y ?? 0,
-                  largeVerticalGaps: report.compositionProfile?.whitespaceStats?.largeVerticalGaps ?? [],
-                  visualZones: report.visualZones ?? null,
-                  overflowCounts: report.overflowCounts ?? {},
-                },
-              });
-              stateCoverage.darkTheme.frames.push({ width, screenshot: png, report: reportPath, errors: errCount, review: revFindings.length });
-              for (const f of report.findings) {
-                diagnostics.push({ ...f, check: 'inspect-dark', state: 'dark-theme', width, repair: repairs[f.code] ?? 'Inspect this finding in the dark-theme PNG and correct confirmed defects.' });
-              }
-              collectAdvisoriesFromReport(report, 'inspect-dark', width, 'dark-theme', advisories);
+      const runThemeInspectInProcess = async ({ themeName, stateLabel, coverageBucket, extraArgs = [], titlePrefix, runTokens = true }) => {
+        if (runTokens) await runTokensThemeInProcess(themeName);
+        const checkName = `inspect-${themeName}`;
+        const outBase = join(ctx.directory, ctx.widthList.length > 1 ? `frame-${themeName}.png` : `frame-${themeName}-${ctx.widthList[0]}.png`);
+        const themeLog = join(ctx.directory, `${checkName}.log`);
+        const themeCheck = await runInProcessShot(checkName, [ctx.targetSpec, ...ctx.inspectArgs, '--theme', themeName, ...extraArgs, '--out', outBase, '--strict'], themeLog);
+        let ovDesktop = null, ovMobile = null;
+        try {
+          let themeErrors = 0;
+          for (const width of ctx.widthList) {
+            const png = join(ctx.directory, `frame-${themeName}-${width}.png`);
+            const reportPath = png.replace(/\.png$/, '.json');
+            const report = validateInspectFrame(reportPath, png, width, ctx.before);
+            const errCount = report.findings.filter(f => f.severity === 'error').length;
+            const revFindings = report.findings.filter(f => f.severity === 'review');
+            const advCount = (report.advisory ?? []).length;
+            themeErrors += errCount;
+            stateFrames.push({
+              state: stateLabel, width, height: report.viewport.height, capture: report.capture,
+              screenshot: png, strips: report.strips ?? [], uncoveredIntervals: report.uncoveredIntervals ?? [],
+              report: reportPath, sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+              ...(Object.keys(report.overflowCounts ?? {}).length ? { overflowCounts: report.overflowCounts } : {}),
+              errors: errCount, review: revFindings.length, advisory: advCount, reviewFindings: revFindings,
+              _inspectMeta: {
+                findings: report.findings,
+                advisory: report.advisory ?? [],
+                scrollY: report.regionRects?.scroll?.y ?? 0,
+                largeVerticalGaps: report.compositionProfile?.whitespaceStats?.largeVerticalGaps ?? [],
+                visualZones: report.visualZones ?? null,
+                overflowCounts: report.overflowCounts ?? {},
+              },
+            });
+            coverageBucket.frames.push({ width, screenshot: png, report: reportPath, errors: errCount, review: revFindings.length });
+            for (const f of report.findings) {
+              diagnostics.push({ ...f, check: checkName, state: stateLabel, width, repair: repairs[f.code] ?? `Inspect this finding in the ${stateLabel} PNG and correct confirmed defects.` });
             }
-            darkCheck.hasErrors = darkErrors > 0;
-            stateCoverage.darkTheme.checked = stateCoverage.darkTheme.frames.length === ctx.widthList.length;
-            if (browser) {
-              const darkFrames = stateFrames.filter(f => f.state === 'dark-theme');
-              const darkDesk = darkFrames.find(f => f.width === 1440) ?? darkFrames.find(f => f.width >= 768) ?? darkFrames[0];
-              if (darkDesk && existsSync(darkDesk.screenshot)) {
-                const ovDarkDesk = await tryRenderOverview(
-                  browser,
-                  darkDesk.strips ?? [],
-                  {
-                    width: darkDesk.width,
-                    height: darkDesk.height,
-                    documentHeight: darkDesk.capture?.documentHeight ?? darkDesk.height,
-                    sourceName: basename(ctx.source),
-                    title: `OVERVIEW DARK · ${basename(ctx.source)}`,
-                    fallbackScreenshot: darkDesk.screenshot,
-                  },
-                  join(ctx.directory, `overview-dark-${darkDesk.width}.png`),
-                  { advisories, width: darkDesk.width, stateLabel: 'dark-theme' },
-                );
-                if (ovDarkDesk) {
-                  darkDesk.overview = ovDarkDesk.path;
-                  if (darkDesk.width <= 500) overviewDarkMobilePath = ovDarkDesk.path;
-                  else overviewDarkDesktopPath = ovDarkDesk.path;
-                }
-              }
-              const darkMob = darkFrames.find(f => f.width <= 500 && f !== darkDesk);
-              if (darkMob && existsSync(darkMob.screenshot)) {
-                const ovDarkMob = await tryRenderOverview(
-                  browser,
-                  darkMob.strips ?? [],
-                  {
-                    width: darkMob.width,
-                    height: darkMob.height,
-                    documentHeight: darkMob.capture?.documentHeight ?? darkMob.height,
-                    sourceName: basename(ctx.source),
-                    title: `OVERVIEW DARK MOBILE · ${basename(ctx.source)}`,
-                    fallbackScreenshot: darkMob.screenshot,
-                  },
-                  join(ctx.directory, `overview-dark-${darkMob.width}.png`),
-                  { advisories, width: darkMob.width, stateLabel: 'dark-theme' },
-                );
-                if (ovDarkMob) {
-                  darkMob.overview = ovDarkMob.path;
-                  overviewDarkMobilePath = ovDarkMob.path;
-                }
-              }
-            }
-          } catch (error) {
-            darkCheck.evidenceError = error.message;
+            collectAdvisoriesFromReport(report, checkName, width, stateLabel, advisories);
           }
+          themeCheck.hasErrors = themeErrors > 0;
+          coverageBucket.checked = coverageBucket.frames.length === ctx.widthList.length;
+          if (browser) {
+            const themeFrames = stateFrames.filter(f => f.state === stateLabel);
+            const tDesk = themeFrames.find(f => f.width === 1440) ?? themeFrames.find(f => f.width >= 768) ?? themeFrames[0];
+            if (tDesk && existsSync(tDesk.screenshot)) {
+              const ovD = await tryRenderOverview(
+                browser,
+                tDesk.strips ?? [],
+                {
+                  width: tDesk.width,
+                  height: tDesk.height,
+                  documentHeight: tDesk.capture?.documentHeight ?? tDesk.height,
+                  sourceName: basename(ctx.source),
+                  title: `OVERVIEW ${titlePrefix} · ${basename(ctx.source)}`,
+                  fallbackScreenshot: tDesk.screenshot,
+                },
+                join(ctx.directory, `overview-${themeName}-${tDesk.width}.png`),
+                { advisories, width: tDesk.width, stateLabel },
+              );
+              if (ovD) {
+                tDesk.overview = ovD.path;
+                if (tDesk.width <= 500) ovMobile = ovD.path;
+                else ovDesktop = ovD.path;
+              }
+            }
+            const tMob = themeFrames.find(f => f.width <= 500 && f !== tDesk);
+            if (tMob && existsSync(tMob.screenshot)) {
+              const ovM = await tryRenderOverview(
+                browser,
+                tMob.strips ?? [],
+                {
+                  width: tMob.width,
+                  height: tMob.height,
+                  documentHeight: tMob.capture?.documentHeight ?? tMob.height,
+                  sourceName: basename(ctx.source),
+                  title: `OVERVIEW ${titlePrefix} MOBILE · ${basename(ctx.source)}`,
+                  fallbackScreenshot: tMob.screenshot,
+                },
+                join(ctx.directory, `overview-${themeName}-${tMob.width}.png`),
+                { advisories, width: tMob.width, stateLabel },
+              );
+              if (ovM) {
+                tMob.overview = ovM.path;
+                ovMobile = ovM.path;
+              }
+            }
+          }
+        } catch (error) {
+          themeCheck.evidenceError = error.message;
         }
+        return { ovDesktop, ovMobile };
+      };
+
+      // 3. Opposite-polarity dual-theme verification (dark for light-first; light for dark-first <html data-theme="dark">).
+      if (discovered.hasDarkTheme && !hasThemeFlag) {
+        if (isDarkFirst) {
+          stateCoverage.darkTheme.checked = frames.length === ctx.widthList.length;
+          stateCoverage.darkTheme.default = true;
+          stateCoverage.darkTheme.frames = frames.map(f => ({ width: f.width, screenshot: f.screenshot, report: f.report, errors: f.errors, review: f.review }));
+          stateCoverage.lightTheme.declared = true;
+          const ov = await runThemeInspectInProcess({
+            themeName: 'light',
+            stateLabel: 'light-theme',
+            coverageBucket: stateCoverage.lightTheme,
+            titlePrefix: 'LIGHT',
+          });
+          overviewLightDesktopPath = ov.ovDesktop;
+          overviewLightMobilePath = ov.ovMobile;
+        } else {
+          const ov = await runThemeInspectInProcess({
+            themeName: 'dark',
+            stateLabel: 'dark-theme',
+            coverageBucket: stateCoverage.darkTheme,
+            titlePrefix: 'DARK',
+          });
+          overviewDarkDesktopPath = ov.ovDesktop;
+          overviewDarkMobilePath = ov.ovMobile;
+        }
+      }
+
+      // 3b. Declared High-Contrast tier ([data-theme="high-contrast"] or @media (prefers-contrast: more)).
+      if (discovered.hasHighContrastTheme && !hasThemeFlag) {
+        const ov = await runThemeInspectInProcess({
+          themeName: 'high-contrast',
+          stateLabel: 'high-contrast',
+          coverageBucket: stateCoverage.highContrast,
+          extraArgs: ['--high-contrast'],
+          titlePrefix: 'HIGH CONTRAST',
+          runTokens: Boolean(discovered.hasHighContrastAttr),
+        });
+        overviewHighContrastDesktopPath = ov.ovDesktop;
+        overviewHighContrastMobilePath = ov.ovMobile;
       }
 
       // 4. Inactive tabs across all checked widths reusing the SAME browser.
@@ -1811,7 +1928,10 @@ export async function verifyInProcess(argv) {
     results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
     skippedInSketch, tokenReport, activeTokenWarnings, stateCoverage,
     reportsByWidth, overview: overviewPath, overviewMobile: overviewMobilePath,
-    overviewDarkDesktop: overviewDarkDesktopPath, overviewDarkMobile: overviewDarkMobilePath, overviewTabs: overviewTabsPath,
+    overviewDarkDesktop: overviewDarkDesktopPath, overviewDarkMobile: overviewDarkMobilePath,
+    overviewLightDesktop: overviewLightDesktopPath, overviewLightMobile: overviewLightMobilePath,
+    overviewHighContrastDesktop: overviewHighContrastDesktopPath, overviewHighContrastMobile: overviewHighContrastMobilePath,
+    overviewTabs: overviewTabsPath,
   });
 }
 
@@ -1838,7 +1958,6 @@ function verifyWithRunner(argv, run) {
       ? ['--overview', join(ctx.directory, `overview-${primaryOverviewWidth}.png`)]
       : [];
   const tokensJsonPath = join(ctx.directory, 'tokens.json');
-  const tokensDarkJsonPath = join(ctx.directory, 'tokens-dark.json');
   const steps = ctx.stage === 'sketch'
     ? [['inspect', [ctx.targetSpec, ...ctx.inspectArgs, ...primaryOverviewArgs, '--out', join(ctx.directory, 'frame.png'), '--strict']]]
     : ctx.stage === 'tokens-only'
@@ -1853,32 +1972,38 @@ function verifyWithRunner(argv, run) {
   let overviewMobilePath = null;
   let overviewDarkDesktopPath = null;
   let overviewDarkMobilePath = null;
+  let overviewLightDesktopPath = null;
+  let overviewLightMobilePath = null;
+  let overviewHighContrastDesktopPath = null;
+  let overviewHighContrastMobilePath = null;
   let overviewTabsPath = null;
   const primaryStaticKeys = new Set();
   const reportsByWidth = new Map();
 
-  const runTokensDarkSync = () => {
-    const tokDarkRes = run(process.execPath, [join(ctx.scriptRoot, 'tokens.mjs'), 'check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, '--theme', 'dark', ...ctx.projectCssArgs, '--strict', '--json', '--out', tokensDarkJsonPath], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
-    const tokDarkLog = join(ctx.directory, 'tokens-dark.log');
-    writeFileSync(tokDarkLog, (tokDarkRes.stdout ?? '') + (tokDarkRes.stderr ?? '') + (tokDarkRes.error ? '\n' + tokDarkRes.error.message : ''));
-    const tokDarkCheck = { name: 'tokens-dark', exitCode: tokDarkRes.status ?? null, error: tokDarkRes.error?.message ?? null, signal: tokDarkRes.signal ?? null, log: tokDarkLog };
-    results.push(tokDarkCheck);
+  const runTokensThemeSync = (themeName) => {
+    const checkName = `tokens-${themeName}`;
+    const tokThemeJsonPath = join(ctx.directory, `${checkName}.json`);
+    const tokThemeRes = run(process.execPath, [join(ctx.scriptRoot, 'tokens.mjs'), 'check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, '--theme', themeName, ...ctx.projectCssArgs, '--strict', '--json', '--out', tokThemeJsonPath], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
+    const tokThemeLog = join(ctx.directory, `${checkName}.log`);
+    writeFileSync(tokThemeLog, (tokThemeRes.stdout ?? '') + (tokThemeRes.stderr ?? '') + (tokThemeRes.error ? '\n' + tokThemeRes.error.message : ''));
+    const tokThemeCheck = { name: checkName, exitCode: tokThemeRes.status ?? null, error: tokThemeRes.error?.message ?? null, signal: tokThemeRes.signal ?? null, log: tokThemeLog };
+    results.push(tokThemeCheck);
     try {
-      const darkFromDisk = existsSync(tokensDarkJsonPath);
-      const darkTok = JSON.parse(darkFromDisk ? readFileSync(tokensDarkJsonPath, 'utf8') : tokDarkRes.stdout);
-      if (darkTok.schemaVersion !== 1 || darkTok.sourceSha256 !== ctx.before || !darkTok.browserAvailable) throw new Error('Missing or mismatched dark token evidence.');
-      if (!darkFromDisk) writeFileSync(tokensDarkJsonPath, JSON.stringify(darkTok, null, 2) + '\n');
-      tokDarkCheck.hasFindings = darkTok.findings.some(f => !isAdvisoryTokenFinding(f));
-      for (const f of darkTok.findings) {
+      const fromDisk = existsSync(tokThemeJsonPath);
+      const themeTok = JSON.parse(fromDisk ? readFileSync(tokThemeJsonPath, 'utf8') : tokThemeRes.stdout);
+      if (themeTok.schemaVersion !== 1 || themeTok.sourceSha256 !== ctx.before || !themeTok.browserAvailable) throw new Error(`Missing or mismatched ${themeName} token evidence.`);
+      if (!fromDisk) writeFileSync(tokThemeJsonPath, JSON.stringify(themeTok, null, 2) + '\n');
+      tokThemeCheck.hasFindings = themeTok.findings.some(f => !isAdvisoryTokenFinding(f));
+      for (const f of themeTok.findings) {
         if (isStaticTokenFinding(f) && primaryStaticKeys.has(tokenFindingKey(f))) continue;
         if (isAdvisoryTokenFinding(f)) {
-          advisories.push({ ...f, severity: 'advisory', check: 'tokens-dark', theme: 'dark', repair: repairs[f.code] ?? 'Advisory notice; review visually if relevant.' });
+          advisories.push({ ...f, severity: 'advisory', check: checkName, theme: themeName, repair: repairs[f.code] ?? 'Advisory notice; review visually if relevant.' });
         } else {
           activeTokenWarnings++;
-          diagnostics.push({ ...f, check: 'tokens-dark', theme: 'dark', severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
+          diagnostics.push({ ...f, check: checkName, theme: themeName, severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
         }
       }
-    } catch (error) { tokDarkCheck.evidenceError = error.message; }
+    } catch (error) { tokThemeCheck.evidenceError = error.message; }
   };
 
   for (const [name, options] of steps) {
@@ -1960,8 +2085,24 @@ function verifyWithRunner(argv, run) {
 
   if (ctx.stage === 'tokens-only') {
     const darkDeclared = Boolean(tokenReport?.hasDarkTheme) || hasDeclaredDarkThemeInSource(ctx.source, ctx.projectCss);
+    const darkFirst = isDarkFirstHtmlSource(ctx.source);
+    const hc = hasDeclaredHighContrastInSource(ctx.source, ctx.projectCss);
     stateCoverage.darkTheme.declared = darkDeclared;
-    if (darkDeclared && !ctx.explicitTheme) runTokensDarkSync();
+    if (darkDeclared && !ctx.explicitTheme) {
+      if (darkFirst) {
+        stateCoverage.darkTheme.checked = true;
+        stateCoverage.darkTheme.default = true;
+        stateCoverage.lightTheme.declared = true;
+        runTokensThemeSync('light');
+        stateCoverage.lightTheme.checked = true;
+      } else {
+        runTokensThemeSync('dark');
+      }
+    }
+    if (hc.any && !ctx.explicitTheme) {
+      stateCoverage.highContrast.declared = true;
+      if (hc.attr) runTokensThemeSync('high-contrast');
+    }
     return finalizeReport(ctx, {
       results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
       skippedInSketch, tokenReport, activeTokenWarnings, stateCoverage,
@@ -1970,51 +2111,54 @@ function verifyWithRunner(argv, run) {
   }
 
   const discovered = mergeDiscoveredStates(reportsByWidth);
+  const isDarkFirst = discovered.initialTheme === 'dark';
   stateCoverage.darkTheme.declared = Boolean(discovered.hasDarkTheme);
+  stateCoverage.highContrast.declared = Boolean(discovered.hasHighContrastTheme);
   stateCoverage.tabs.total = discovered.tabs.length;
   populateKeyboardCoverage(stateCoverage, reportsByWidth);
 
   const hasAt = ctx.inspectArgs.includes('--at'), hasThemeFlag = ctx.inspectArgs.includes('--theme'), hasClickFlag = ctx.inspectArgs.includes('--click');
   if (ctx.stage === 'full' && !hasAt && reportsByWidth.size > 0) {
-    if (discovered.hasDarkTheme && !hasThemeFlag) {
-      runTokensDarkSync();
-
-      const darkOutBase = join(ctx.directory, ctx.widthList.length > 1 ? 'frame-dark.png' : `frame-dark-${ctx.widthList[0]}.png`);
-      const darkOverviewArgs = ['--overview-prefix', join(ctx.directory, 'overview-dark')];
-      const darkRes = run(process.execPath, [join(ctx.scriptRoot, 'inspect.mjs'), ctx.targetSpec, ...ctx.inspectArgs, ...darkOverviewArgs, '--theme', 'dark', '--out', darkOutBase, '--strict'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
-      const darkLog = join(ctx.directory, 'inspect-dark.log');
-      writeFileSync(darkLog, (darkRes.stdout ?? '') + (darkRes.stderr ?? '') + (darkRes.error ? '\n' + darkRes.error.message : ''));
-      const darkCheck = { name: 'inspect-dark', exitCode: darkRes.status ?? null, error: darkRes.error?.message ?? null, signal: darkRes.signal ?? null, log: darkLog };
-      results.push(darkCheck);
+    const runThemeInspectSync = ({ themeName, stateLabel, coverageBucket, extraArgs = [], runTokens = true }) => {
+      if (runTokens) runTokensThemeSync(themeName);
+      const checkName = `inspect-${themeName}`;
+      const outBase = join(ctx.directory, ctx.widthList.length > 1 ? `frame-${themeName}.png` : `frame-${themeName}-${ctx.widthList[0]}.png`);
+      const ovArgs = ['--overview-prefix', join(ctx.directory, `overview-${themeName}`)];
+      const themeRes = run(process.execPath, [join(ctx.scriptRoot, 'inspect.mjs'), ctx.targetSpec, ...ctx.inspectArgs, ...ovArgs, '--theme', themeName, ...extraArgs, '--out', outBase, '--strict'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 180000 });
+      const themeLog = join(ctx.directory, `${checkName}.log`);
+      writeFileSync(themeLog, (themeRes.stdout ?? '') + (themeRes.stderr ?? '') + (themeRes.error ? '\n' + themeRes.error.message : ''));
+      const themeCheck = { name: checkName, exitCode: themeRes.status ?? null, error: themeRes.error?.message ?? null, signal: themeRes.signal ?? null, log: themeLog };
+      results.push(themeCheck);
+      let ovDesk = null, ovMob = null;
       try {
-        let darkErrors = 0;
+        let themeErrors = 0;
         for (const width of ctx.widthList) {
-          const png = join(ctx.directory, `frame-dark-${width}.png`);
+          const png = join(ctx.directory, `frame-${themeName}-${width}.png`);
           const reportPath = png.replace(/\.png$/, '.json'), report = validateInspectFrame(reportPath, png, width, ctx.before);
           if (report.overview) {
-            if (width <= 500 && !overviewDarkMobilePath) overviewDarkMobilePath = report.overview;
-            else if (width > 500 && !overviewDarkDesktopPath) overviewDarkDesktopPath = report.overview;
+            if (width <= 500 && !ovMob) ovMob = report.overview;
+            else if (width > 500 && !ovDesk) ovDesk = report.overview;
           }
           if (report.overviewError) {
             advisories.push({
               code: 'overview-render-failed',
               severity: 'advisory',
-              check: 'inspect-dark',
-              state: 'dark-theme',
+              check: checkName,
+              state: stateLabel,
               width,
               selector: null,
               craftId: null,
               rect: null,
-              message: `Could not render dark overview contact sheet: ${report.overviewError}`,
+              message: `Could not render ${stateLabel} overview contact sheet: ${report.overviewError}`,
               evidence: { error: report.overviewError },
               repair: repairs['overview-render-failed'],
             });
           }
           const errCount = report.findings.filter(f => f.severity === 'error').length;
           const revFindings = report.findings.filter(f => f.severity === 'review');
-          darkErrors += errCount;
+          themeErrors += errCount;
           stateFrames.push({
-            state: 'dark-theme', width, height: report.viewport.height, capture: report.capture,
+            state: stateLabel, width, height: report.viewport.height, capture: report.capture,
             screenshot: png, ...(report.overview ? { overview: report.overview } : {}),
             strips: report.strips ?? [], uncoveredIntervals: report.uncoveredIntervals ?? [],
             report: reportPath, sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
@@ -2029,13 +2173,41 @@ function verifyWithRunner(argv, run) {
               overflowCounts: report.overflowCounts ?? {},
             },
           });
-          stateCoverage.darkTheme.frames.push({ width, screenshot: png, report: reportPath, errors: errCount, review: revFindings.length });
-          for (const f of report.findings) diagnostics.push({ ...f, check: 'inspect-dark', state: 'dark-theme', width, repair: repairs[f.code] ?? 'Inspect this finding in the dark-theme PNG and correct confirmed defects.' });
-          collectAdvisoriesFromReport(report, 'inspect-dark', width, 'dark-theme', advisories);
+          coverageBucket.frames.push({ width, screenshot: png, report: reportPath, errors: errCount, review: revFindings.length });
+          for (const f of report.findings) diagnostics.push({ ...f, check: checkName, state: stateLabel, width, repair: repairs[f.code] ?? `Inspect this finding in the ${stateLabel} PNG and correct confirmed defects.` });
+          collectAdvisoriesFromReport(report, checkName, width, stateLabel, advisories);
         }
-        darkCheck.hasErrors = darkErrors > 0;
-        stateCoverage.darkTheme.checked = stateCoverage.darkTheme.frames.length === ctx.widthList.length;
-      } catch (error) { darkCheck.evidenceError = error.message; }
+        themeCheck.hasErrors = themeErrors > 0;
+        coverageBucket.checked = coverageBucket.frames.length === ctx.widthList.length;
+      } catch (error) { themeCheck.evidenceError = error.message; }
+      return { ovDesk, ovMob };
+    };
+
+    if (discovered.hasDarkTheme && !hasThemeFlag) {
+      if (isDarkFirst) {
+        stateCoverage.darkTheme.checked = frames.length === ctx.widthList.length;
+        stateCoverage.darkTheme.default = true;
+        stateCoverage.darkTheme.frames = frames.map(f => ({ width: f.width, screenshot: f.screenshot, report: f.report, errors: f.errors, review: f.review }));
+        stateCoverage.lightTheme.declared = true;
+        const ov = runThemeInspectSync({ themeName: 'light', stateLabel: 'light-theme', coverageBucket: stateCoverage.lightTheme });
+        overviewLightDesktopPath = ov.ovDesk;
+        overviewLightMobilePath = ov.ovMob;
+      } else {
+        const ov = runThemeInspectSync({ themeName: 'dark', stateLabel: 'dark-theme', coverageBucket: stateCoverage.darkTheme });
+        overviewDarkDesktopPath = ov.ovDesk;
+        overviewDarkMobilePath = ov.ovMob;
+      }
+    }
+    if (discovered.hasHighContrastTheme && !hasThemeFlag) {
+      const ov = runThemeInspectSync({
+        themeName: 'high-contrast',
+        stateLabel: 'high-contrast',
+        coverageBucket: stateCoverage.highContrast,
+        extraArgs: ['--high-contrast'],
+        runTokens: Boolean(discovered.hasHighContrastAttr),
+      });
+      overviewHighContrastDesktopPath = ov.ovDesk;
+      overviewHighContrastMobilePath = ov.ovMob;
     }
 
     if (!hasClickFlag) {
@@ -2140,7 +2312,10 @@ function verifyWithRunner(argv, run) {
     results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
     skippedInSketch, tokenReport, activeTokenWarnings, stateCoverage,
     reportsByWidth, overview: overviewPath, overviewMobile: overviewMobilePath,
-    overviewDarkDesktop: overviewDarkDesktopPath, overviewDarkMobile: overviewDarkMobilePath, overviewTabs: overviewTabsPath,
+    overviewDarkDesktop: overviewDarkDesktopPath, overviewDarkMobile: overviewDarkMobilePath,
+    overviewLightDesktop: overviewLightDesktopPath, overviewLightMobile: overviewLightMobilePath,
+    overviewHighContrastDesktop: overviewHighContrastDesktopPath, overviewHighContrastMobile: overviewHighContrastMobilePath,
+    overviewTabs: overviewTabsPath,
   });
 }
 
