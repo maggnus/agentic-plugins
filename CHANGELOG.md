@@ -1,3 +1,9 @@
+## [17.1.0](https://github.com/maggnus/agentic-plugins/compare/v17.0.0...v17.1.0) (2026-12-18)
+
+### Features
+
+* **craft-design:** add composition craft, 9 art directions, design-system skill, and art-director critique ([3356f80](https://github.com/maggnus/agentic-plugins/commit/3356f80a015a06098bd3b7a9aa4f88564752c527))
+
 ## [17.0.0](https://github.com/maggnus/agentic-plugins/compare/v16.0.0...v17.0.0) (2026-12-17)
 
 ### ⚠ BREAKING CHANGES
