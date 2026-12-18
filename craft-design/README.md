@@ -36,7 +36,9 @@ in `decide` so operational software rules never suffocate atmospheric brand desi
   and print/PDF — effortless `58–68ch` reading measure paired with editorial plates and margin notes.
 
 For new artifacts without a fixed brand/system, the author compares two contrasting worlds
-across **11 visual directions** (`library/directions.md`), completes a **Two-Pass Adversarial
+across **11 visual directions** (`library/directions.md`) and **6 distinct spatial archetypes**
+(Full-Bleed Cinema Monograph, Sculptural Poster & Exposed Grid, Dual-Track Sticky Atelier,
+Daylight Print Zine, Live Artifact First, Precision Workbench), completes a **Two-Pass Adversarial
 Design Plan** (4-part system draft + uniqueness self-check), and builds through a **Two-Stage
 Live Canvas Loop**:
 
@@ -45,8 +47,10 @@ Live Canvas Loop**:
    inspect `overview-1440.png`, `frame-1440-s1.png`, and `frame-390.png`, and recut framing,
    scale, or dead voids early.
 2. **Stage 2 — Full Craft & Verify (`--stage full`):** add interactivity and polished tokens,
-   pass strict technical verification, and run the **5-Step Art-Director Critique** (Squint,
-   Thumb-Over-Name, Remove 15–20%, Material/Photo cohesion, Read-Aloud copy) on tiered captures.
+   pass strict technical verification (including HTTP `>= 400` webfont `font-load-error` and
+   resting-state finite animation checks), and run the **6-Step Art-Director Critique**
+   (Inspiration Folder Test, Squint, Thumb-Over-Name, Remove 15–20%, Material/Photo cohesion,
+   Read-Aloud copy) on tiered captures.
 
 In open `editorial` briefs where photography strengthens the world and an authorized image
 generator + viewer are available, **visual concepts & Lighting Bible direction**
@@ -76,9 +80,9 @@ delivers **1 compact refinement and verification briefing** and transitions imme
 
 Supporting resources:
 
-- `references/charter.md` and `charter-craft.md` — studio posture, regime taxonomy,
-  Two-Pass Adversarial Design Plan, copywriting/motion discipline, and 6-step art-director critique
-  (`<= 16 KB` combined), packed with the capability map into **1 compact base packet**;
+- `references/charter.md` and `charter-craft.md` — studio posture, 6 spatial archetypes,
+  regime taxonomy, Two-Pass Adversarial Design Plan, copywriting/motion discipline, and
+  6-step art-director critique, packed with the capability map into **1 compact base packet**;
 - `references/visual-concepts.md` and `references/conventions.md` — loaded conditionally
   after `decide` (`visual-concepts.md` when `visualPath !== "direct"` or `editorial` with
   generation available; `conventions.md` when the chosen entry needs it or `components` is

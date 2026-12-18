@@ -15,7 +15,8 @@ Universal color, materiality, surface stepping, and contrast rules applied on to
 
 Name tokens inside `/* tokens:start */ ... /* tokens:end */` by purpose (`--accent`, `--danger`), never raw hue (`--blue-500`):
 - **Explicit `on-*` pairs:** every filled surface/accent gets a contrast-safe foreground token (`--on-accent`/`--accent-on`).
-- **Separate `fill` vs `ink`:** chip/bar fills (`--warn-fill`, `--accent-soft`) rarely pass 4.5:1 as text; declare dedicated `--*-ink` tokens (`>= 4.5:1` against ground, including **11–13px muted labels** and form helpers).
+- **Separate `fill` vs `ink` only when needed:** light chip/bar fills or bright accents (`--warn-fill`, `--accent-soft`, amber/yellow/bright red) fail `4.5:1` as text — declare a dedicated `--*-ink` token (`>= 4.5:1` against ground, including **11–13px muted labels** and form helpers). When `--accent` itself already passes `>= 4.5:1` as text (e.g., deep forest, oxblood, espresso on light paper), reuse `var(--accent)` directly rather than adding a duplicate hex alias (which trips `tokens.mjs` `possible-duplicate`).
+- **Explicit usage ground:** treat every semantic color token as bound to its intended ground (`--fg`, `--muted`, `--accent` on `--bg`/`--surface`; `--on-accent` on `--accent`), and re-declare every dependent role inside contrast chapters (`.on-dark`, `.band-chromatic`, `[data-theme="dark"]`).
 - **Clean CSS consumption:** consume `var(--...)` or `color-mix()`/`oklch(from ...)`. Achromatic `rgba(0,0,0,α)`/`rgba(255,255,255,α)` values are allowed directly in `box-shadow`, `text-shadow`, `filter`, and scrim gradients; borders bind to `var(--border)`.
 
 ## 3. Hairlines, surface steps, shadows & focus
@@ -36,3 +37,10 @@ When buttons, forms, or controls sit beside real photography, avoid flat plastic
 - **Helmholtz–Kohlrausch:** high-chroma hues read brighter than grey at equal `L` — slightly lower `L` or `C` on large saturated planes.
 - **Albers simultaneous contrast & Bezold–Brücke:** tint muted text slightly toward ground hue rather than sterile grey; verify hover lightness shifts for hue drift.
 - **WCAG hard gates:** **`>= 4.5:1`** normal text (`< 24px` regular / `< 18.66px` bold, including 11–13px muted labels); **`>= 3:1`** large text and UI graphics.
+
+## 5. High-contrast accessible tier (`[data-theme="high-contrast"]` / `prefers-contrast: more`)
+
+When shipping a design system, operational workbench, or accessibility-critical interface, support a dedicated high-contrast layer alongside light/dark:
+- **7:1 text & 3:1 borders:** target **`>= 7:1`** normal text (`#000`/`#fff` or deepest ink/paper pairs) and **`>= 3:1`** solid borders on every input, card, and button.
+- **Borders replace elevation:** set soft shadows to `none` (`box-shadow: none`) and use crisp `1.5–2px` borders + double-ring focus outlines so structure reads unambiguously at any zoom.
+- **Colorblind-safe status (Okabe-Ito discipline):** separate status hues perceptually (vermilion danger, sky/cobalt info, warm amber warning, deep blue-green success) and **always** pair hue with text, shape, or icon.

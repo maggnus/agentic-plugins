@@ -14,7 +14,7 @@ import { inspectHtml, runTokensCheck, exportTokens, importTokens } from '../skil
 import { capabilities, validatePlan, curriculum } from '../skills/craft-design/scripts/craft-guide.mjs';
 import { findBrowser, launchBrowser, collectLocalAssets, resolveLocalAssetPath } from '../skills/craft-design/scripts/cdp.mjs';
 import { parseShotArgs, runShot } from '../skills/craft-design/scripts/shot.mjs';
-import { verify, detectTabLayoutShifts, fitStdoutPayload, VERIFY_STDOUT_BUDGET_BYTES } from '../skills/craft-design/scripts/verify.mjs';
+import { verify, detectTabLayoutShifts, computeFlaggedStrips, fitStdoutPayload, VERIFY_STDOUT_BUDGET_BYTES } from '../skills/craft-design/scripts/verify.mjs';
 import { assertSafeUrl, fetchSafe, isBlockedIp, validateOpenverseId, importImage, sanitizeImageStem, MAX_IMAGE_BYTES } from '../skills/craft-design/scripts/images.mjs';
 import { waitForExpectations } from '../skills/craft-design/scripts/contract.mjs';
 import { guard, words } from '../hooks/guard.mjs';
@@ -1750,6 +1750,8 @@ try {
           `*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-body)}
            header,section{padding:var(--space-6);max-width:1120px;margin:0 auto}
            .hero{min-height:920px;display:flex;flex-direction:column;justify-content:center;gap:var(--space-4)}
+           @media (prefers-reduced-motion: no-preference){.hero h1{animation:hero-rise 720ms ease-out both}}
+           @keyframes hero-rise{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}
            h1{font-size:var(--text-hero);margin:0}
            .tabs{display:flex;gap:8px;margin-bottom:var(--space-4)}
            [role="tab"]{min-height:44px;min-width:96px;padding:8px 16px;border:1px solid var(--border);background:var(--surface);color:var(--fg)}
@@ -2107,6 +2109,26 @@ try {
     const parsedExtreme = JSON.parse(fittedExtreme);
     assert.equal(parsedExtreme.status, 'failed');
     assert.equal(parsedExtreme.counts.renderErrors, 5);
+
+    // computeFlaggedStrips: studio breathing room (180px gap) stays clean; genuine dead void (>= 240px gap) flags strip.
+    const makeGapFrame = gapPx => ({
+      state: 'default',
+      width: 1440,
+      height: 900,
+      strips: [
+        { index: 1, screenshot: '/tmp/frame-1440-s1.png', y: 0, height: 900 },
+        { index: 2, screenshot: '/tmp/frame-1440-s2.png', y: 820, height: 900 },
+      ],
+      _inspectMeta: {
+        scrollY: 0,
+        findings: [],
+        advisory: [],
+        largeVerticalGaps: [{ fromY: 1100, toY: 1100 + gapPx, gapPx }],
+        visualZones: {},
+      },
+    });
+    assert.deepEqual(computeFlaggedStrips([makeGapFrame(180)]).flaggedStrips, [], '180px editorial breathing room does not flag strips');
+    assert.deepEqual(computeFlaggedStrips([makeGapFrame(260)]).flaggedStrips, ['/tmp/frame-1440-s2.png'], '>= 240px dead vertical void flags intersecting strip');
   }
 
   // Non-browser: images.mjs --help / -h exits 0 cleanly + import unit tests.

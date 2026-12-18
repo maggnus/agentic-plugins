@@ -74,10 +74,22 @@ Before defining tokens, establish the system's identity (see
     `[data-theme="light"]` over a dark `:root` when DTCG roundtrip is in scope.
   - **Dark-only (no light mode):** Declare dark tokens directly in `:root` and
     omit `[data-theme-toggle]`.
+  - **High-contrast tier (recommended for accessible systems):** Support
+    `@media (prefers-contrast: more)` (and optionally `[data-theme="high-contrast"]`):
+    `>= 7:1` body ink, `>= 3:1` control borders, `box-shadow: none` (borders carry
+    elevation), and colorblind-safe Okabe-Ito status accents paired with text/icons.
   - Plus any intentional local contrast bands (`.on-dark`, `.band-chromatic`,
     `.chapter-light`) with all dependent tokens re-declared inside the scope.
 
-### Step 2 — Architect the 3-tier token registry
+### Step 2 — Architect the 3-tier token registry (keep V1 sharp)
+
+Keep a first-version design system crisp and shippable rather than bloating into
+a 140-token spreadsheet: aim for **`6–10` semantic color roles, `5–7` type styles,
+`4` spacing steps, and `3` radii**, expanding only where real screens require it.
+Document an explicit **usage ground** for every color role (which background it
+is valid on — preventing light/dark misuse), and declare a separate `--*-ink`
+token only when a fill hue fails `4.5:1` as text (reuse `var(--accent)` directly
+when it already passes `4.5:1` as text).
 
 Follow `references/token-architecture.md` to build the canonical theme inside
 `/* tokens:start */ ... /* tokens:end */` (or a linked shared `tokens.css`
@@ -118,6 +130,14 @@ interactivity in plain JS:
    validation, segmented tabs with keyboard arrow support, switches/toggles,
    status badges, ruled table rows) displayed across **`default`, `hover`,
    `focus-visible`, `active`, `disabled`, `error`, and `loading`** states.
+   Enforce behavioral posture in both the live controls and their concise docs:
+   - **Quiet is default:** neutral/outlined controls carry secondary work; solid
+     Primary fill appears **at most once per view or action group**.
+   - **No mystery disabled controls:** prefer omitting unavailable actions, or
+     explain why inline rather than showing dead greyed-out buttons without context.
+   - **Document behavior, not CSS:** state what each control *does* (press,
+     keyboard navigation, error recovery) in 1–2 crisp sentences instead of
+     repeating token values.
 5. **Signature centerpiece — Live Product Proof:** Embed a real, working
    product micro-screen inside the specimen (e.g., an operational inspector
    panel, checkout/configurator flow, or dispatch ledger) built 100% from the

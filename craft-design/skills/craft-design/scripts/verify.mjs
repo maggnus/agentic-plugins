@@ -355,7 +355,7 @@ function buildTabOverviewSpec(stateFrames, source) {
   };
 }
 
-function computeFlaggedStrips(allFrames) {
+export function computeFlaggedStrips(allFrames) {
   const flaggedStrips = [];
   const flaggedStripDetails = [];
   const seen = new Set();
