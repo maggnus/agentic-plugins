@@ -119,7 +119,7 @@ try {
       assert.deepEqual(contentsVisibility.report.contract.checks.map(c => c.pass), [true, false]);
       const text = await run('inline-copy', html('<main><p>Re<span>quired</span> evidence</p><p>Next line</p></main>'), { version: 1, checks: [{ selector: 'main', textIncludes: 'Required evidence Next line' }] });
       assert.equal(text.status, 0, text.stdout + text.stderr);
-      const late = await run('late-ready', html('<main>Loading</main><script>setTimeout(()=>{const end=performance.now()+700;while(performance.now()<end){} document.querySelector("main").id="ready";},50)</script>'), { version: 1, timeoutMs: 200, ready: [{ selector: '#ready' }] });
+      const late = await run('late-ready', html('<main>Loading</main><script>window.addEventListener("load",()=>requestAnimationFrame(()=>setTimeout(()=>{const end=performance.now()+900;while(performance.now()<end){} document.querySelector("main").id="ready";},100)))</script>'), { version: 1, timeoutMs: 200, ready: [{ selector: '#ready' }] });
       assert.equal(late.status, 1, late.stdout + late.stderr);
       assert.equal(late.report.contract.readiness.timedOut, true);
       const absence = await run('absence', html('<p hidden class="spinner">Waiting</p>'), { version: 1, checks: [{ selector: '.spinner', count: 0 }, { selector: '.spinner', count: 1, visible: false }] });

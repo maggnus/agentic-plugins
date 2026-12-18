@@ -1,65 +1,123 @@
 # Anti-AI-slop rules
 
-Concrete, checkable rules that distinguish "designed by a human who has
-shipped product" from "default LLM output."
+Concrete, visually checkable rules separating authored studio work from **both**
+generations of default LLM output: 2024 neon gloss (**Slop 1.0**) and 2025–2026
+beige bureaucracy & dead voids (**Sterile Slop 2.0**).
 
 ### Enforcement boundary (be honest about what scripts check)
 
-- **Auto-checked by scripts (`tokens.mjs`, `inspect.mjs`, `verify.mjs`):** hardcoded color/font/spacing/radius literals outside `:root`, undefined or unused tokens, broken variable mutations, WCAG contrast minimums (`4.5:1` / `3:1`), hover contrast drops, clipped text/controls, and viewport overflow.
-- **Author & visual-review audit (NOT auto-checked by scripts):** the seven aesthetic/content red flags below, placeholder CDNs, layout template monotony, and defensive simplification of diagrams. Catch these during visual review of rendered 1:1 PNGs before shipping.
+- **Auto-checked by scripts (`tokens.mjs`, `inspect.mjs`, `verify.mjs`):**
+  hardcoded color/font/spacing/radius literals outside `:root` (achromatic
+  `rgba(0,0,0,α)` / `rgba(255,255,255,α)` shadows and scrims permitted),
+  undefined/unused tokens, contrast minimums (`4.5:1` / `3:1`), hover contrast
+  drops, clipped text/controls, viewport overflow, plus non-blocking
+  `compositionProfile` signals (`whitespaceStats`, `sectionBackgrounds`,
+  `images`, `advisory: planned-chapter-missing`).
+- **Art-director visual audit (MUST catch on `overview-1440.png` + 1:1 strips):**
+  every Slop 1.0 and Sterile Slop 2.0 marker below, alien SaaS organs in
+  `editorial`, dead voids, template monotony and defensive simplification.
 
 > Adapted from [refero_skill](https://github.com/referodesign/refero_skill)
-> (MIT), calibrated to match craft-design's actual verification surface.
+> (MIT), expanded for Sterile Slop 2.0 and regime-aware art direction.
 
-## Seven visual & content red flags (P0 manual audit — must fix)
+---
 
-1. **Default Tailwind indigo as uncontracted accent** — `#6366f1`, `#4f46e5`,
-   `#4338ca`, `#3730a3`, `#8b5cf6`, `#7c3aed`, `#a855f7`. Use `--accent` from
-   the active `DESIGN.md` or visual contract. (Note: `tokens.mjs` catches
-   hardcoded hex outside `:root`, not an indigo value placed inside `:root`.)
-2. **Two-stop "trust" gradient on the hero** — purple→blue, blue→cyan,
-   indigo→pink. A clean surface + decisive typography beats it every time.
-3. **Emoji as functional icons** — `✨`, `🚀`, `🎯`, `⚡`, `🔥`, `💡` inside
-   headings, buttons, lists, or icon slots. Use 1.6–1.8px-stroke monoline SVG
-   with `currentColor`.
-4. **Generic sans-serif overriding a serif display contract** — `h1`/`h2` must
-   honour `var(--font-display)`, never falling back to hardcoded Inter, Roboto,
-   or `system-ui` when the contract calls for serif or a distinct display face.
-5. **Rounded card with a colored left-border accent** — the canonical
-   "AI dashboard tile" cliché. Drop either the radius or the left accent bar.
-6. **Invented metrics** — "10× faster", "99.9% uptime", "3× more productive"
-   without a real source. Use real figures or an explicitly labelled placeholder.
-7. **Filler copy** — `lorem ipsum`, `feature one / two / three`,
-   `placeholder text`, `sample content`. Cut empty sections instead of padding.
+## Slop 1.0 — Cheap AI Gloss (P0 — never ship)
 
-## Soft tells (P1 — should fix)
+1. **Uncontracted Tailwind indigo & hero trust gradients:** `#6366f1`/`#7c3aed`
+   defaults or purple→blue / blue→cyan / indigo→pink hero washes.
+2. **Emoji UI icons & decorative blobs/waves:** `✨🚀🎯⚡🔥💡` inside headings,
+   buttons or lists (use `1.5–1.8px` monoline SVG with `currentColor`) or
+   meaningless wavy SVG dividers.
+3. **Rounded tiles with colored left-border callouts & generic display sans:**
+   cliché AI dashboard cards or hardcoded `Inter`/`Roboto`/`Fraunces`
+   overriding a distinct display contract.
+4. **Invented vanity metrics, external stock hotlinks & filler copy:** `"10×
+   faster"`, `"99.9% uptime"`, `lorem ipsum`, `"Feature one/two/three"`, or
+   unlocalized `unsplash.com`/`picsum.photos` URLs (localize via `images.mjs`
+   or generate cohesive local `img/` frames).
 
-- **Monotonous "Hero → 3-card Features → Pricing → FAQ → CTA" skeleton** *(manual review)*. Vary section grammar: full-bleed pull quote, structured comparison table, ruled ledger, an inline interactive tool, or an intentional contrast chapter (`.on-dark`, `.band-chromatic`, or `.chapter-light` with fully re-declared tokens).
-- **External placeholder image CDNs** (`unsplash.com`, `placehold.co`, `placekitten.com`, `picsum.photos`) *(manual review)*. Localize verified real images via `scripts/images.mjs` into `img/`, or compose deliberate art-directed placeholders.
-- **Hardcoded literals outside `:root` / theme scopes** *(auto-checked by `scripts/tokens.mjs`)*. Keep all raw values inside `/* tokens:start */ ... /* tokens:end */`, including `[data-theme="dark"]`, `.on-dark`, `.band-chromatic`, and `.chapter-light` token overrides.
-- **Competing solid buttons or unmotivated multi-color scatter** *(manual review; hover/contrast auto-checked)*. Keep at most one solid CTA per action group; let neutral surfaces carry 70–90% of the canvas and reserve `--accent-2` / status hues for real data series or live incidents.
-- **Defensive simplification** *(manual review)*. Never replace informative annotated diagrams, architectural plans, or rich data charts with empty cards or bare numbers just to pass geometry checks easily.
+---
 
-## Polish tells (P2 — nice to fix)
+## Sterile Wireframe Slop 2.0 — Beige Bureaucracy & Dead Voids (P0 — primary enemy)
 
-- **Sections without `data-craft-id`** — inspection reports and preview overlays rely on `data-craft-id` to target regions and repeated items.
-- **Decorative blob / wave SVG backgrounds** *(manual review)* — meaningless geometry.
-- **Uniform density across every section** *(manual review)* — alternating tight and breathing bands reads as authored rather than assembled.
+Passing `0/0/0/0` in `verify.mjs` while shipping a lifeless corporate blank is
+still a total design failure. Audit `overview-1440.png` and `frame-1440-s*.png`
+against all **8 markers**:
 
-## How to add soul without breaking the rules
+1. **Oatmeal-box Monocle stencil:** flat warm beige `#F2–F7` background +
+   white `#FFF` `1px`-bordered boxes (`2px` radius) + one muted forest-green or
+   terracotta accent repeated unchanged from header to footer.
+2. **Serif + colored-italic second line cliché:**
+   `Headline line one,<br><em>accent italic line two.</em>` stacked beneath a
+   dot-separated uppercase monospace eyebrow (`CITY · ADDRESS · EST. 19XX`).
+3. **Single-postcard-in-a-box syndrome:** a site for a physical place, food,
+   craft or culture has `0–1` photographs trapped inside a `1px` rectangle on
+   screen 3 while screen 1 is a dry `50/50` text + office widget split.
+4. **Alien SaaS organs on `editorial` brand sites:** a light/dark theme toggle
+   bolted onto a club/restaurant header, Airtable-style filter bars with
+   `Showing 6 of 6` counters, unasked ROI/Elo calculators built "for
+   interactivity," 3-column `Monthly / Annual (save 2 months)` pricing tables,
+   or native `<select>` dropdowns in white CRM cards.
+5. **Filing-cabinet uniformity:** every section sits on the same background
+   color, with the same vertical padding, separated by the same faint `1px`
+   bottom rule—zero full-bleed frames, zero tonal turns, zero scale shifts.
+6. **Apologetic `(demo)` noise inside live sections:** sprinkling `Address
+   (demo)`, `Sample data shown for demonstration` or `no data leaves this
+   browser` across brand sections destroys atmosphere. *(In `editorial`, put
+   one quiet disclaimer line at the very bottom of the colophon + HTML comment;
+   keep prototype form demo notes subtle beside submit.)*
+7. **Dead flat light & blind dark-mode inversion:** zero depth, zero grain or
+   light direction, and a `[data-theme="dark"]` mode that merely flips hex
+   values into flat swamp-black + neon-mint buttons instead of real evening
+   lighting.
+8. **Acres of dead void:** `160–200px` blank flat gaps between sections,
+   one-legged `64ch` left-aligned headings with a yawning empty right half, a
+   short left hero paragraph floating vertically centered beside a tall widget,
+   or a `5000px+` scroll of seven timid low-contrast (`0.13`-alpha) boxes where
+   `3–5` tight, high-mass contrasting acts (`~2200–3600px`) hit 3× harder.
 
-Aim for **~80% proven patterns + ~20% distinctive choice**. The 20%
-should live in:
+---
 
-- One bold visual move — a typography choice, a single color decision,
-  an unexpected proportion.
-- Voice and microcopy — a button that says "Start tracking" beats one
-  that says "Get started".
-- One micro-interaction the user will remember — a button press that
-  moves 2px, a live filter or calculated output that responds crisply.
-- One detail that could only belong to this product (a domain shortcut hint,
-  real operational units, or a status readout with product-specific phrasing).
+## Structural & craft tells (P1 — must fix)
 
-If a reviewer screenshots the artifact and someone outside the project
-can identify which product it's from — you have soul. If not, you
-shipped a template.
+- **Monotonous "Hero → 3-card Features → Pricing → FAQ → CTA" skeleton:**
+  vary act grammar per regime—full-bleed photo plates, asymmetric diptychs,
+  playbill schedules and monumental fact bands in `[editorial]`; ruled ledgers,
+  annotated schematics and live workbenches in `[instrument]`/`[publication]`.
+- **Patchwork multi-world bands (no through-line):** stacking 3–4 unrelated
+  color worlds back-to-back where each section looks tidy on its own yet feels
+  glued together. Hold one dominant home ground (`~65–80%`) with shared grid
+  axes and at most 1–2 intentional contrast turns.
+- **Afterthought header/footer chrome:** bolting a boilerplate wordmark-left /
+  4-links-right strip or cramped leftover 3-column footer onto an authored
+  piece. Omit header/footer completely when the format works cleaner without
+  them; when included, design them to the same standard as the centerpiece.
+- **Competing solid buttons:** max one solid high-contrast CTA per action group.
+- **Defensive simplification:** never strip annotated schematics, plans or rich
+  Tufte charts down to bare stat cards just to breeze past geometry checks.
+- **Missing `data-craft-id` on key regions/items:** keeps inspection reports
+  and preview targeting precise.
+
+---
+
+## How to add soul — split strictly by regime
+
+One ratio cannot govern both a monitoring console and a candlelit jazz club:
+
+- **`[instrument]` (~80% proven ergonomics + ~20% distinctive craft):**
+  instant control clarity wins. Put the 20% into crisp typography, tactile
+  `1px` mechanical press states, real domain units, keyboard shortcuts and
+  high-signal Tufte data visuals.
+- **`[editorial]` (>= 50% authored visual world):**
+  being "80% predictable" is a death sentence. Commit over half the visual
+  energy to unmistakable staging: full-bleed 35mm photography in a unified
+  Lighting Bible, bold poster typography (`64–128px+`), confident tonal/color
+  chapters, tactile domain-native objects, and tight, void-free pacing.
+- **`[publication]` (40% typographic direction + 60% reading canon):**
+  effortless `58–68ch` legibility paired with dramatic display scale, hanging
+  numerals, margin notes and curated editorial plates.
+
+Cover the logo and remove the main widget. If an outsider can still name the
+world and want to step inside, you shipped design. If not, you shipped a
+template.

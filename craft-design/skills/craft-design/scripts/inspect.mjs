@@ -203,17 +203,199 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
   const over = (fg, bg) => [...fg.slice(0, 3).map((v, i) => v * fg[3] + bg[i] * (1 - fg[3])), 1];
   const luminance = rgb => rgb.slice(0, 3).map(v => { const c = v / 255; return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; })
     .reduce((sum, x, i) => sum + x * [.2126, .7152, .0722][i], 0);
-  const contrast = el => {
-    const chain = [];
+  const oklabL = ([r, g, b]) => {
+    const lin = v => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+    const R = lin(r), G = lin(g), B = lin(b);
+    const l = Math.cbrt(0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B);
+    const m = Math.cbrt(0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B);
+    const s = Math.cbrt(0.0883024619 * R + 0.2817188376 * G + 0.6299787005 * B);
+    return 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+  };
+  const rgbToHex = ([r, g, b]) => '#' + [r, g, b].map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+  const round2 = n => Math.round(n * 100) / 100;
+  const round3 = n => Math.round(n * 1000) / 1000;
+  const MEDIA_LAYER_TAG = /^(?:img|picture|video|canvas|svg)$/;
+  const visibleLayerRect = (node, stopAt) => {
+    const r = node.getBoundingClientRect();
+    let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+    const pos = style(node).position;
+    if (pos === 'fixed') return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+    let clippingActive = pos !== 'absolute';
+    for (let p = node.parentElement; p && p !== stopAt && p !== document.documentElement; p = p.parentElement) {
+      const ps = style(p);
+      if (!clippingActive) {
+        if (ps.position !== 'static' || ps.transform !== 'none' || ps.filter !== 'none' || /^(?:layout|paint|strict|content)$/.test(ps.contain)) {
+          clippingActive = true;
+        } else {
+          continue;
+        }
+      }
+      const clipX = /^(?:hidden|clip|scroll|auto)$/.test(ps.overflowX);
+      const clipY = /^(?:hidden|clip|scroll|auto)$/.test(ps.overflowY);
+      if (clipX || clipY) {
+        const pr = p.getBoundingClientRect();
+        if (clipX) { left = Math.max(left, pr.left); right = Math.min(right, pr.right); }
+        if (clipY) { top = Math.max(top, pr.top); bottom = Math.min(bottom, pr.bottom); }
+      }
+    }
+    return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+  };
+  const scopeLayerCache = new WeakMap();
+  const getScopeLayers = scope => {
+    if (scopeLayerCache.has(scope)) return scopeLayerCache.get(scope);
+    const layers = [];
+    for (const node of scope.querySelectorAll('*')) {
+      if (!visible(node)) continue;
+      const r = visibleLayerRect(node, scope);
+      if (r.width <= 0 || r.height <= 0) continue;
+      const ns = style(node);
+      const isMedia = MEDIA_LAYER_TAG.test(node.localName);
+      const hasComplexPaint = ns.backgroundImage !== 'none' || ns.mixBlendMode !== 'normal' || ns.filter !== 'none';
+      const bg = colour(ns.backgroundColor);
+      const op = Number(ns.opacity);
+      const effAlpha = bg[3] * (Number.isNaN(op) ? 1 : op);
+      if (!isMedia && !hasComplexPaint && effAlpha <= 0) continue;
+      layers.push({
+        node,
+        rect: r,
+        isComplex: isMedia || hasComplexPaint,
+        bg: [bg[0], bg[1], bg[2], effAlpha],
+      });
+    }
+    scopeLayerCache.set(scope, layers);
+    return layers;
+  };
+  const paintRankUnder = (node, lca) => {
+    const path = [];
+    for (let p = node; p && p !== lca; p = p.parentElement) path.unshift(p);
+    for (const p of path) {
+      const ps = style(p);
+      const z = parseInt(ps.zIndex, 10);
+      if (!Number.isNaN(z)) return { layer: z < 0 ? -1 : 1, z };
+      if (ps.position !== 'static') return { layer: 1, z: 0 };
+    }
+    return { layer: 0, z: 0 };
+  };
+  const comparePaintOrder = (a, b, lca) => {
+    const ra = paintRankUnder(a, lca), rb = paintRankUnder(b, lca);
+    if (ra.layer !== rb.layer) return ra.layer - rb.layer;
+    if (ra.z !== rb.z) return ra.z - rb.z;
+    const pos = a.compareDocumentPosition(b);
+    if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+    if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+    return 0;
+  };
+  const contrast = (el, sampleRect = null) => {
+    const chainNodes = [];
     for (let p = el; p; p = p.parentElement) {
       const s = style(p);
       if (s.backgroundImage !== 'none' || Number(s.opacity) !== 1 || s.mixBlendMode !== 'normal' || s.filter !== 'none') {
         complexBackgrounds++; return;
       }
-      chain.unshift(s);
+      chainNodes.unshift(p);
+    }
+    const chainBgs = chainNodes.map(p => colour(style(p).backgroundColor));
+    let opaqueIdx = -1;
+    for (let i = chainBgs.length - 1; i >= 0; i--) {
+      if (chainBgs[i][3] >= 0.99) { opaqueIdx = i; break; }
+    }
+    const underLayers = [];
+    if (opaqueIdx < chainNodes.length - 1) {
+      const r = sampleRect && sampleRect.width > 0 && sampleRect.height > 0 ? sampleRect : el.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      const ancestorIndex = new Map(chainNodes.map((n, idx) => [n, idx]));
+      const seenLayers = new Set();
+      const findLcaIdx = node => {
+        for (let p = node.parentElement; p; p = p.parentElement) {
+          const idx = ancestorIndex.get(p);
+          if (idx !== undefined) return idx;
+        }
+        return -1;
+      };
+      // 1. Viewport hit-test stack for elements inside the current viewport.
+      if (cx >= 0 && cy >= 0 && cx < innerWidth && cy < innerHeight) {
+        const hitStack = document.elementsFromPoint(cx, cy);
+        let elHitIdx = hitStack.indexOf(el);
+        if (elHitIdx < 0) elHitIdx = hitStack.findIndex(h => el.contains(h));
+        if (elHitIdx >= 0) {
+          for (let h = elHitIdx + 1; h < hitStack.length; h++) {
+            const layer = hitStack[h];
+            if (ancestorIndex.has(layer) || el.contains(layer) || layer.contains(el) || !visible(layer)) continue;
+            const lcaIdx = findLcaIdx(layer);
+            if (lcaIdx < 0 || opaqueIdx > lcaIdx) continue;
+            seenLayers.add(layer);
+            const ls = style(layer);
+            const isMedia = MEDIA_LAYER_TAG.test(layer.localName);
+            const hasComplexPaint = ls.backgroundImage !== 'none' || ls.mixBlendMode !== 'normal' || ls.filter !== 'none';
+            const rawBg = colour(ls.backgroundColor);
+            const op = Number(ls.opacity);
+            const effAlpha = rawBg[3] * (Number.isNaN(op) ? 1 : op);
+            if (!isMedia && !hasComplexPaint && effAlpha <= 0) continue;
+            underLayers.push({
+              node: layer,
+              lcaIdx,
+              lca: chainNodes[lcaIdx],
+              isComplex: isMedia || hasComplexPaint,
+              bg: [rawBg[0], rawBg[1], rawBg[2], effAlpha],
+              hitRank: h,
+            });
+          }
+        }
+      }
+      // 2. Geometric intersection up to the deepest opaque ancestor (or document.body)
+      // so nested semantic wrappers (<header>/<article>/<aside>/<figure>/<section>) never
+      // hide outer section hero images/scrims with pointer-events: none or below the fold.
+      const scope = (opaqueIdx >= 0 && chainNodes[opaqueIdx] !== document.documentElement) ? chainNodes[opaqueIdx] : document.body;
+      for (const item of getScopeLayers(scope)) {
+        const layer = item.node;
+        if (seenLayers.has(layer) || ancestorIndex.has(layer) || el.contains(layer) || layer.contains(el)) continue;
+        if (cx < item.rect.left || cx > item.rect.right || cy < item.rect.top || cy > item.rect.bottom) continue;
+        const lcaIdx = findLcaIdx(layer);
+        if (lcaIdx < 0 || opaqueIdx > lcaIdx) continue;
+        const lca = chainNodes[lcaIdx];
+        if (comparePaintOrder(layer, el, lca) >= 0) continue;
+        seenLayers.add(layer);
+        underLayers.push({
+          node: layer,
+          lcaIdx,
+          lca,
+          isComplex: item.isComplex,
+          bg: item.bg,
+          hitRank: null,
+        });
+      }
+    }
+    // Evaluate layers from top (closest to el) to bottom so an opaque solid layer shields layers beneath it.
+    let solidUnderByLca = null;
+    if (underLayers.length) {
+      underLayers.sort((a, b) => {
+        if (a.lcaIdx !== b.lcaIdx) return b.lcaIdx - a.lcaIdx; // deeper LCA is closer to el
+        if (a.hitRank !== null && b.hitRank !== null) return a.hitRank - b.hitRank; // smaller hitRank is closer to el
+        return comparePaintOrder(b.node, a.node, a.lca); // higher paint order is closer to el
+      });
+      const visibleUnder = [];
+      for (const layer of underLayers) {
+        if (layer.isComplex) {
+          complexBackgrounds++; return;
+        }
+        visibleUnder.push(layer);
+        if (layer.bg[3] >= 0.99) break;
+      }
+      solidUnderByLca = new Map();
+      for (let i = visibleUnder.length - 1; i >= 0; i--) {
+        const layer = visibleUnder[i];
+        const bucket = solidUnderByLca.get(layer.lcaIdx) ?? [];
+        bucket.push(layer.bg);
+        solidUnderByLca.set(layer.lcaIdx, bucket);
+      }
     }
     let bg = [255, 255, 255, 1];
-    for (const s of chain) bg = over(colour(s.backgroundColor), bg);
+    for (let i = 0; i < chainBgs.length; i++) {
+      bg = over(chainBgs[i], bg);
+      if (solidUnderByLca?.has(i)) {
+        for (const ubg of solidUnderByLca.get(i)) bg = over(ubg, bg);
+      }
+    }
     const s = style(el), fg = over(colour(s.color), bg);
     const a = luminance(fg), b = luminance(bg), ratio = (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
     const large = parseFloat(s.fontSize) >= 24 || parseFloat(s.fontSize) >= 18.66 && Number(s.fontWeight) >= 700;
@@ -222,20 +404,31 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
         { ratio: Math.round(ratio * 100) / 100, threshold: large ? 3 : 4.5, foreground: s.color, background: bg.slice(0, 3) });
   };
 
+  const visualBoxes = [];
+  const scrollX0 = window.scrollX || 0, scrollY0 = window.scrollY || 0;
+  const recordVisualBox = r => {
+    if (r.width > 0 && r.height > 0) {
+      visualBoxes.push({ left: r.left + scrollX0, top: r.top + scrollY0, right: r.right + scrollX0, bottom: r.bottom + scrollY0 });
+    }
+  };
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const el = node.parentElement;
     if (!el || !node.textContent.trim() || el.closest('script,style,noscript,svg') || !visible(el) || isSrOnly(el)) continue;
     textCount++;
+    const ariaHidden = Boolean(el.closest('[aria-hidden="true"]'));
     const range = document.createRange(); range.selectNodeContents(node);
     const s = style(el);
+    let firstRect = null;
     for (const r of range.getClientRects()) {
       if (!r.width || !r.height) continue;
-      const clipped = clipping(el, r, parseFloat(s.fontSize));
+      if (!firstRect) firstRect = r;
+      if (!ariaHidden) recordVisualBox(r);
+      const clipped = ariaHidden ? false : clipping(el, r, parseFloat(s.fontSize));
       if (fit && outside(r)) add('outside-frame', 'error', el, 'Text is outside the required single-screen frame.', {}, r);
-      if (!clipped) occlusion(el, r);
+      if (!clipped && !ariaHidden) occlusion(el, r);
     }
-    contrast(el);
+    if (!ariaHidden) contrast(el, firstRect);
     const key = [s.fontFamily, s.fontWeight, s.fontStyle, /[^\u0000-\u007f]/.test(node.textContent)].join('|');
     if (!fontSamples.has(key) && fontSamples.size < 48) fontSamples.set(key,
       { selector: selector(el), requested: s.fontFamily, weight: s.fontWeight, sample: node.textContent.trim().slice(0, 80) });
@@ -244,6 +437,12 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
   for (const el of document.querySelectorAll('body *')) {
     if (!visible(el) || isSrOnly(el)) continue;
     const s = style(el), r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && (
+      el.matches('img, video, canvas, button, input:not([type="hidden"]), select, textarea, table, hr') ||
+      (el.localName === 'svg' && el.closest('svg') === el && Number(s.opacity) >= 0.15)
+    )) {
+      recordVisualBox(r);
+    }
     const scrollX = /^(auto|scroll)$/.test(s.overflowX) && el.scrollWidth > el.clientWidth + 1;
     const scrollY = /^(auto|scroll)$/.test(s.overflowY) && el.scrollHeight > el.clientHeight + 1;
     if (fit && (scrollX || scrollY)) add('scroll-region', 'error', el, 'Scrollable content conflicts with --fit.',
@@ -430,19 +629,11 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
       }
     }
   }
+  const bodyBg = colour(style(document.body).backgroundColor);
+  const htmlBg = colour(style(document.documentElement).backgroundColor);
+  const docBg = bodyBg[3] >= 0.92 ? bodyBg : htmlBg[3] >= 0.92 ? htmlBg : [255, 255, 255, 1];
+  const docL = oklabL(docBg);
   if (document.querySelectorAll('section, article, aside, [data-craft-id]').length >= 4) {
-    const oklabL = ([r, g, b]) => {
-      const lin = v => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
-      const R = lin(r), G = lin(g), B = lin(b);
-      const l = Math.cbrt(0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B);
-      const m = Math.cbrt(0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B);
-      const s = Math.cbrt(0.0883024619 * R + 0.2817188376 * G + 0.6299787005 * B);
-      return 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
-    };
-    const bodyBg = colour(style(document.body).backgroundColor);
-    const htmlBg = colour(style(document.documentElement).backgroundColor);
-    const docBg = bodyBg[3] >= 0.92 ? bodyBg : htmlBg[3] >= 0.92 ? htmlBg : [255, 255, 255, 1];
-    const docL = oklabL(docBg);
     let bleedCount = 0, weakCount = 0, sunkenCount = 0;
     const bleedKeys = new Set(), weakKeys = new Set(), sunkenKeys = new Set();
     for (const el of document.querySelectorAll('body *')) {
@@ -592,7 +783,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
           const target = (sameParent ? a.parent : a.card) || b.btn;
           if (!reportedGroups.has(target) && !isFilterOrTabGroup(target)) {
             reportedGroups.add(target);
-            add('competing-solid-actions', 'review', target, 'Multiple solid high-contrast action buttons appear in the same group; keep at most one solid CTA and outline secondary/destructive buttons.');
+            addAdvisory('competing-solid-actions', target, 'Multiple solid high-contrast action buttons appear in the same group; keep at most one solid CTA and outline secondary/destructive buttons.');
             competingCount++;
           }
         }
@@ -817,8 +1008,232 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     const selected = el.getAttribute('aria-selected') === 'true' || el.classList.contains('active') || el.classList.contains('is-active') || el.getAttribute('data-state') === 'active' || el.getAttribute('aria-pressed') === 'true';
     tabs.push({ index: tabs.length, text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 80), selector: selector(el), selected, visible: visible(el) });
   }
+  // Non-blocking compositionProfile telemetry (< 3ms).
+  const docH = Math.max(1, root.scrollHeight);
+  const docW = Math.max(1, Math.min(width, root.clientWidth || width));
+  let profileSections = [...document.querySelectorAll('main > section, body > section')]
+    .filter(sec => visible(sec) && style(sec).position !== 'fixed' && sec.getBoundingClientRect().height >= 40);
+  if (profileSections.length < 2) {
+    const mainEl = document.querySelector('main');
+    const mainKids = mainEl
+      ? [...mainEl.children].filter(el => visible(el) && style(el).position !== 'fixed' && el.getBoundingClientRect().height >= 40)
+      : [];
+    if (mainKids.length >= 2) {
+      profileSections = mainKids;
+    } else if (profileSections.length === 0) {
+      const bodyKids = [...document.body.children]
+        .filter(el => el.matches('header, main, section, article, footer, div') && visible(el) && style(el).position !== 'fixed' && el.getBoundingClientRect().height >= 40);
+      if (bodyKids.length) profileSections = bodyKids;
+    }
+  }
+  const effectiveBgOf = el => {
+    const chain = [];
+    for (let p = el; p; p = p.parentElement) chain.unshift(p);
+    let bg = [255, 255, 255, 1];
+    for (const p of chain) {
+      const ps = style(p);
+      const c = colour(ps.backgroundColor);
+      const op = Number(ps.opacity);
+      const a = c[3] * (Number.isNaN(op) ? 1 : op);
+      if (a > 0) bg = over([c[0], c[1], c[2], a], bg);
+    }
+    return bg;
+  };
+  const bgBuckets = new Map();
+  let totalSectionH = 0;
+  let boxedCardSections = 0;
+  const sectionSpans = [];
+  for (let idx = 0; idx < profileSections.length; idx++) {
+    const sec = profileSections[idx];
+    const sr = sec.getBoundingClientRect();
+    const sh = Math.max(0, sr.height);
+    totalSectionH += sh;
+    const secLabel = sec.id ? '#' + sec.id : (sec.getAttribute('data-craft-id') || `section-${idx + 1}`);
+    sectionSpans.push({ label: secLabel, top: sr.top + scrollY0, bottom: sr.bottom + scrollY0 });
+    let secBg = effectiveBgOf(sec);
+    if (colour(style(sec).backgroundColor)[3] < 0.5) {
+      for (const child of sec.children) {
+        if (!visible(child)) continue;
+        const cr = child.getBoundingClientRect();
+        if (cr.width >= sr.width * 0.8 && cr.height >= sr.height * 0.8) {
+          const cb = colour(style(child).backgroundColor);
+          if (cb[3] >= 0.85) { secBg = over(cb, secBg); break; }
+        }
+      }
+    }
+    const hex = rgbToHex(secBg);
+    const L = round3(oklabL(secBg));
+    const entry = bgBuckets.get(hex) ?? { bg: hex, sections: 0, height: 0, oklabL: L };
+    entry.sections++;
+    entry.height += sh;
+    bgBuckets.set(hex, entry);
+
+    // Detect boxed 1px card layout inside this section.
+    let cardCount = 0;
+    const countedCards = [];
+    const secArea = Math.max(1, sr.width * sr.height);
+    for (const cand of sec.querySelectorAll('article, li, div, aside')) {
+      if (countedCards.some(c => c.contains(cand)) || !visible(cand)) continue;
+      const cr = cand.getBoundingClientRect();
+      if (cr.width < 160 || cr.height < 80) continue;
+      if (cr.width >= sr.width * 0.96 && cr.height >= sr.height * 0.92) continue;
+      const cs = style(cand);
+      const fourSidedThinBorder = ['Top', 'Right', 'Bottom', 'Left'].every(side => {
+        const bw = parseFloat(cs['border' + side + 'Width']) || 0;
+        if (bw < 0.5 || bw > 2.5 || cs['border' + side + 'Style'] === 'none') return false;
+        return colour(cs['border' + side + 'Color'])[3] >= 0.08;
+      });
+      const candBg = colour(cs.backgroundColor);
+      const distinctFilledCard = candBg[3] >= 0.9 && Math.abs(oklabL(candBg) - L) >= 0.018 &&
+        (parseFloat(cs.paddingTop) >= 12 && parseFloat(cs.paddingLeft) >= 12) &&
+        (parseFloat(cs.borderTopLeftRadius) > 0 || cs.boxShadow !== 'none');
+      if (fourSidedThinBorder || distinctFilledCard) {
+        countedCards.push(cand);
+        cardCount++;
+        if (fourSidedThinBorder && (cr.width * cr.height) / secArea >= 0.4) cardCount++;
+      }
+    }
+    if (cardCount >= 2) boxedCardSections++;
+  }
+  const sectionBackgrounds = totalSectionH > 0
+    ? [...bgBuckets.values()]
+      .map(b => ({ bg: b.bg, sections: b.sections, heightShare: round3(b.height / totalSectionH), oklabL: b.oklabL }))
+      .sort((a, b) => b.heightShare - a.heightShare || b.sections - a.sections)
+    : [{ bg: rgbToHex(docBg), sections: 0, heightShare: 1, oklabL: round3(docL) }];
+
+  let imgCount = 0, imgArea = 0, imgInFirstScreen = false;
+  const imgNodes = [];
+  for (const img of document.querySelectorAll('img')) {
+    if (!visible(img) || !img.complete || !img.naturalWidth) continue;
+    const ir = img.getBoundingClientRect();
+    if (ir.width < 24 || ir.height < 24) continue;
+    imgCount++;
+    imgNodes.push(img);
+    imgArea += Math.min(ir.width, docW) * ir.height;
+    const absTop = ir.top + scrollY0, absBottom = ir.bottom + scrollY0;
+    if (absTop < height && absBottom > 0 && ir.height >= 60) imgInFirstScreen = true;
+  }
+  for (const el of document.querySelectorAll('body *')) {
+    if (el.localName === 'img' || !visible(el)) continue;
+    const bi = style(el).backgroundImage;
+    if (!bi || bi === 'none' || !/\burl\(/i.test(bi) || /data:image\/svg\+xml/i.test(bi)) continue;
+    if (imgNodes.some(img => el.contains(img))) continue;
+    const er = el.getBoundingClientRect();
+    if (er.width < 120 || er.height < 80) continue;
+    imgCount++;
+    imgArea += Math.min(er.width, docW) * er.height;
+    const absTop = er.top + scrollY0, absBottom = er.bottom + scrollY0;
+    if (absTop < height && absBottom > 0) imgInFirstScreen = true;
+  }
+  const imgAreaShare = round3(Math.min(1, imgArea / Math.max(1, docW * docH)));
+
+  const profBodySizes = [...document.querySelectorAll('p')]
+    .filter(el => el.getBoundingClientRect().height > 0 && el.innerText.trim().length > 0 && visible(el) && !isSrOnly(el))
+    .map(el => parseFloat(style(el).fontSize) || 0)
+    .filter(px => px > 0)
+    .sort((a, b) => a - b);
+  const profBodyPx = profBodySizes.length
+    ? (profBodySizes.length % 2 ? profBodySizes[Math.floor(profBodySizes.length / 2)] : (profBodySizes[profBodySizes.length / 2 - 1] + profBodySizes[profBodySizes.length / 2]) / 2)
+    : (parseFloat(style(document.body).fontSize) || 16);
+  const profH1Px = h1El ? Math.round((parseFloat(style(h1El).fontSize) || 0) * 10) / 10 : null;
+  const profBodyRounded = Math.round(profBodyPx * 10) / 10;
+  const profRatio = profH1Px && profBodyRounded > 0 ? round2(profH1Px / profBodyRounded) : null;
+
+  // Fast whitespaceStats: vertical gap radar + 2D grid coverage & empty margins.
+  const clippedY = [];
+  for (const b of visualBoxes) {
+    const t = Math.max(0, Math.min(docH, b.top));
+    const bt = Math.max(0, Math.min(docH, b.bottom));
+    if (bt > t) clippedY.push([t, bt]);
+  }
+  clippedY.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const yBands = [];
+  for (const [t, bt] of clippedY) {
+    if (!yBands.length || t > yBands[yBands.length - 1][1]) yBands.push([t, bt]);
+    else if (bt > yBands[yBands.length - 1][1]) yBands[yBands.length - 1][1] = bt;
+  }
+  const sectionAtY = y => {
+    for (const sp of sectionSpans) {
+      if (y >= sp.top - 4 && y <= sp.bottom + 4) return sp.label;
+    }
+    return null;
+  };
+  const largeVerticalGaps = [];
+  let maxVerticalGapPx = 0;
+  const recordGap = (fromY, toY, fallbackLabel) => {
+    const gap = Math.round(toY - fromY);
+    if (gap > maxVerticalGapPx) maxVerticalGapPx = gap;
+    if (gap >= 140 && largeVerticalGaps.length < 20) {
+      const a = fromY <= 1 ? 'top-edge' : (sectionAtY(fromY) || `y=${Math.round(fromY)}`);
+      const b = toY >= docH - 1 ? 'bottom-edge' : (sectionAtY(toY) || `y=${Math.round(toY)}`);
+      const between = fallbackLabel ?? (a === b ? `inside ${a}` : `${a} -> ${b}`);
+      largeVerticalGaps.push({ between, gapPx: gap, fromY: Math.round(fromY), toY: Math.round(toY) });
+    }
+  };
+  if (yBands.length === 0) {
+    recordGap(0, docH, 'empty-document');
+  } else {
+    if (yBands[0][0] > 0) recordGap(0, yBands[0][0]);
+    for (let i = 0; i < yBands.length - 1; i++) recordGap(yBands[i][1], yBands[i + 1][0]);
+    if (yBands[yBands.length - 1][1] < docH) recordGap(yBands[yBands.length - 1][1], docH);
+  }
+
+  const COLS = 48;
+  const ROWS = Math.min(240, Math.max(24, Math.ceil(docH / 32)));
+  const cellW = docW / COLS;
+  const cellH = docH / ROWS;
+  const grid = new Uint8Array(COLS * ROWS);
+  for (const b of visualBoxes) {
+    const l = Math.max(0, Math.min(docW, b.left)), ri = Math.max(0, Math.min(docW, b.right));
+    const t = Math.max(0, Math.min(docH, b.top)), bt = Math.max(0, Math.min(docH, b.bottom));
+    if (ri <= l || bt <= t) continue;
+    const c0 = Math.max(0, Math.min(COLS - 1, Math.floor(l / cellW)));
+    const c1 = Math.max(0, Math.min(COLS - 1, Math.floor((ri - 0.001) / cellW)));
+    const r0 = Math.max(0, Math.min(ROWS - 1, Math.floor(t / cellH)));
+    const r1 = Math.max(0, Math.min(ROWS - 1, Math.floor((bt - 0.001) / cellH)));
+    for (let gr = r0; gr <= r1; gr++) {
+      const rowOff = gr * COLS;
+      for (let gc = c0; gc <= c1; gc++) grid[rowOff + gc] = 1;
+    }
+  }
+  let filledCells = 0, occupiedRows = 0, marginShareSum = 0;
+  for (let gr = 0; gr < ROWS; gr++) {
+    const rowOff = gr * COLS;
+    let minC = COLS, maxC = -1;
+    for (let gc = 0; gc < COLS; gc++) {
+      if (grid[rowOff + gc]) {
+        filledCells++;
+        if (gc < minC) minC = gc;
+        if (gc > maxC) maxC = gc;
+      }
+    }
+    if (maxC >= 0) {
+      occupiedRows++;
+      marginShareSum += (minC + (COLS - 1 - maxC)) / COLS;
+    }
+  }
+  const contentCoverageRatio = round3(filledCells / (COLS * ROWS));
+  const emptyMarginShare = occupiedRows > 0 ? round3(marginShareSum / occupiedRows) : 1;
+
+  const compositionProfile = {
+    documentHeight: docH,
+    viewportRatio: round2(docH / Math.max(1, height)),
+    topSections: profileSections.length,
+    sectionBackgrounds,
+    boxedCardSections,
+    images: { count: imgCount, areaShare: imgAreaShare, inFirstScreen: imgInFirstScreen },
+    typographyScale: { h1Px: profH1Px, bodyPx: profBodyRounded, ratio: profRatio },
+    whitespaceStats: {
+      largeVerticalGaps,
+      maxVerticalGapPx,
+      contentCoverageRatio,
+      emptyMarginShare,
+    },
+  };
+
   return { viewport: { width, height }, layoutViewport: { width: innerWidth, height: innerHeight }, document: { width: root.scrollWidth, height: root.scrollHeight },
     fit, findings, advisory, truncated, discoveredStates: { hasDarkTheme: hasDarkCss || hasThemeToggle, tabs }, coverage: { textNodes: textCount, complexBackgroundsSkipped: complexBackgrounds },
+    compositionProfile,
     fontSamples: [...fontSamples.values()], fontFaces: [...document.fonts].map(f => ({ family: f.family, status: f.status, weight: f.weight })),
     fontFaceSources,
     limitations: ['Heuristic text/box checks, not a complete accessibility or visual-quality audit.',

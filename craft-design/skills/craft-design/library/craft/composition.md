@@ -1,272 +1,295 @@
 # Composition, art direction & spatial choreography
 
-Universal compositional rules that separate authored studio work from generic
-template output. While `typography.md` governs letterforms and `color.md`
-governs palette mechanics, this guide governs **what holds the frame together**:
-visual world, focal tension, signature centerpiece, grid choreography,
-tonal pacing, and tactile finish.
+Universal compositional rules separating authored studio work from sterile
+templates. While `typography.md` governs letterforms and `color.md` governs
+palette optics, this guide governs **what holds the frame together**: visual
+world, regime-aware first-screen anatomy, active space vs. dead void, graphic
+mass, photo rhythm, tonal choreography, and contact-sheet critique.
 
-> Delivered automatically in the core craft stack by `scripts/craft-guide.mjs`
-> for every library entry. Scripts verify contrast, overflow, and token
-> bindings; art-direction judgment happens on rendered 1:1 PNGs before shipping.
+> Delivered automatically in the core craft stack by `scripts/craft-guide.mjs`.
+> Scripts verify contrast, overflow and token bindings; real art-direction
+> judgment happens on `overview-1440.png` and 1:1 PNG strips before shipping.
 
 ---
 
 ## 1. Art-direction thesis & visual world
 
-Strong interfaces inhabit a specific **visual world** derived from the subject's
-real physics, culture, or ritual of use — never from a generic "modern SaaS"
-default.
+Strong artifacts inhabit a specific **visual world** rooted in the subject's
+physical reality, light and ritual—never a generic "modern SaaS" or "oatmeal
+Monocle" default.
 
-Before choosing tokens or grid tracks, derive a four-part visual thesis:
+Before writing CSS, lock the four-part visual thesis inside your 5-line
+Director's Treatment:
 
 | Step | Question to answer | Concrete example |
 |---|---|---|
-| **Subject** | What does this product actually do or measure? | Battery storage dispatch console; specialty coffee roastery; Swiss audio synthesizer |
-| **Physical referent** | What real-world object, publication, instrument, or space shares its rigor? | Substation mimic panel; Japanese field-notes monograph; anodized hardware faceplate |
-| **Material grammar** | Which surfaces, edges, dividers, and ink density belong to that referent? | Matte obsidian chassis, 1px tick rules, amber LED signal; uncoated limestone paper, hairline folio rules, oxblood ink |
-| **Structural rule** | What recurring spatial law makes every band feel from the same hand? | Left 280px pinned spec rail + live canvas; strict 12-column Swiss poster grid with full-bleed chromatic chapter breaks |
+| **Subject & sensation** | What physical room, object or operation is this, and how does it feel in 1 second? | Evening walnut chess club after 18:00; substation battery dispatch console; Swiss cinema festival |
+| **Physical referent** | What real-world space, instrument or print artifact shares its rigor? | Walnut table under a brass banker lamp + paper scoresheet; mimic control panel; Müller-Brockmann playbill |
+| **Material grammar** | Which surfaces, ink mass, lighting and edges belong to that referent? | Deep charcoal + bottle-green baize + 35mm tungsten photography; matte obsidian chassis + 1px amber ticks |
+| **Structural rule** | What spatial law unifies every act without monotony? | Full-bleed photo thresholds alternating with balanced 2-col spreads and 1 archival paper break; pinned 280px rail + live canvas |
 
-### The logo-off test
+### The logo-off & widget-off test
 
-Cover the wordmark, logo, and brand name in the rendered screenshot. Show the
-image to a colleague for two seconds. Can they immediately name the domain,
-audience, and emotional register?
-
-- **Pass:** The palette temperature, type voice, density, and focal object
-  unmistakably belong to this domain (e.g., an acoustic studio tool cannot be
-  mistaken for an insurance form).
-- **Fail:** Replacing three nouns turns the screen into any AI startup, agency,
-  or generic admin template. If it fails, sharpen the physical referent and
-  rebuild the focal centerpiece — never try to rescue a generic shell with
-  decorative badges or extra gradients.
+Cover the brand name **and** remove the single interactive widget (board,
+calculator, chart). Show the screenshot for two seconds:
+- **Pass:** Lighting, material temperature, scale, photography and layout
+  unmistakably belong to this exact place or instrument.
+- **Fail:** Swapping three nouns turns the page into any AI startup, SaaS
+  portal or generic brochure. Rebuild the visual world and staging—never rescue
+  a dead shell with extra pills or borders.
 
 ---
 
-## 2. The 1-second focal test & first-screen anatomy
+## 2. First-screen anatomy by regime (1-second focal test)
 
-At `1440×900` (and `390×844` on mobile), the viewer's eye must lock onto
-**one unambiguous entry point within one second**, then travel cleanly to
-context and action without scanning across competing boxes.
+At `1440×900` (and `390×844` on phone), the eye must lock onto **one
+unambiguous focal anchor within one second**—with zero dead empty space.
 
-### First-screen anatomy by genre
+### `[editorial]` Brand, hospitality, culture & flagship product
+- **Open with atmosphere and scale, not a dry 50/50 split:** lead with a
+  `100svh` full-bleed photographic plate (`<img>` + directional optical scrim)
+  or a bold poster composition at true display scale (`3.5×–6×`, `64–128px+`).
+- **Transparent or weightless top bar:** 3–5 links, zero heavy boxed chrome,
+  **NO light/dark theme toggle** unless explicitly requested.
+- **Zero-void hero grounding:** never leave a short left headline/paragraph
+  floating vertically centered (`align-items: center`) with 40% blank space
+  above and below beside a tall widget or board. Either set type across the
+  quiet shadow zone of a full-bleed frame, or anchor the lower horizon with a
+  crisp live strip of concrete facts (hours, address, capacity, next event).
 
-- **Editorial, marketing, brand, monograph:** Establish decisive **scale
-  tension** — typically **`3.5×–6×`** between the primary display headline or
-  focal numeral and body copy (e.g., `64–96px` display over `16–18px` body),
-  or pair a tight display thesis with one commanding full-bleed subject visual.
-  Anchor the opening screen around three elements at most: dominant focal
-  anchor → crisp factual proof/subhead (`<= 2` sentences, `<= 56ch`) → one
-  primary action.
-- **Operational tools, dashboards, workbenches:** Skip marketing banners. Make
-  the **live operational surface** the 1-second dominant — primary time-series
-  instrument, dispatch schematic, active table/ledger, or interactive
-  workspace — framed by a compact, quiet command chrome (`48–56px` bar or
-  narrow rail) and high-contrast tabular KPIs.
+### `[instrument]` Dashboards, consoles, tools & design systems
+- **Skip marketing banners:** make the **live operational surface** the
+  1-second dominant—primary chart, dispatch schematic, active ledger or
+  interactive workbench—framed by compact `48–56px` command chrome and tabular
+  KPIs.
+- **Balanced operational density:** keep high-signal readouts and primary
+  controls immediately reachable above the fold.
 
-### Rejecting the "polite centered stack"
+### `[publication]` Essays, magazines, reports & print
+- **Commanding masthead or title plate:** decisive display-to-body jump
+  (`3.5×–6×`), tight dateline/byline metadata, opening editorial plate or
+  strong 2-column print deck leading cleanly into `58–68ch` prose.
 
-Default layouts often fall into the **polite centered trap**: a centered pill
-badge, centered 2-line medium headline (`36–40px`), centered 3-line grey
-paragraph, two side-by-side centered buttons, and three identical white cards
-peeking from the bottom fold.
-
-Break this inertia deliberately:
-1. **Commit to a strong anchor edge or asymmetric split** (flush-left monumental
-   headline against a right-hand live instrument or cropped frame; or a bottom-
-   anchored headline over a full-bleed visual plate).
-2. **Eliminate pre-headline badge clutter.** Only use an eyebrow/kicker when it
-   carries concrete metadata (issue number, model revision, live system status,
-   location/date) — never a floating pill saying `"New • AI-Powered Platform"`.
-3. **Earn the bottom fold.** Let the primary artifact, schematic, or first row
-   of real data occupy the first screen rather than three vague feature tiles.
+### Rejecting the "polite centered stack" and "timid 50/50"
+Never default to a centered pill badge + 38px headline + grey paragraph + two
+buttons + three peeking white cards, OR a beige `50/50` split with a white
+`1px` widget box on the right. Commit to a full-bleed photographic stage, a
+flush-edge poster lockup, or a sharply weighted asymmetric split (`0.38fr /
+0.62fr` or `5fr / 7fr`) grounded to the bottom horizon.
 
 ---
 
-## 3. The signature centerpiece
+## 3. Active Negative Space vs. Dead Void (Anti-Empty-Space Rule)
 
-Every serious design artifact needs **at least one signature centerpiece** — a
-dominant, domain-specific visual or interactive object that could not physically
-exist on a competitor's page.
+**Air is not dead blank paper.** Architectural whitespace (`Ma`) creates
+tension around a commanding focal object; dead void is leftover emptiness where
+a layout ran out of ideas.
+
+### Four strict anti-void rules
+1. **No dead `160–200px` inter-section chasms on one flat background:** stacking
+   huge uniform top/bottom padding (`96–112px` each side = `192–224px` of flat
+   beige) between sections makes a page feel hollow and endless. On a shared
+   surface, use a **tight, collected rhythm (`48–72px`)**; when you want a
+   dramatic breath, mark the seam with a **tonal shift, chromatic plane or
+   full-bleed photographic chapter**.
+2. **No one-legged sections with a gaping empty right half:** whenever a
+   section heading is flush-left (`max-width: 55–65ch`), **never leave the
+   right 45% of that header row yawning blank**. Populate the counterweight
+   deliberately—a paired lead paragraph, section metadata/action, compact
+   factual strip—or compose the band as a **balanced two-column spread** where
+   the left track carries title + context and the right track carries the
+   schedule, list or media.
+3. **Zero-void first screen beside tall objects:** if a tall interactive
+   object, board or schematic occupies one column, the opposite column must NOT
+   dangle as four short lines in `align-items: center` surrounded by 40% empty
+   canvas top and bottom. Anchor the copy to top and bottom rails (headline +
+   lead above; concrete schedule/fact/status bar pinned along the lower
+   horizon) or stage the hero on a full-bleed visual ground.
+4. **Collected length & confident graphic mass:** for a focused landing or
+   brand page, target **3–5 expressive, contrasting acts (`~2200–3600px`
+   desktop height)**—never a bloated `5300px` scroll of seven repetitive filing
+   drawers. Stop whispering everywhere in timid `0.13`-opacity hairlines when
+   the genre needs **confident graphic mass**: solid dark or chromatic color
+   planes, bold `1.5–2px` structural rules where appropriate, dense editorial
+   typesetting, and assertive contrast.
+
+### Perceptual balance & optical alignment
+- **Arnheim's visual weight:** balance *mass* (area × contrast × chroma ×
+  isolation), not mirror symmetry. Optical center sits **`3–5%` above geometric
+  center**; right edges read heavier in LTR.
+- **Logarithmic spacing (Weber–Fechner):** step gaps non-linearly (`4, 8, 12,
+  16, 24, 32, 48, 64`) so inner vs. outer hierarchy reads immediately.
+- **Optical alignment:** align large numerals beside uppercase labels by
+  baseline or optical cap-height (`padding-top: 0.25em`), outdent hanging
+  chapter numerals (`01`, `02`), scale circles/diamonds `+8–12%` beside square
+  marks, and nudge triangular play/arrow glyphs `1–2px` right of center.
+
+---
+
+## 4. The signature centerpiece
+
+Every artifact requires **at least one domain-specific centerpiece** that
+passes the **swap-product test** (*if you changed only the text labels, could
+this exact UI sell an unrelated product?* If yes, rebuild it):
 
 | Centerpiece archetype | Best suited for | What makes it authentic |
 |---|---|---|
-| **Interactive instrument / configurator** | Product tools, pricing, engineering SaaS, design systems | Real state updates in JS: sliders, live calculators, theme/density switches, or filterable outputs with immediate computed feedback |
-| **Orthogonal schematic / blueprint plate** | Infrastructure, hardware, energy, architecture, developer systems | Layered inline SVG with crisp 1px grid or `<pattern>` hatching, orthogonal signal/flow lines, calibrated node ticks, and margin callout labels |
-| **Live Tufte data visual** | Dashboards, reports, finance, telemetry, clinical docs | Hairline reference grid, target/tolerance bands, `>= 12` real plotted points, filled encoding, extremum annotations, and tabular figures |
-| **Monumental typographic plate** | Editorial, monographs, manifestos, posters, cultural brands | Extreme display scale, deliberate weight/italic contrast, hairline folio rules, hanging numerals, and architectural whitespace |
-| **Art-directed subject frame** | Flagship products, hospitality, architecture, consumer brands | Real localized photography or studio product visual with disciplined aspect ratio, honest cropping, and unified lighting/tone |
-
-### The swap-product test
-
-Ask: *If I kept the exact layout and SVG/UI structure of this centerpiece and
-swapped only the text labels, could it sell a completely unrelated product?*
-If yes, it is decorative scaffolding, not a centerpiece. Replace it with real
-domain mechanics: an actual acoustic curve, real grid load dispatch bars, a live
-token contrast matrix, or real architectural elevations.
+| **Tactile physical object / ritual stage** | `[editorial]` Clubs, hospitality, culture, craft | Domain-native interactive object integrated into the scene's material (e.g., chess board directly on dark walnut with mechanical clock + inked scoresheet—not trapped in a white office card) |
+| **Art-directed full-bleed photo series** | `[editorial]` Venues, studios, flagship hardware, lifestyle | 3–5 frames shot in one Lighting Bible (`visual-concepts.md`), staged full-bleed and in asymmetric diptychs with optical scrims |
+| **Monumental typographic / playbill plate** | `[editorial]` `[publication]` Culture, events, manifestos | Extreme poster scale (`64–128px+`), playbill schedules, giant unboxed fact bands, exposed Swiss grid planes |
+| **Interactive instrument / workbench** | `[instrument]` SaaS tools, design systems, calculators | Real plain-JS state updates: live sliders, filterable ledgers, token contrast matrices, computed outputs |
+| **Orthogonal schematic / Tufte data visual** | `[instrument]` `[publication]` Infrastructure, finance, telemetry | Layered inline SVG with hairline grids, `<pattern>` hatching, leader lines, target bands, filled encoding and extremum callouts |
 
 ---
 
-## 4. Spatial tension, asymmetry & grid choreography
+## 5. Photo Rhythm (Frame ↔ Breath ↔ Tactile Object) `[editorial]` `[publication]`
 
-Symmetric `50/50` splits and uniform `repeat(3, 1fr)` grids create visual
-stasis. Tension comes from **measured asymmetry anchored to shared rails**.
+Photography is structural architecture, not postage stamps dropped into grey
+boxes.
 
-### Live asymmetric proportions
-
-Prefer ratios with clear primary/secondary dominance over equal halves:
-
-| Track ratio | Spatial effect | Ideal pairing |
-|---|---|---|
-| `0.38fr / 0.62fr` (Asymmetric editorial split, ~2:3) | Editorial authority + generous proof canvas (clean asymmetry, no `φ` mystique) | Thesis / chapter index on left; schematic, specimen, or live workbench on right |
-| `5fr / 7fr` | Balanced tension without starving the narrow track | Sticky specification column + scrolling case narrative or component showcase |
-| `1.15fr / 0.85fr` | Subtle forward lean for high-density views | Primary chart / main feed + secondary inspector or alert rail |
-| `280px / 1fr` (or `240px / 1fr`) | Fixed instrumental anchor + fluid canvas | Sidebar metadata, filter stack, or pinned TOC + elastic main workspace |
-| `7fr / 3fr` (Margin-note rail) | Print monograph / Tufte sidenote choreography | Flowing body column (`58–68ch`) + right-margin captions, citations, or mini-charts |
-
-### Shared vertical guide rails
-
-Even when adjacent bands change column counts (`1` → `2` → `4` → asymmetric),
-their **key vertical edges must align on a shared underlying grid** (e.g., a
-12-column rail or consistent container max-width and gutter). When a hairline
-divider, headline start, and table left edge snap to the same vertical axis
-across three bands, the page reads as engineered architecture rather than
-stacked blocks.
-
-### Whitespace, visual field & perceptual rhythm
-
-Negative space is **load-bearing material** governed by visual perception:
-- **Positive Space (Alexander) & *Ma* (Kenya Hara):** empty gaps must hold clean intentional shapes — never ragged leftover scraps. Pair `96–160px` architectural pauses (`--space-10`–`--space-12`) with tight operational zones (`8–12px` gaps, `36–40px` rows) and `35–45%` open counterweights.
-- **Local Symmetries, Echoes & Roughness (Alexander):** build asymmetric pages from locally symmetric modules, echo consistent radii/proportions across bands, and let real copy shape rhythm (*Roughness*) instead of identical stamped cells.
-- **Arnheim's field of forces & anisotropy:** balance *visual weight* (area × contrast × chroma × isolation), not mirror symmetry. Vertical gravity weights the top and demands bottom support — place the **optical center `3–5%` above geometric center**; in LTR, the **right edge feels heavier** than the left.
-- **Logarithmic spacing (Weber–Fechner):** use non-linear steps (`4, 8, 12, 16, 24, 32, 48, 64, 96`) so intra- and inter-group gaps remain perceptibly distinct.
-- **Information reduction (Tufte / *Refactoring UI*):** *Labels are a last resort* (let formatting and units speak); *Emphasize by de-emphasizing* neighbors first; use *Small Multiples* on one shared scale instead of an overcrowded multi-series chart.
-
-### Optical alignment & typographic finish
-
-Correct where Euclidean math disagrees with the eye:
-- **Baseline / cap-height alignment:** align display numerals beside small uppercase labels by baseline or optical cap-height (`padding-top: 0.25em`), not naive vertical centering.
-- **Hanging punctuation & chapter numbers:** outdent opening quotes or section numerals (`01`, `02`) into the left margin so the text stem stays straight.
-- **Optical area compensation & glyph center:** circles/diamonds fill less area than squares — scale them **`+8–12%` larger** beside square marks; outlined shapes read lighter than solid fills. Nudge triangular play/arrow glyphs `1–2px` right of geometric center.
+- **Shoot a series, never one lonely postcard:** when `image-generator` is
+  available for `editorial`, generate `3–5` cohesive frames under one Lighting
+  Bible (`visual-concepts.md`)—establishing hero, tactile macro, living
+  presence, closing threshold.
+- **Alternate three rhythmic modes across acts:**
+  1. **Frame (Immersion):** full-bleed `100svh` hero, viewport-bleeding edge
+     crop, or asymmetric `7fr / 5fr` photo diptych—no identical `1px` frames
+     around every image.
+  2. **Breath (Typographic / Tonal Pause):** a tight contrasting dark, paper or
+     chromatic band carrying 3–4 monumental facts, a manifesto line, or a bold
+     playbill schedule.
+  3. **Tactile Object (Action):** the interactive centerpiece or concise
+     invitation card seated directly in the artifact's material world.
+- **Text over photography (structural contrast, zero timidity):**
+  - Prompt a calm/dark negative-space zone directly into the generated image.
+  - Place a directional optical gradient scrim (`linear-gradient(to top,
+    rgba(0,0,0,0.78) 0%, rgba(0,0,0,0.34) 45%, rgba(0,0,0,0) 78%)`) between
+    `<img>` and overlaid text so the photograph breathes while contrast holds
+    `>= 4.5:1` / `>= 3:1` everywhere—never retreat to a timid `50/50` split out
+    of fear of overlaying type.
 
 ---
 
-## 5. Section rhythm & tonal choreography
+## 6. Scroll arc, grid choreography & tonal chapters
 
-Monotony kills attention faster than density. **Never place three uniform card
-grids in a row** — and rarely even two. Alternate structural grammar, density,
-and visual temperature between consecutive bands.
+Never repeat the same column grammar, background tone and `1px` divider across
+every band. Align varying column structures (`1` → `2` → asymmetric `5fr / 7fr`
+→ full-bleed) to **shared vertical guide rails**.
 
-### Band grammar alternation
+### Scroll arc by regime
 
-Compose multi-section pages as a sequence of contrasting architectural chapters:
+- **`[editorial]` (3–5 collected dramatic acts, `~2200–3600px`):**
+  1. **Threshold (Full-bleed hero / poster):** `100svh` atmospheric plate or
+     monumental headline anchored to a live bottom horizon fact strip.
+  2. **Tactile centerpiece or balanced 2-col story:** domain-native object or
+     narrative spread (`5fr / 7fr`) on deep or contrasting ground—zero blank
+     right half.
+  3. **Tonal turn / Photo essay & monumental facts:** switch polarity
+     (`.chapter-paper` or `.on-dark` or `.band-chromatic`) for an asymmetric
+     photo diptych + giant unboxed numbers (`24` · `1,420` · `0`).
+  4. **Playbill / Poster schedule or clear entry options:** full-width bold
+     typographic schedule or tactile club cards—never Airtable filters or 3-col
+     `Monthly / Annual` pricing.
+  5. **Threshold closing (and intentional finale, if a footer fits):** invitation
+     card / decisive single CTA paired with closing architectural plate—omit
+     chrome if the piece ends cleanly on its own, or close with a deliberate
+     colophon aligned to the page's grid (one quiet demo line at the bottom if
+     applicable).
 
-1. **Opening plate (Hero / Live Instrument):** Asymmetric split or full-bleed
-   focal centerpiece with immediate 1-second hierarchy.
-2. **Compressed factual strip:** Hairline-ruled specification rail, live metrics
-   ledger, or numbered index — zero boxes, pure typographic precision.
-3. **Interactive proof or schematic band:** Live configurator, filterable matrix,
-   or annotated SVG system plate (`0.38fr / 0.62fr`).
-4. **Tonal climax / chapter break:** Full-bleed dark (`.on-dark`) or bold
-   chromatic chapter band (when justified by the visual world) hosting a
-   manifesto quote, flagship visual, or decisive comparison.
-5. **Structured detail / comparison:** Ruled table with `tabular-nums`, inline
-   sparklines, or editorial sidenote spread (`7fr / 3fr`).
-6. **Quiet, decisive closing:** Single focused action or colophon — never a
-   bloated four-column link farm unless the domain truly requires it.
+- **`[instrument]` (task-first operational flow):**
+  1. **Live operational surface above the fold:** primary instrument, active
+     ledger or workspace with compact `48–56px` command chrome.
+  2. **Compressed spec / KPI rail:** hairline-ruled metrics with `tabular-nums`
+     and zero box clutter.
+  3. **Interactive proof / configurator (`0.38fr / 0.62fr` or `280px / 1fr`):**
+     live controls paired directly with computed state or annotated SVG plate.
+  4. **Structured comparison / ruled ledger:** dense filterable rows, inline
+     sparklines and status badges (word + lightness, never hue alone).
+  5. **Focused footer / export bar:** clean primary action or token export.
 
-### Intentional tonal chapters
-
-Light pages do not have to stay pale top to bottom, and dark tools do not have
-to be uniformly black. Use **tonal shifts for narrative turns**:
-- Switch surface lightness (`--bg` → stepped `--surface` → deep `.on-dark` or
-  brand-chromatic plate) at genuine chapter boundaries: problem → system proof,
-  overview → flagship showcase, or editorial narrative → interactive studio.
-- Re-declare every dependent surface, ink, muted, border, and accent token
-  inside the alternate scope so contrast stays `>= 4.5:1` / `>= 3:1` everywhere.
-- Avoid random zebra-striping (`light / dark / light / dark` every section);
-  one or two high-conviction tonal chapters carry far more weight than five.
-- **Tonal transition asymmetry:** dark chapters on light pages feel comfortable, whereas abrupt full-width `#ffffff` slabs inside `dark-precision` tools cause visual flash. On dark instruments, prefer elevated dark slate (`oklch(21–28%)`) or framed muted paper (`oklch(86–91%)`), reserving full-width `.chapter-light` for deliberate daylight editorial turns.
-
----
-
-## 6. Materiality & craft finish (distinct from AI slop)
-
-Restraint does not mean sterile flatness, and richness does not mean neon
-ornament. Distinguish **cheap AI gloss** from **authentic materiality**:
-
-| Dimension | Cheap AI gloss (avoid) | Authentic craft finish (pursue) |
-|---|---|---|
-| **Dividers & grids** | Heavy grey drop-shadows around every box; thick colored left borders on rounded cards | Crisp `1px` hairline rules (`var(--border)`), calibrated scale ticks, subtle drafting/dot grids strictly inside technical schematics |
-| **Depth & shadow** | Colored neon glows (`box-shadow: 0 0 32px purple`), foggy single-layer grey blurs | Monotonic `oklch()` lightness steps (`--bg` → `--surface` → `--surface-2`) + physical two-layer shadow (tight contact occlusion + soft ambient penumbra) |
-| **Surface light** | Arbitrary two-stop purple/cyan hero washes | Directional top-edge `1px inset` specular highlight on dark hardware panels (`oklch(1 0 0 / 0.08)`), tactile uncoated paper warmth, or crisp architectural stone |
-| **Corner radii & buttons** | Default `12px` everywhere, mismatched nested curves, off-center button labels | Genre radii `0px` (Swiss) / `4–6px` (modular) / `12–16px` (tactile); concentricity (`R_outer = R_inner + pad`) matters at `R >= 12px`, `pad <= 16px`, not small `4–6px` corners with `24–36px` padding; two radius classes (`6px` header + `pill` hero) are valid. Button heights — dense desktop (`>= 1024px`): `34–38px` compact chrome/header, `36–40px` standard CTA, `48px` flagship hero CTA; touch widths (`<= 768px`): strictly `>= 44×44px` (never trigger blocking `review/small-target`); `padX/padY = 1.5–1.9×` |
-| **Micro-interactions** | Bouncy `scale(1.08)` hover jumps, floating animations on static cards, greyed-out hover text | Honest mechanical response: `1px` active press travel, crisp border/surface lightness shift (`±0.06–0.12` in OKLch `L`), instant stateful feedback |
-| **Data & graphics** | Floating decorative blobs, generic wavy dividers, emoji icons (`✨🚀`) | Information-bearing geometry: monoline `1.5–1.75px` SVG marks, calibrated gauges, filled Tufte charts, real localized photography |
-
----
-
-## 7. Escaping safe-SaaS gravity
-
-Left unguided, design generation gravitates toward a single lowest-common-
-denominator attractor: **white `#ffffff` canvas + slate grey text + teal/blue
-pill button + rounded shadow cards**. That palette is appropriate for a narrow
-slice of clean software, yet actively weakens dozens of stronger domains.
-
-Before accepting a pale white-and-blue canvas, test whether a stronger visual
-world from `library/directions.md` unlocks the subject better:
-
-- **Precision instruments, developer consoles, audio/video tools, pro telemetry:**
-  Test **`dark-precision`** — obsidian/anthracite chassis (`oklch(17%–26%)`),
-  1px hairline rules, monospace readouts, and a single high-visibility signal
-  accent (amber, signal red, acid lime, or ice cyan — never default indigo).
-- **Architecture, industrial objects, ateliers, stationery, craft goods:**
-  Test **`tactile-architectural`** — mineral limestone/stone canvas
-  (`oklch(93.5% 0.008 85)`), disciplined architectural grid, ink-deep typography,
-  and grounded material accents (brass, oxblood, forest, cobalt) distinct from
-  generic pastel-beige templates.
-- **Conferences, brand launches, design systems, bold editorial manifestos:**
-  Test **`chromatic-swiss`** — modular International Typographic grid where full-
-  bleed saturated brand chapters (cobalt, vermilion, ochre, forest) act as
-  structural architecture alongside monumental sans typography.
-- **Flagship hardware, automotive, optics, spatial product narratives:**
-  Test **`atmospheric-spatial`** — cinematic pacing, commanding full-bleed
-  product frames, restrained optical glass strictly over live imagery/canvas,
-  and deliberate typographic pauses.
-- **Art platforms, independent studios, experimental archives:**
-  Test **`brutalist-experimental`** — exposed `1.5–2px` full-ink rules, extreme
-  scale contrast, and unapologetic structural honesty.
-
-Choose white/light minimalism (`modern-minimal`, `editorial-monocle`,
-`human-approachable`, `tech-utility`) **only when it genuinely beats the bolder
-alternative for the brief** — never out of habit.
+### Through-line cohesion, tonal chapters & optional chrome
+- **One authored world, never a patchwork quilt:** commit `~65–80%` of the piece
+  to one unmistakable primary ground and material family (with subtle tonal
+  steps inside that family), stitched top-to-bottom by continuous vertical grid
+  axes and shared rule/type DNA. Use **at most 1–2 deliberate contrast pivots**
+  (`.on-dark`, `.chapter-paper`, `.band-chromatic`) at genuine narrative turns—
+  never stack 3–4 competing hue worlds edge-to-edge so sections feel like
+  separate mini-sites glued together.
+- **No afterthought header or footer (omit freely when unneeded):** not every
+  artifact needs a top nav bar or bottom footer—posters, focused interactive
+  pieces, single-screen tools and immersive galleries are often strongest
+  without them. Whenever a header or footer IS warranted, design it with the
+  same grid alignment, typographic conviction and material craft as the main
+  stage—never bolt on a boilerplate text-left / 4-tiny-links-right strip or a
+  cramped leftover 3-column text band.
+- Re-declare every dependent surface, ink, muted, border and accent token
+  inside each alternate scope (`>= 4.5:1` / `>= 3:1`).
+- **Tonal transition asymmetry:** dark chapters on light pages feel effortless;
+  inside `dark-precision` tools, avoid blinding full-width `#ffffff` slabs—use
+  elevated dark slate (`oklch(21–28%)`) or archival warm paper
+  (`oklch(88–92%)`) for deliberate editorial relief.
 
 ---
 
-## 8. Pre-ship art-director audit (on 1:1 PNGs)
+## 7. Materiality & escaping Slop 1.0 + Slop 2.0 gravity
 
-After `verify.mjs` confirms zero technical errors, inspect every rendered PNG
-with an art director's eye:
+Left unguided, layouts collapse into one of **two lowest-common-denominator
+attractors**: white `#fff` + blue pill SaaS cards (Slop 1.0) OR flat oatmeal
+beige `#F3F2EC` + white `1px` boxes + colored-italic serif + `200px` empty gaps
+(Sterile Slop 2.0).
 
-1. **1-second test:** Does one single focal anchor claim the eye immediately at
-   `1440×900` and `390×844`?
-2. **Logo-off test:** Hide the brand name — is the subject's visual world still
-   unmistakable?
-3. **Centerpiece check:** Is there at least one authentic, domain-specific
-   visual or interactive centerpiece that passes the swap-product test?
-4. **Scale & rhythm check:** Is there genuine display-to-body tension and varied
-   band grammar (no consecutive uniform card grids)?
-5. **Alignment & air check:** Do major sections lock onto shared vertical rails,
-   and does whitespace read as intentional structure rather than empty leftover?
-6. **Safe-SaaS check:** If the render looks merely "neat and polite," execute
-   one targeted creative-elevation pass (sharper typography scale, stronger
-   centerpiece, bolder tonal break, or tighter optical alignment) and re-run
-   `verify.mjs`.
-7. **Squint / blur test & Positive Space *(visual judgment, not auto-check)*:**
-   Squint at the 1:1 PNG — do three hierarchy masses separate cleanly, do
-   circles/squares balance in optical area, and do gaps hold clean shapes
-   (*Positive Space*/*Ma*)?
-8. **Light, polarity & irradiation optics *(visual judgment, not auto-check)*:**
-   Do shadows share one light angle with tinted penumbras (or crisp top rims on
-   dark), avoid dark-mode halation bloom, and obey double-contrast without
-   `1 + 1 = 3`?
+Before accepting either habit, test a committed world from
+`library/directions.md`:
+- **Hospitality, clubs, dining, bars, evening culture, heritage craft:**
+  `nocturnal-tactile` (deep walnut/charcoal, bottle-green baize, warm brass,
+  35mm tungsten photo series, rare `.chapter-paper` spread).
+- **Culture, exhibitions, studios, architecture, bold consumer brands:**
+  `editorial-cinema` (full-bleed photo-cinema, `64–128px+` poster type,
+  playbill schedules, strong chromatic/dark bands).
+- **Conferences, design systems, bold launches:** `chromatic-swiss` (full-bleed
+  saturated brand planes, exposed grid, zero shadows).
+- **Flagship hardware, automotive, optics, spatial software:**
+  `atmospheric-spatial` (dark cinema frames, restrained optical glass strictly
+  over live imagery, crisp `.chapter-light` spec turns).
+- **Precision consoles, audio/video tools, developer telemetry:**
+  `dark-precision` (obsidian `17%–26%` elevation, `1px` top specular rims,
+  amber/lime/red signal accent, tabular readouts).
+- **Architectural objects, ateliers, stationery:** `tactile-architectural`
+  (limestone ground, crisp `0–2px` geometry, espresso ink, balanced spreads).
+- **Indie art, experimental archives, manifestos:** `brutalist-experimental`
+  (full-ink `1.5–2px` rules, extreme scale, monospace body).
+
+Choose `modern-minimal`, `human-approachable`, `tech-utility` or
+`editorial-monocle` only when that exact restraint beats the bolder world for
+the brief.
+
+---
+
+## 8. Pre-ship art-director audit (`overview-1440.png` + `compositionProfile`)
+
+Inspect **`overview-1440.png`** (whole page at a glance), every 1:1 strip
+(`frame-1440-s*.png`, `frame-390-s*.png`) and `compositionProfile`
+(`whitespaceStats`, `sectionBackgrounds`, `images`) in `summary.json`:
+
+1. **Cold-Blood Test:** Place `frame-1440-s1.png` mentally next to Aesop, A24,
+   Stripe, Teenage Engineering or Pentagram. Does it pull you inside in 1
+   second? *(In `editorial`, "neat and tidy" = FAIL → recut.)*
+2. **Contact-Sheet Test (`overview-1440.png`):** At thumbnail scale, does the
+   whole site show deliberate pacing—full-bleed frames, dark/light/color turns,
+   shifting column rhythm and scale—or uniform filing drawers?
+3. **Dead-Void & Graphic-Mass Test (`overview-1440.png` + `whitespaceStats`):**
+   Zero `160–200px` blank flat gaps, zero one-legged `64ch` headers with empty
+   right halves, zero lonely floating hero columns beside tall widgets, and
+   collected length (`~2200–3600px` for focused landings) with confident mass.
+4. **Logo-Off, Widget-Off & Alien-Organ Test:** Hide logo + remove the main
+   widget—does the visual world still stand? Confirm zero alien SaaS organs in
+   `editorial` (no header theme toggle, `Showing N of N` filters, unasked
+   calculators, 3-col Monthly/Annual pricing, raw `<select>`, inline `(demo)`
+   stamps).
+5. **Photo-Greed & Tonal-Fidelity Test (`images` / `sectionBackgrounds` + `advisory: planned-chapter-missing`):**
+   In `editorial` with a generator, `>= 3` cohesive frames in one light, hero
+   image never trapped in a small box below fold, and every contrast chapter
+   promised in `tonalPlan` visibly delivered.
+6. **Squint & optics check:** Squint at 1:1 PNGs—do three hierarchy masses
+   separate cleanly, do shadows share one light angle (or crisp top rims on
+   dark) without dark-mode halation, and do borders avoid `1 + 1 = 3` stacking?

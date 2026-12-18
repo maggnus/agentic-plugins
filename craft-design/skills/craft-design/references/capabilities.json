@@ -11,10 +11,8 @@
   {
     "id": "library",
     "when": "Every new artifact",
-    "recommendation": "Search the catalog, inspect at most two entries, choose a suitable structure and reuse working assets. A template's appearance yields to the visual contract.",
-    "details": [
-      "references/conventions.md"
-    ],
+    "recommendation": "Search the catalog, inspect at most two entries, choose a suitable structure and reuse working assets. Split skills auto-deliver core sections (override via entrySections or batch-read extra sections with read --path skills/ID/sections/ --pick 01,02,...). A template's appearance yields to the visual contract.",
+    "details": [],
     "commands": []
   },
   {
@@ -96,10 +94,8 @@
   {
     "id": "inspection",
     "when": "Before delivery and after changing the final artifact",
-    "recommendation": "Run inspect.mjs at requested sizes and view every resulting PNG (including 1:1 strips for long pages). --fit enforces no scroll; --contract checks readiness/content/runtime; --mode desktop preserves narrow fixed artboards. shot.mjs only captures. Review findings require repair or resolution; advisory hints are non-blocking.",
-    "details": [
-      "references/inspection.md"
-    ],
+    "recommendation": "Run inspect.mjs at requested sizes and view every resulting PNG (including overview-1440.png and 1:1 strips for long pages). --fit enforces no scroll; --contract checks readiness/content/runtime; --mode desktop preserves narrow fixed artboards. shot.mjs only captures. Review findings require repair or resolution; advisory hints are non-blocking. Read references/inspection.md on demand when debugging verify failures or custom contracts.",
+    "details": [],
     "commands": [
       "inspect.mjs",
       "shot.mjs",
@@ -119,7 +115,7 @@
   {
     "id": "delivery",
     "when": "Completing a task or refining existing work",
-    "recommendation": "Keep scope, editability and content (use --mode refine for local revisions). Run verify.mjs at all affected widths together. Errors, token warnings and unresolved reviews block passed (advisory hints do not). Report counts from the latest source-bound results and view final PNGs.",
+    "recommendation": "Keep scope, editability and content (use --mode refine for local revisions). For multi-section pages, run verify.mjs --stage sketch (or --stage calibrate) early, then full verify.mjs at all affected widths together. Errors, token warnings and unresolved reviews block passed (advisory hints do not). Report counts from the latest source-bound results and view overview-1440.png plus every final PNG.",
     "details": [],
     "commands": [
       "craft-guide.mjs",

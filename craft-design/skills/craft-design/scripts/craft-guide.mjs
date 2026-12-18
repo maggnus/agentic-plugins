@@ -9,7 +9,11 @@ import { consumeInvocation, resolveGuidePath } from './guide-runtime.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const skillRoot = resolve(here, '..');
-export const PAGE_BYTES = 24000;
+export const PAGE_BYTES = 36000;
+export const VALID_REGIMES = ['editorial', 'instrument', 'publication'];
+const SPLIT_AUTO_ALL_BYTES = 32768;
+const PICK_BATCH_LIMIT_BYTES = 128000;
+const MOTION_OR_APP_SKILLS = new Set(['animate', 'emil-design-eng', 'webgl-experience', 'mobile-app', 'mobile-onboarding', 'web-prototype', 'design-system']);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const read = file => readFileSync(file, 'utf8');
 export const capabilities = JSON.parse(read(join(skillRoot, 'references/capabilities.json')));
@@ -96,18 +100,88 @@ export function searchCatalog(query, { includeSeeds = false } = {}) {
   const systems = [...rankedSystems, ...fallbackSystems].slice(0, 4);
   const rankedDirections = ranked.filter(r => r.row.kind === 'direction').map(r => r.row);
   const fallbackDirections = catalog().filter(r => r.kind === 'direction' && !rankedDirections.some(d => d.id === r.id));
-  const directions = [...rankedDirections, ...fallbackDirections].slice(0, 2);
+  const directions = [...rankedDirections, ...fallbackDirections];
   return { groups, ignored, unknown, complete: ranked.filter(r => r.covered === groups.length).length, rows: ranked.slice(0, 8).map(r => r.row), systems, directions };
 }
 
 const READABLE = /\.(md|css|html|json|txt|ya?ml|svg|js|mjs|ts|tsx)$/i;
-export function libraryResource(path, { root = join(skillRoot, 'library') } = {}) {
-  const label = String(path ?? '').replace(/^library\//, '');
+function normalizeSectionPrefix(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  return /^\d+$/.test(raw) ? raw.padStart(2, '0') : raw;
+}
+function matchSectionFile(files, rawToken) {
+  const token = String(rawToken ?? '').trim();
+  if (!token || token.includes('/') || token.includes('\\') || token.includes('..')) {
+    throw new Error(`Invalid section selector: "${rawToken}". Use numeric prefixes such as 01, 02, 05 or filenames inside sections/.`);
+  }
+  const normalized = normalizeSectionPrefix(token);
+  const exact = files.find(name => name === token || name === `${token}.md`);
+  if (exact) return exact;
+  return files.find(name => name.startsWith(`${normalized}-`) || name.startsWith(`${token}-`)) ?? null;
+}
+function listSectionPrefixes(files) {
+  return files.map(name => name.match(/^(\d+)-/)?.[1] ?? name);
+}
+export function libraryResource(path, { root = join(skillRoot, 'library'), referencesRoot = join(skillRoot, 'references'), pick = null } = {}) {
+  const raw = String(path ?? '');
+  if (!raw.trim() || isAbsolute(raw) || raw.split(/[\\/]/).includes('..')) {
+    throw new Error('read --path takes a path inside library/ or references/, such as skills/ID/, design-systems/ID/DESIGN.md, or references/inspection.md.');
+  }
+  if (raw === 'references' || raw.startsWith('references/')) {
+    if (pick !== null && pick !== undefined) {
+      throw new Error('read --pick is only supported for library/ section directories such as skills/ID/sections/.');
+    }
+    const rel = raw.startsWith('references/') ? raw.slice('references/'.length) : '';
+    if (!rel.trim() || rel.includes('\\') || rel.endsWith('/')) {
+      throw new Error('read --path references/... takes a canonical .md file inside references/, such as references/inspection.md.');
+    }
+    const refBase = realpathSync(referencesRoot);
+    let real;
+    try { real = realpathSync(join(refBase, rel)); } catch { throw new Error('No such reference file: ' + raw); }
+    if (real === refBase || !real.startsWith(refBase + sep)) throw new Error('Reference path resolves outside references/: ' + raw);
+    if (statSync(real).isDirectory()) throw new Error('read --path references/... takes a canonical .md file inside references/, such as references/inspection.md.');
+    if (!/\.md$/i.test(real)) throw new Error('Not a readable reference markdown file: ' + raw);
+    const pages = splitText(read(real));
+    const label = 'references/' + relative(refBase, real).replaceAll('\\', '/');
+    return { label, pages: pages.length ? pages : [''] };
+  }
+  const label = raw.replace(/^library\//, '');
   if (!label.trim() || isAbsolute(label) || label.split(/[\\/]/).includes('..')) throw new Error('read --path takes a path inside library/, such as skills/ID/ or design-systems/ID/DESIGN.md.');
   const base = realpathSync(root); let real;
   try { real = realpathSync(join(base, label)); } catch { throw new Error('No such library path: ' + label); }
   if (real === base) throw new Error('Search with catalog --query instead of listing the whole library.');
   if (!real.startsWith(base + sep)) throw new Error('Library path resolves outside library/: ' + label);
+  if (pick !== null && pick !== undefined) {
+    if (!statSync(real).isDirectory()) throw new Error('read --pick requires a directory path such as skills/ID/sections/.');
+    const tokens = (Array.isArray(pick) ? pick : String(pick).split(',')).map(s => String(s ?? '').trim()).filter(Boolean);
+    if (!tokens.length) throw new Error('read --pick requires a comma-separated list of section prefixes, e.g. --pick 01,02,05,15.');
+    const directFiles = [];
+    for (const name of readdirSync(real).sort()) {
+      let target; try { target = realpathSync(join(real, name)); } catch { continue; }
+      if (!target.startsWith(base + sep)) continue;
+      if (!statSync(target).isDirectory() && READABLE.test(name)) directFiles.push({ name, target, rel: relative(base, join(real, name)).replaceAll('\\', '/') });
+    }
+    const fileNames = directFiles.map(f => f.name);
+    const byName = new Map(directFiles.map(f => [f.name, f]));
+    const picked = [];
+    const seen = new Set();
+    if (tokens.length === 1 && tokens[0].toLowerCase() === 'all') {
+      for (const f of directFiles) { seen.add(f.name); picked.push(f); }
+    } else {
+      for (const tok of tokens) {
+        const hit = matchSectionFile(fileNames, tok);
+        if (!hit) {
+          throw new Error(`No file matching "${tok}" in ${label}. Available: ${listSectionPrefixes(fileNames).join(', ')}`);
+        }
+        if (!seen.has(hit)) { seen.add(hit); picked.push(byName.get(hit)); }
+      }
+    }
+    if (!picked.length) throw new Error(`No readable files in ${label}.`);
+    const combined = picked.map(f => `=== ${f.rel} ===\n${read(f.target).trimEnd()}\n`).join('\n');
+    const pages = Buffer.byteLength(combined) <= PICK_BATCH_LIMIT_BYTES ? [combined] : splitText(combined, PAGE_BYTES);
+    return { label, pages, picked: picked.map(f => f.rel) };
+  }
   if (statSync(real).isDirectory()) {
     const files = [], seen = new Set();
     const walk = dir => {
@@ -119,7 +193,7 @@ export function libraryResource(path, { root = join(skillRoot, 'library') } = {}
       }
     };
     walk(real);
-    return { label, pages: splitText(`Directory ${label}: ${files.length} readable file(s). Read one with read --path FILE --page N.\n` + files.join('\n') + '\n') };
+    return { label, pages: splitText(`Directory ${label}: ${files.length} readable file(s). Read one with read --path FILE --page N (or batch sections with read --path ${label.endsWith('/') ? label : label + '/'} --pick 01,02).\n` + files.join('\n') + '\n') };
   }
   if (real === join(base, 'catalog.tsv')) throw new Error('Search the catalog with catalog --query WORDS.');
   if (!READABLE.test(real)) throw new Error('Not a readable text resource: ' + label);
@@ -182,18 +256,163 @@ export function parseCraftRequires(md) {
   return out;
 }
 
-function craftFilesForEntry(row) {
+export function parseCoreSections(md) {
+  if (!md.startsWith('---\n') && !md.startsWith('---\r\n')) return [];
+  const end = md.indexOf('\n---', 4);
+  if (end < 0) return [];
+  const lines = md.slice(4, end).split(/\r?\n/);
+  const parents = [];
+  let inCraft = false, inCore = false, coreIndent = -1;
+  const out = [];
+  for (const line of lines) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const indent = line.search(/\S/);
+    const trimmed = line.trim();
+    if (inCore) {
+      if (indent > coreIndent && trimmed.startsWith('-')) {
+        const val = normalizeSectionPrefix(trimmed.slice(1).trim().replace(/\s+#.*$/, '').replace(/^['"]|['"]$/g, ''));
+        if (val) out.push(val);
+        continue;
+      }
+      if (indent <= coreIndent) inCore = false;
+    }
+    if (!trimmed.startsWith('-')) {
+      while (parents.length && parents[parents.length - 1].indent >= indent) parents.pop();
+      inCraft = parents.length > 0 && parents[parents.length - 1].key === 'craft';
+    }
+    if (trimmed === 'craft:') {
+      parents.push({ indent, key: 'craft' });
+      inCraft = true;
+      continue;
+    }
+    if (inCraft && trimmed.startsWith('core_sections:')) {
+      const rest = trimmed.slice('core_sections:'.length).trim();
+      const inlineMatch = rest.match(/^\[([\s\S]*)\](?:\s*#.*)?$/);
+      if (inlineMatch) {
+        return [...new Set(inlineMatch[1].split(',').map(s => normalizeSectionPrefix(s.trim().replace(/^['"]|['"]$/g, ''))).filter(Boolean))];
+      }
+      if (!rest || rest.startsWith('#')) {
+        inCore = true;
+        coreIndent = indent;
+      }
+      continue;
+    }
+    const keyMatch = trimmed.match(/^([A-Za-z0-9_-]+):\s*(?:[|>][-+]?)?$/);
+    if (keyMatch) {
+      parents.push({ indent, key: keyMatch[1] });
+      inCraft = keyMatch[1] === 'craft';
+    }
+  }
+  return [...new Set(out)];
+}
+
+export function sectionsForEntry(row, entrySections = undefined, { root = skillRoot } = {}) {
+  const entryDirRel = dirname(row.path);
+  const sectionsDir = join(root, entryDirRel, 'sections');
+  const hasSections = existsSync(sectionsDir) && statSync(sectionsDir).isDirectory();
+  if (!hasSections) {
+    if (entrySections !== undefined && entrySections !== null) {
+      if (entrySections !== 'all' && entrySections !== 'core') {
+        throw new Error(`entrySections is only supported for split skills with sections/ (${row.id} is delivered whole).`);
+      }
+    }
+    return [];
+  }
+  const files = readdirSync(sectionsDir).filter(n => n.endsWith('.md')).sort();
+  if (!files.length) return [];
+  const totalBytes = files.reduce((sum, name) => sum + statSync(join(sectionsDir, name)).size, 0);
+
+  if (entrySections === 'all') {
+    return files.map(name => `${entryDirRel}/sections/${name}`);
+  }
+  if (entrySections === undefined || entrySections === null) {
+    if (totalBytes <= SPLIT_AUTO_ALL_BYTES) {
+      return files.map(name => `${entryDirRel}/sections/${name}`);
+    }
+    const core = parseCoreSections(read(join(root, row.path)));
+    if (core.length) {
+      const picked = [], seen = new Set();
+      for (const prefix of core) {
+        const hit = matchSectionFile(files, prefix);
+        if (hit && !seen.has(hit)) { seen.add(hit); picked.push(`${entryDirRel}/sections/${hit}`); }
+      }
+      if (picked.length) return picked;
+    }
+    // Defensive fallback if a large split entry has no core_sections declared: never deliver an empty shell.
+    const picked = [];
+    let acc = 0;
+    for (const name of files) {
+      const sz = statSync(join(sectionsDir, name)).size;
+      if (picked.length && acc + sz > SPLIT_AUTO_ALL_BYTES) break;
+      picked.push(`${entryDirRel}/sections/${name}`);
+      acc += sz;
+    }
+    return picked;
+  }
+  if (entrySections === 'core') {
+    const core = parseCoreSections(read(join(root, row.path)));
+    if (!core.length) return sectionsForEntry(row, undefined, { root });
+    const picked = [], seen = new Set();
+    for (const prefix of core) {
+      const hit = matchSectionFile(files, prefix);
+      if (hit && !seen.has(hit)) { seen.add(hit); picked.push(`${entryDirRel}/sections/${hit}`); }
+    }
+    return picked;
+  }
+  if (Array.isArray(entrySections)) {
+    if (!entrySections.length) {
+      throw new Error('entrySections must be "core", "all", or a non-empty array of section prefixes (e.g. ["01","02","05","10"]).');
+    }
+    const picked = [], seen = new Set();
+    for (const tok of entrySections) {
+      if (typeof tok !== 'string' && typeof tok !== 'number') {
+        throw new Error('entrySections items must be section prefix strings such as "01" or "12".');
+      }
+      const hit = matchSectionFile(files, tok);
+      if (!hit) {
+        throw new Error(`Unknown section "${tok}" in ${entryDirRel}/sections/. Available: ${listSectionPrefixes(files).join(', ')}`);
+      }
+      if (!seen.has(hit)) { seen.add(hit); picked.push(`${entryDirRel}/sections/${hit}`); }
+    }
+    return picked;
+  }
+  throw new Error('entrySections must be "core", "all", or a non-empty array of section prefixes (e.g. ["01","02","05","10"]).');
+}
+
+function entryNeedsConventions(entryMd) {
+  const body = entryMd.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
+  const trimmed = body.replace(/^\n+/, '');
+  const hasAdaptation = /^> \*\*craft-design adaptation\b/.test(trimmed);
+  if (/\bcraft\s+(?:tools|media|brand|export|live-artifacts)\b|\$CRAFT_|\{\{project_id\}\}|<question-form>|Live Artifact|preview iframe|in-app Browser|injected DESIGN\.md/i.test(body)) {
+    return true;
+  }
+  return !hasAdaptation && /\bDESIGN\.md\b/.test(body);
+}
+
+function craftFilesForEntry(row, regime = null) {
   let names = (row.craft || '').split(',').map(s => s.trim()).filter(Boolean);
   if (!names.length) {
     try { names = parseCraftRequires(read(join(skillRoot, row.path))); } catch {}
   }
-  const existing = names.filter(n => existsSync(join(skillRoot, 'library/craft', n + '.md')));
-  const isEditorial = /\b(landing|editorial|brand|portfolio|blog|article|magazine|poster|brochure|print)\b/i
+  let existing = names.filter(n => existsSync(join(skillRoot, 'library/craft', n + '.md')));
+  if ((regime === 'editorial' || regime === 'publication') && !MOTION_OR_APP_SKILLS.has(row.id)) {
+    existing = existing.filter(n => n !== 'animation-discipline');
+  }
+  const inferredEditorial = /\b(landing|editorial|brand|portfolio|blog|article|magazine|poster|brochure|print)\b/i
     .test([row.id, row.mode, row.scenario, row.summary].join(' '));
-  const coreCraft = isEditorial
-    ? ['composition', 'typography', 'typography-hierarchy', 'typography-hierarchy-editorial', 'color', 'anti-ai-slop']
+  const isEditorial = regime === 'editorial' || regime === 'publication'
+    ? true
+    : regime === 'instrument'
+      ? false
+      : inferredEditorial;
+  const useEditorialHierarchy = isEditorial || existing.includes('typography-hierarchy-editorial');
+  const coreCraft = useEditorialHierarchy
+    ? ['composition', 'typography', 'typography-hierarchy-editorial', 'color', 'anti-ai-slop']
     : ['composition', 'typography', 'typography-hierarchy', 'color', 'anti-ai-slop'];
-  const finalNames = [...new Set([...coreCraft, ...existing])];
+  let finalNames = [...new Set([...coreCraft, ...existing])];
+  if (finalNames.includes('typography-hierarchy-editorial')) {
+    finalNames = finalNames.filter(n => n !== 'typography-hierarchy');
+  }
   return finalNames.map(name => 'library/craft/' + name + '.md');
 }
 
@@ -205,7 +424,7 @@ function capabilityMapText() {
     'Know every capability below; select only what the task needs.',
     capLines,
     '',
-    'For multi-section pages, build the first screen and run `verify.mjs FILE --state STATE --stage calibrate --width 1440,390` early, then build remaining sections and run full `verify.mjs`.',
+    'For multi-section pages, check layout rhythm early with `verify.mjs FILE --state STATE --stage sketch --width 1440` (or `--stage calibrate --width 1440,390`), then build remaining sections and run full `verify.mjs`.',
   ].join('\n');
 }
 
@@ -235,6 +454,7 @@ export function packSources(sources, limit = PAGE_BYTES) {
   const rawPages = [];
   let buf = '';
   let sourcesInBuf = [];
+  const minFill = Math.min(6000, Math.floor(limit / 4));
   for (const [source, text] of sources) {
     const header = `=== ${source} ===\n`;
     const headerBytes = Buffer.byteLength(header);
@@ -245,17 +465,11 @@ export function packSources(sources, limit = PAGE_BYTES) {
       sourcesInBuf.push(source);
       continue;
     }
-    if (Buffer.byteLength(block) <= limit) {
-      if (buf) rawPages.push({ source: sourcesInBuf.join('+'), body: buf });
-      buf = block;
-      sourcesInBuf = [source];
-      continue;
-    }
     let rest = text;
-    const minFill = Math.min(4000, Math.floor(limit / 4));
     if (buf) {
       const remaining = limit - Buffer.byteLength(buf + sep) - headerBytes;
-      const first = remaining >= minFill ? takeChunk(rest, remaining) : '';
+      const keepIntact = Buffer.byteLength(block) <= limit && remaining < minFill;
+      const first = !keepIntact && remaining >= minFill ? takeChunk(rest, remaining) : '';
       if (first) {
         buf += sep + header + first;
         sourcesInBuf.push(source);
@@ -301,6 +515,24 @@ function refineBriefingText() {
   ].join('\n');
 }
 
+function extractDirectionSection(directionsText, id) {
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const secMatch = directionsText.match(new RegExp(`^### [^\\n]*\`\\(id:\\s*${escaped}\\)\`[\\s\\S]*?(?=^### |^## |$)`, 'm'));
+  if (!secMatch) return null;
+  const compMatch = directionsText.match(/^## Compositional proportions[\s\S]*$/m);
+  return compMatch ? `${secMatch[0].trimEnd()}\n\n${compMatch[0].trimEnd()}\n` : `${secMatch[0].trimEnd()}\n`;
+}
+
+function readExtraSource(spec) {
+  if (spec.startsWith('library/directions.md#')) {
+    const id = spec.slice('library/directions.md#'.length);
+    const full = read(join(skillRoot, 'library/directions.md'));
+    const extracted = extractDirectionSection(full, id);
+    return extracted ?? full;
+  }
+  return read(join(skillRoot, spec));
+}
+
 export function curriculum(extra = [], { mode = 'full' } = {}) {
   if (mode === 'refine') {
     const refineSources = [['refine-briefing', refineBriefingText()]];
@@ -315,13 +547,12 @@ export function curriculum(extra = [], { mode = 'full' } = {}) {
     ['capability-map', capabilityMapText()],
     ['references/charter.md', read(join(skillRoot, 'references/charter.md'))],
     ['references/charter-craft.md', read(join(skillRoot, 'references/charter-craft.md'))],
-    ['references/visual-concepts.md', read(join(skillRoot, 'references/visual-concepts.md'))],
   ];
   const baseNames = new Set(baseSources.map(([name]) => name));
   const basePages = packSources(baseSources, PAGE_BYTES);
   const extraFiles = extra
     .filter((s, i, a) => a.indexOf(s) === i && !baseNames.has(s))
-    .map(p => [p, read(join(skillRoot, p))]);
+    .map(p => [p, readExtraSource(p)]);
   const detailPages = extraFiles.length ? packSources(extraFiles, PAGE_BYTES) : [];
   const pages = [...basePages, ...detailPages];
   return {
@@ -355,6 +586,11 @@ function save(path, state, initial = false) {
 
 export function validatePlan(plan) {
   if (!plan || !['direct', 'reference', 'generated'].includes(plan.visualPath)) throw new Error('visualPath must be direct, reference or generated.');
+  if (plan.regime !== undefined && plan.regime !== null) {
+    if (typeof plan.regime !== 'string' || !VALID_REGIMES.includes(plan.regime)) {
+      throw new Error(`regime must be ${VALID_REGIMES.join(', ')} (got ${JSON.stringify(plan.regime)}).`);
+    }
+  }
   for (const kind of ['generation', 'viewing']) {
     const v = plan.tools?.[kind];
     if (!v || !['available', 'unavailable', 'unknown'].includes(v.status) || typeof v.evidence !== 'string' || !v.evidence.trim()) {
@@ -410,6 +646,9 @@ export function validatePlan(plan) {
     throw new Error('visualContract.source must be project-brand, library-system, or custom-spec.');
   }
   const extra = capabilities.filter(c => normalizedCaps[c.id].choice === 'use').flatMap(c => c.details);
+  if (plan.visualPath !== 'direct' || (plan.regime === 'editorial' && plan.tools?.generation?.status === 'available')) {
+    extra.push('references/visual-concepts.md');
+  }
   if (vc.source === 'library-system') {
     const sysRow = catalog().find(r => r.kind === 'system' && r.id === vc.systemId);
     if (!sysRow) throw new Error(`visualContract.systemId must be a valid system id from catalog.tsv (got ${vc.systemId}).`);
@@ -435,12 +674,19 @@ export function validatePlan(plan) {
       throw new Error('visualContract.typography must specify chosen fonts supporting the target script (>= 12 chars).');
     }
     if (typeof vc.inspiredBy === 'string' && vc.inspiredBy.includes('directions.md') && existsSync(join(skillRoot, 'library/directions.md'))) {
-      extra.push('library/directions.md');
+      const frag = vc.inspiredBy.match(/directions\.md#([a-z0-9-]+)/i)?.[1];
+      if (frag && extractDirectionSection(read(join(skillRoot, 'library/directions.md')), frag)) {
+        extra.push(`library/directions.md#${frag}`);
+      } else {
+        extra.push('library/directions.md');
+      }
     }
   }
   if (normalizedCaps.library.choice === 'use') {
     const row = entry(plan.entryId);
-    extra.push(row.path, ...craftFilesForEntry(row));
+    const entryMd = read(join(skillRoot, row.path));
+    if (entryNeedsConventions(entryMd)) extra.push('references/conventions.md');
+    extra.push(row.path, ...sectionsForEntry(row, plan.entrySections), ...craftFilesForEntry(row, plan.regime ?? null));
   }
   return [...new Set(extra)];
 }
@@ -455,7 +701,7 @@ export function requireReady(path) {
 }
 
 function choosePrompt(path) {
-  return 'BASE COMPLETE. Before authoring: inspect actual tools and select the route. Save plan JSON: {"visualPath":"direct|reference|generated","reason":"why for this task","tools":{"generation":{"status":"available|unavailable|unknown","evidence":"observed tool or discovery result"},"viewing":{"status":"available|unavailable|unknown","evidence":"observed viewer"}},"visualContract":{"source":"library-system|project-brand|custom-spec",...},"entryId":"catalog id when using library","use":["library","tokens","inspection","preview"]}.\nvisualContract modes: library-system -> {"source":"library-system","systemId":"...","adaptation":"..."}; custom-spec -> {"source":"custom-spec","palette":"...","tonalPlan":"...","typography":"...","inspiredBy":"directions.md#... (optional)"}; project-brand -> {"source":"project-brand","brandSource":"..."}.\nIds: ' + capabilities.map(c => c.id).join(', ') + '\nSelect with ' + guideCommand('catalog', '--query', 'WORDS') + ' (ranked, also lists systems & directions), ' + guideCommand('entry', '--id', 'ID') + ' and ' + guideCommand('read', '--path', 'skills/ID/') + ' (or design-systems/ID/) to list files; read --path FILE --page N pages any listed text file. Then ' + guideCommand('decide', '--state', path, '--json', 'JSON') + ' (or --plan PLAN.json).';
+  return 'BASE COMPLETE. Before authoring: inspect actual tools and select the route. Save plan JSON: {"regime":"editorial|instrument|publication","visualPath":"generated|reference|direct","reason":"why for this task","tools":{"generation":{"status":"available|unavailable|unknown","evidence":"observed tool or discovery result"},"viewing":{"status":"available|unavailable|unknown","evidence":"observed viewer"}},"visualContract":{"source":"library-system|project-brand|custom-spec",...},"entryId":"catalog id when using library","entrySections":["01","02","05","10"],"use":["library","tokens","inspection","preview"]}.\nRegimes: editorial (brand/venue/culture/flagship — when image generation and viewing are available, consider visualPath:"generated" or a cohesive multi-shot photo series instead of defaulting to "direct"), instrument (dashboards/consoles/tools/design-systems — typically "direct"), publication (essays/reports/print). entrySections is optional for split entries (defaults to craft.core_sections or all if <=32KB; accepts prefix array, "core", or "all").\nvisualContract modes: library-system -> {"source":"library-system","systemId":"...","adaptation":"..."}; custom-spec -> {"source":"custom-spec","palette":"...","tonalPlan":"...","typography":"...","inspiredBy":"directions.md#... (optional)"}; project-brand -> {"source":"project-brand","brandSource":"..."}.\nIds: ' + capabilities.map(c => c.id).join(', ') + '\nSelect with ' + guideCommand('catalog', '--query', 'WORDS') + ' (ranked, also lists systems & all directions), ' + guideCommand('entry', '--id', 'ID') + ' and ' + guideCommand('read', '--path', 'skills/ID/') + ' (or design-systems/ID/; batch split sections with read --path skills/ID/sections/ --pick 01,02,05,15). Then ' + guideCommand('decide', '--state', path, '--json', 'JSON') + ' (or --plan PLAN.json).';
 }
 
 function readyOutput(state) {
@@ -465,9 +711,20 @@ function readyOutput(state) {
   const usesLibrary = state.plan?.capabilities?.library ? state.plan.capabilities.library.choice === 'use' : Boolean(state.plan?.use?.includes('library'));
   const row = usesLibrary && state.plan?.entryId ? entry(state.plan.entryId) : null;
   const folder = row && dirname(row.path).replace(/^library\//, '') + '/';
+  const secPrefix = row ? dirname(row.path) + '/sections/' : null;
+  const deliveredSecs = secPrefix ? (state.extra ?? []).filter(p => p.startsWith(secPrefix)).map(p => p.slice(secPrefix.length).match(/^(\d+)-/)?.[1] ?? p.slice(secPrefix.length)) : [];
+  const hasSectionsDir = row && existsSync(join(skillRoot, dirname(row.path), 'sections'));
   const sysId = state.plan?.visualContract?.source === 'library-system' ? state.plan.visualContract.systemId : null;
   const sysFiles = sysId ? ['DESIGN.md', 'tokens.css', 'USAGE.md'].filter(f => existsSync(join(skillRoot, `library/design-systems/${sysId}/${f}`))) : [];
-  return 'READY. Delivered and acknowledged: core briefing, capability map, and targeted detail packets' + (row ? `, plus ${row.path} and its craft files` : '') + (sysId ? `, plus design-system ${sysId} (${sysFiles.join(', ') || 'DESIGN.md, tokens.css'})` : '') + '. Route recorded. Not delivered automatically: ' + (row ? `the other files of ${folder} (sections, references, templates, examples)` : 'unselected library sections/examples') + (sysId ? '' : ' and external brand files') + '. Read those the task needs before authoring' + (row ? '; ' + guideCommand('read', '--path', folder) + ' lists the entry files' : '') + '. Build within scope, then use verify.mjs with this state.';
+  return 'READY. Delivered and acknowledged: core briefing, capability map, and targeted detail packets' + (row ? `, plus ${row.path}${deliveredSecs.length ? ` (sections: ${deliveredSecs.join(', ')})` : ''} and its craft files` : '') + (sysId ? `, plus design-system ${sysId} (${sysFiles.join(', ') || 'DESIGN.md, tokens.css'})` : '') + '. Route recorded. Not delivered automatically: ' + (row ? `the other files of ${folder} (remaining sections, references, templates, examples)` : 'unselected library sections/examples') + (sysId ? '' : ' and external brand files') + '. Read those the task needs before authoring' + (row ? '; ' + guideCommand('read', '--path', folder) + ' lists the entry files' + (hasSectionsDir ? ' (or batch extra sections with ' + guideCommand('read', '--path', folder + 'sections/', '--pick', '01,02') + ')' : '') : '') + '. Build within scope, then use verify.mjs with this state.';
+}
+
+const formatCatalogRow = r => `${r.kind} ${r.id} ${[r.mode, r.platform, r.scenario].filter(Boolean).join('/')}: ${r.kind === 'direction' ? r.summary : r.summary.slice(0, 180)}`;
+
+function formatAllDirections() {
+  const dirs = catalog().filter(r => r.kind === 'direction');
+  if (!dirs.length) return '';
+  return 'Directions (all available — use in visualContract.inspiredBy):\n' + dirs.map(formatCatalogRow).join('\n');
 }
 
 function formatCatalog(query, includeSeeds = false) {
@@ -476,10 +733,9 @@ function formatCatalog(query, includeSeeds = false) {
     throw new Error('No searchable word in the query' + (result.unknown.length ? ' (unmapped: ' + result.unknown.join(', ') + ')' : '') + '. Use English catalog words such as landing, dashboard, mobile, onboarding, poster, report, or an id.');
   }
   const note = [result.ignored.length ? 'ignored: ' + result.ignored.join(', ') : '', result.unknown.length ? 'unmapped: ' + result.unknown.join(', ') : ''].filter(Boolean).join('; ');
-  const formatRow = r => `${r.kind} ${r.id} ${[r.mode, r.platform, r.scenario].filter(Boolean).join('/')}: ${r.summary.slice(0, 180)}`;
-  const sysSection = result.systems?.length ? '\n\nDesign systems (use in visualContract.systemId):\n' + result.systems.map(formatRow).join('\n') : '';
-  const dirSection = result.directions?.length ? '\n\nDirections (use in visualContract.inspiredBy):\n' + result.directions.map(formatRow).join('\n') : '';
-  return `Catalog matches for ${result.groups.map(g => g.join('/')).join(' + ')}${note ? ' (' + note + ')' : ''}. ${result.complete ? Math.min(result.complete, 8) + ' shown match every word.' : 'No entry matches every word; partial matches, best first.'}\n` + (result.rows.map(formatRow).join('\n') || 'No matching entry.') + sysSection + dirSection + `\n\nPreview a skill: ${guideCommand('entry', '--id', 'ID')}. List an entry's or system's files: ${guideCommand('read', '--path', 'skills/ID/')} or design-systems/ID/.`;
+  const sysSection = result.systems?.length ? '\n\nDesign systems (use in visualContract.systemId):\n' + result.systems.map(formatCatalogRow).join('\n') : '';
+  const dirSection = result.directions?.length ? '\n\nDirections (all available — use in visualContract.inspiredBy):\n' + result.directions.map(formatCatalogRow).join('\n') : '';
+  return `Catalog matches for ${result.groups.map(g => g.join('/')).join(' + ')}${note ? ' (' + note + ')' : ''}. ${result.complete ? Math.min(result.complete, 8) + ' shown match every word.' : 'No entry matches every word; partial matches, best first.'}\n` + (result.rows.map(formatCatalogRow).join('\n') || 'No matching entry.') + sysSection + dirSection + `\n\nPreview a skill: ${guideCommand('entry', '--id', 'ID')}. List an entry's or system's files: ${guideCommand('read', '--path', 'skills/ID/')} or design-systems/ID/.`;
 }
 
 export function main(argv) {
@@ -488,7 +744,7 @@ export function main(argv) {
   const has = flag => { const i = args.indexOf(flag); if (i < 0) return false; args.splice(i, 1); return true; };
 
   if (command === '--help' || !command) {
-    return console.log('craft-guide.mjs begin --state FILE [--query WORDS] [--mode full|refine]\ncraft-guide.mjs decide --state FILE (--json JSON | --plan PLAN.json)\ncraft-guide.mjs next|status --state FILE [--receipt TOKEN]\ncraft-guide.mjs catalog --query WORDS [--include-seeds] | entry --id ID [--page N] | read --path LIBRARY_PATH [--page N]');
+    return console.log('craft-guide.mjs begin --state FILE [--query WORDS] [--mode full|refine]\ncraft-guide.mjs decide --state FILE (--json JSON | --plan PLAN.json)\ncraft-guide.mjs next|status --state FILE [--receipt TOKEN]\ncraft-guide.mjs catalog --query WORDS [--include-seeds] | entry --id ID [--page N] | read --path LIBRARY_PATH [--pick 01,02,...] [--page N]');
   }
   if (command === 'catalog') {
     const query = take('--query'), includeSeeds = has('--include-seeds');
@@ -497,18 +753,23 @@ export function main(argv) {
     return;
   }
   if (command === 'entry') {
-    const id = take('--id'), number = Number(take('--page') || 1), row = entry(id), pages = splitText(read(join(skillRoot, row.path)));
+    const id = take('--id'), number = Number(take('--page') || 1), row = entry(id), md = read(join(skillRoot, row.path)), pages = splitText(md);
     if (args.length || !Number.isInteger(number) || number < 1 || number > pages.length) throw new Error('entry --id ID --page N');
     const folder = dirname(row.path).replace(/^library\//, '') + '/', split = existsSync(join(skillRoot, dirname(row.path), 'sections'));
-    console.log(`${row.path} ${number}/${pages.length}\n${pages[number - 1]}\nCandidate preview. decide delivers only this ENTRY.md and its catalog craft files.${split ? ' This ENTRY.md is an index; its content is in sections/.' : ''} Sections, references, templates, examples and design-system files are not delivered automatically: read those the task needs. ${guideCommand('read', '--path', folder)} lists them.`);
+    const coreSec = split ? parseCoreSections(md) : [];
+    const splitNote = split
+      ? ` This ENTRY.md is a split index; decide auto-delivers ${coreSec.length ? `core sections (${coreSec.join(', ')})` : 'its sections'} (override with entrySections in decide --json, or batch-read extra sections with ${guideCommand('read', '--path', folder + 'sections/', '--pick', '01,02')}).`
+      : '';
+    console.log(`${row.path} ${number}/${pages.length}\n${pages[number - 1]}\nCandidate preview. decide delivers this ENTRY.md${split ? ', its auto-selected sections' : ''} and its catalog craft files.${splitNote} Other references, templates, examples and design-system files are not delivered automatically: read those the task needs. ${guideCommand('read', '--path', folder)} lists them.`);
     return;
   }
   if (command === 'read') {
-    const target = take('--path'), number = Number(take('--page') || 1);
-    if (!target || args.length) throw new Error('read --path LIBRARY_PATH [--page N]');
-    const { label, pages } = libraryResource(target);
-    if (!Number.isInteger(number) || number < 1 || number > pages.length) throw new Error(`read --path ${label} --page 1..${pages.length}`);
-    console.log(`LIBRARY ${label} ${number}/${pages.length}\n${pages[number - 1]}\nEND PAGE ${number}/${pages.length}. ${number < pages.length ? 'Next page: ' + guideCommand('read', '--path', label, '--page', number + 1) : 'End of resource.'}`);
+    const target = take('--path'), pickRaw = take('--pick'), number = Number(take('--page') || 1);
+    if (!target || args.length) throw new Error('read --path LIBRARY_PATH [--pick 01,02,...] [--page N]');
+    const { label, pages } = libraryResource(target, { pick: pickRaw });
+    if (!Number.isInteger(number) || number < 1 || number > pages.length) throw new Error(`read --path ${label}${pickRaw ? ' --pick ' + pickRaw : ''} --page 1..${pages.length}`);
+    const nextArgs = ['read', '--path', label, ...(pickRaw ? ['--pick', pickRaw] : []), '--page', number + 1];
+    console.log(`LIBRARY ${label}${pickRaw ? ' [pick=' + pickRaw + ']' : ''} ${number}/${pages.length}\n${pages[number - 1]}\nEND PAGE ${number}/${pages.length}. ${number < pages.length ? 'Next page: ' + guideCommand(...nextArgs) : 'End of resource.'}`);
     return;
   }
 
@@ -588,6 +849,7 @@ export function main(argv) {
       if (state.phase !== 'choose' || state.acknowledged !== guide.baseCount) throw new Error('Finish base instructions before choosing the route.');
       if (!!planFile === !!inlinePlan) throw new Error('Provide either --plan FILE or --json JSON with visualPath, reason, tools, capabilities or use, and entryId when using the library.');
       const plan = JSON.parse(inlinePlan ?? read(resolveGuidePath(process.cwd(), planFile)));
+      if (plan && typeof plan === 'object' && plan.regime === undefined) plan.regime = null;
       const extra = validatePlan(plan);
       state.plan = plan; state.extra = extra;
       guide = curriculum(extra); state.edition = guide.edition;
@@ -620,8 +882,13 @@ export function main(argv) {
     const p = guide.pages[state.acknowledged];
     console.log(`CRAFT GUIDE ${state.acknowledged + 1}/${guide.pages.length} | ${p.source} ${p.part}/${p.total}\n${p.body}\nEND PACKET. Receipt: ${state.pending}\nNext: ${guideCommand('next', '--state', path, '--receipt', state.pending)}\nOne packet per tool call; retain the whole output (at least 4500 output tokens).`);
   } else if (state.phase === 'choose') {
+    let directionsShown = false;
     if (state.beginQuery) {
-      try { console.log(formatCatalog(state.beginQuery) + '\n'); } catch (err) { console.log('Catalog note: ' + err.message + '\n'); }
+      try { console.log(formatCatalog(state.beginQuery) + '\n'); directionsShown = true; } catch (err) { console.log('Catalog note: ' + err.message + '\n'); }
+    }
+    if (!directionsShown) {
+      const dirsText = formatAllDirections();
+      if (dirsText) console.log(dirsText + '\n');
     }
     console.log(choosePrompt(path));
   } else if (state.phase === 'cancelled') {

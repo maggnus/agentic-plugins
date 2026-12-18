@@ -15,7 +15,7 @@
 // and catalog.tsv.
 
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -315,6 +315,134 @@ export function applyCraftRequiresOverride(entryText, extras) {
   return `---${nl}${lines.join(nl)}${nl}---${fmMatch[2]}${body}`;
 }
 
+const normalizeSectionPrefix = value => {
+  const raw = oneLine(value);
+  if (!raw) return '';
+  return /^\d+$/.test(raw) ? raw.padStart(2, '0') : raw;
+};
+
+export function applyEntryOverlay(entryText, overlayText) {
+  const cleanOverlay = String(overlayText ?? '').trim();
+  if (!cleanOverlay) return entryText;
+  const { front, body } = splitFrontmatter(entryText);
+  const trimmedBody = body.replace(/^\n+/, '');
+  if (trimmedBody === cleanOverlay || trimmedBody.startsWith(cleanOverlay + '\n\n') || trimmedBody.startsWith(cleanOverlay + '\n')) {
+    return entryText;
+  }
+  const existingMatch = trimmedBody.match(/^(> \*\*craft-design adaptation[^\n]*(?:\n>[^\n]*)*)\n*/);
+  const rest = existingMatch ? trimmedBody.slice(existingMatch[0].length) : trimmedBody;
+  return front + '\n' + cleanOverlay + '\n\n' + rest;
+}
+
+export function applyCoreSectionsOverride(entryText, sections) {
+  const normalized = [...new Set(list(sections).map(normalizeSectionPrefix).filter(Boolean))];
+  if (!normalized.length) return entryText;
+  const fmMatch = entryText.match(/^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/);
+  if (!fmMatch) return entryText;
+
+  const nl = entryText.includes('\r\n') ? '\r\n' : '\n';
+  const lines = fmMatch[1].split(/\r?\n/);
+  const body = entryText.slice(fmMatch[0].length);
+  const indentOf = line => line.match(/^ */)[0].length;
+  const isBlankOrComment = line => /^\s*(#.*)?$/.test(line);
+  const formattedList = `[${normalized.map(s => JSON.stringify(s)).join(', ')}]`;
+
+  let topStart = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^(?:craft|od):\s*(?:#.*)?$/.test(lines[i])) {
+      topStart = i;
+      break;
+    }
+  }
+  if (topStart === -1) {
+    lines.push('craft:', `  core_sections: ${formattedList}`);
+    return `---${nl}${lines.join(nl)}${nl}---${fmMatch[2]}${body}`;
+  }
+
+  let topEnd = lines.length;
+  for (let i = topStart + 1; i < lines.length; i++) {
+    if (isBlankOrComment(lines[i])) continue;
+    if (indentOf(lines[i]) === 0) {
+      topEnd = i;
+      break;
+    }
+  }
+  let topInsertAt = topEnd;
+  while (topInsertAt > topStart + 1 && lines[topInsertAt - 1].trim() === '') topInsertAt--;
+
+  let childIndent = 2;
+  for (let i = topStart + 1; i < topEnd; i++) {
+    if (!isBlankOrComment(lines[i])) {
+      childIndent = indentOf(lines[i]);
+      break;
+    }
+  }
+  const pad = ' '.repeat(childIndent);
+
+  let csLine = -1;
+  for (let i = topStart + 1; i < topEnd; i++) {
+    if (isBlankOrComment(lines[i])) continue;
+    if (indentOf(lines[i]) === childIndent && /^core_sections:\s*/.test(lines[i].trim())) {
+      csLine = i;
+      break;
+    }
+  }
+
+  if (csLine === -1) {
+    lines.splice(topInsertAt, 0, `${pad}core_sections: ${formattedList}`);
+    return `---${nl}${lines.join(nl)}${nl}---${fmMatch[2]}${body}`;
+  }
+
+  const afterKey = lines[csLine].trim().slice('core_sections:'.length).trim();
+  let blockEnd = csLine + 1;
+  let existing = [];
+  const inlineMatch = afterKey.match(/^\[([\s\S]*)\](\s*#.*)?$/);
+  if (inlineMatch) {
+    existing = inlineMatch[1]
+      .split(',')
+      .map(s => normalizeSectionPrefix(s.trim().replace(/^['"]|['"]$/g, '')))
+      .filter(Boolean);
+  } else if (afterKey === '' || afterKey.startsWith('#')) {
+    for (let i = csLine + 1; i < topEnd; i++) {
+      if (isBlankOrComment(lines[i])) { blockEnd = i + 1; continue; }
+      if (indentOf(lines[i]) <= childIndent) break;
+      blockEnd = i + 1;
+      const trimmed = lines[i].trim();
+      if (trimmed.startsWith('-')) {
+        const val = normalizeSectionPrefix(trimmed.slice(1).trim().replace(/\s+#.*$/, '').replace(/^['"]|['"]$/g, ''));
+        if (val) existing.push(val);
+      }
+    }
+  }
+  if (JSON.stringify(existing) === JSON.stringify(normalized)) return entryText;
+  lines.splice(csLine, blockEnd - csLine, `${pad}core_sections: ${formattedList}`);
+  return `---${nl}${lines.join(nl)}${nl}---${fmMatch[2]}${body}`;
+}
+
+export function unsplitEntry(dir, entryText, thresholdBytes = config.splitThresholdBytes) {
+  const sectionsDir = join(dir, 'sections');
+  if (!existsSync(sectionsDir) || !statSync(sectionsDir).isDirectory()) return entryText;
+  const markerMatch = entryText.match(/\n*## Sections\n\nThis entry was split by craft-design[\s\S]*$/);
+  if (!markerMatch) return entryText;
+  const tail = markerMatch[0];
+  const links = [...tail.matchAll(/\]\((sections\/[^)]+)\)/g)].map(m => m[1]);
+  if (!links.length) return entryText;
+  const actualFiles = readdirSync(sectionsDir).filter(n => !n.startsWith('.')).sort();
+  const linkedNames = links.map(l => basename(l)).sort();
+  if (JSON.stringify(actualFiles) !== JSON.stringify(linkedNames)) return entryText;
+  const parts = [];
+  for (const rel of links) {
+    const abs = join(dir, rel);
+    if (!existsSync(abs)) return entryText;
+    parts.push(readFileSync(abs, 'utf8').trimEnd());
+  }
+  const preamble = entryText.slice(0, markerMatch.index).trimEnd();
+  const merged = `${preamble}\n\n${parts.join('\n\n')}\n`;
+  if (Buffer.byteLength(merged) > thresholdBytes) return entryText;
+  rmSync(sectionsDir, { recursive: true, force: true });
+  return merged;
+}
+
 // ---------------------------------------------------------------- post-checks
 
 export function assertRebranded(root) {
@@ -447,6 +575,45 @@ export function assertCleanLibrary(root) {
         if (!catReq.has(c)) issues.push(`catalog.tsv skill ${skillId} missing required craft override: ${c}`);
       }
     }
+    for (const [skillId, rawSections] of Object.entries(config.coreSections ?? {})) {
+      const expected = [...new Set(list(rawSections).map(normalizeSectionPrefix).filter(Boolean))];
+      const entryPath = join(root, 'skills', skillId, 'ENTRY.md');
+      if (!existsSync(entryPath)) {
+        issues.push(`sync.config.json coreSections.${skillId}: missing skills/${skillId}/ENTRY.md`);
+        continue;
+      }
+      const { meta } = splitFrontmatter(readFileSync(entryPath, 'utf8'));
+      const metaBlock = meta.craft ?? meta.od ?? {};
+      const actual = new Set(list(metaBlock.core_sections).map(normalizeSectionPrefix).filter(Boolean));
+      for (const prefix of expected) {
+        if (!actual.has(prefix)) issues.push(`skills/${skillId}/ENTRY.md missing core_sections prefix: ${prefix}`);
+      }
+      const secDir = join(root, 'skills', skillId, 'sections');
+      if (existsSync(secDir) && statSync(secDir).isDirectory()) {
+        const secFiles = readdirSync(secDir).filter(n => n.endsWith('.md')).sort();
+        for (const prefix of expected) {
+          const hit = secFiles.some(n => n === prefix || n === `${prefix}.md` || n.startsWith(`${prefix}-`));
+          if (!hit) issues.push(`skills/${skillId}/sections/ has no file matching core_sections prefix: ${prefix}`);
+        }
+      }
+    }
+    const skillsDir = join(root, 'skills');
+    if (existsSync(skillsDir)) {
+      for (const skillId of readdirSync(skillsDir).sort()) {
+        const secDir = join(skillsDir, skillId, 'sections');
+        const entryPath = join(skillsDir, skillId, 'ENTRY.md');
+        if (!existsSync(secDir) || !statSync(secDir).isDirectory() || !existsSync(entryPath)) continue;
+        const entryText = readFileSync(entryPath, 'utf8');
+        const markerMatch = entryText.match(/\n*## Sections\n\nThis entry was split by craft-design[\s\S]*$/);
+        if (!markerMatch) continue;
+        const secFiles = readdirSync(secDir).filter(n => n.endsWith('.md'));
+        const preambleBytes = Buffer.byteLength(entryText.slice(0, markerMatch.index).trimEnd());
+        const secBytes = secFiles.reduce((sum, n) => sum + statSync(join(secDir, n)).size, 0);
+        if (preambleBytes + secBytes <= config.splitThresholdBytes) {
+          issues.push(`skills/${skillId} is split into sections/ (${preambleBytes + secBytes} B <= splitThresholdBytes ${config.splitThresholdBytes}); run --rebuild-catalog to merge`);
+        }
+      }
+    }
   }
 
   if (issues.length) {
@@ -536,7 +703,7 @@ function buildSkillCatalogRow(id, entryPath, craftDir, upstreamEntryRel = '') {
 
 const CATALOG_HEADER = ['kind', 'id', 'mode', 'platform', 'scenario', 'design_system', 'craft', 'path', 'summary'];
 
-export function rebuildCatalog(root = libraryRoot) {
+export function rebuildCatalog(root = libraryRoot, { overlaysDir = overlaysRoot, splitThresholdBytes = config.splitThresholdBytes } = {}) {
   const craftDir = join(root, 'craft');
   const skillsDir = join(root, 'skills');
   const dsDir = join(root, 'design-systems');
@@ -556,14 +723,24 @@ export function rebuildCatalog(root = libraryRoot) {
   const rows = [];
 
   for (const id of readdirSync(skillsDir).sort()) {
-    const entryPath = join(skillsDir, id, 'ENTRY.md');
+    const skillDir = join(skillsDir, id);
+    const entryPath = join(skillDir, 'ENTRY.md');
     if (!existsSync(entryPath)) continue;
+    const original = readFileSync(entryPath, 'utf8');
+    let updated = unsplitEntry(skillDir, original, splitThresholdBytes);
+    const overlay = overlaysDir ? join(overlaysDir, `${id}.md`) : null;
+    if (overlay && existsSync(overlay)) {
+      updated = applyEntryOverlay(updated, readFileSync(overlay, 'utf8'));
+    }
     const overrides = config.craftRequiresOverrides?.[id];
     if (overrides?.length) {
-      const original = readFileSync(entryPath, 'utf8');
-      const updated = applyCraftRequiresOverride(original, overrides);
-      if (updated !== original) writeFileSync(entryPath, updated);
+      updated = applyCraftRequiresOverride(updated, overrides);
     }
+    const coreSecs = config.coreSections?.[id];
+    if (coreSecs?.length) {
+      updated = applyCoreSectionsOverride(updated, coreSecs);
+    }
+    if (updated !== original) writeFileSync(entryPath, updated);
     rows.push(buildSkillCatalogRow(id, entryPath, craftDir, entryMap.get(id) ?? ''));
   }
   rows.push(...buildCraftCatalogRows(craftDir));
@@ -681,11 +858,11 @@ export function syncFromUpstream(upstreamRoot) {
       let text = readFileSync(entryPath, 'utf8');
       const overlay = join(overlaysRoot, `${id}.md`);
       if (existsSync(overlay)) {
-        const { front, body } = splitFrontmatter(text);
-        text = front + '\n' + readFileSync(overlay, 'utf8').trimEnd() + '\n\n' + body.replace(/^\n+/, '');
+        text = applyEntryOverlay(text, readFileSync(overlay, 'utf8'));
       }
       text = rebrandText(text, `skills/${id}/ENTRY.md`);
       text = applyCraftRequiresOverride(text, config.craftRequiresOverrides?.[id]);
+      text = applyCoreSectionsOverride(text, config.coreSections?.[id]);
       if (Buffer.byteLength(text) > config.splitThresholdBytes) text = splitEntry(target, text);
       writeFileSync(entryPath, text);
       downscaleImages(target, warnings);
@@ -793,7 +970,8 @@ export function syncFromUpstream(upstreamRoot) {
 
 // ---------------------------------------------------------------- CLI entry
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const realpathOrResolve = p => { try { return realpathSync(p); } catch { return resolve(p); } };
+if (process.argv[1] && realpathOrResolve(resolve(process.argv[1])) === realpathOrResolve(fileURLToPath(import.meta.url))) {
   const arg = process.argv[2];
   try {
     if (arg === '--check') {

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { requireReady } from './craft-guide.mjs';
 import { launchBrowser, sha256, exitClean, computeSourceDigest } from './cdp.mjs';
 import { runTokensCheck } from './tokens.mjs';
-import { parseShotArgs, runShot } from './shot.mjs';
+import { parseShotArgs, runShot, renderOverviewSheet } from './shot.mjs';
 
 const hash = bytes => sha256(bytes);
 const quote = value => "'" + String(value).replaceAll("'", "'\"'\"'") + "'";
@@ -33,10 +33,12 @@ const repairs = {
   'cramped-uppercase': 'Add at least 0.04em (>= 0.3px) letter-spacing to small uppercase labels.',
   'card-grid-monotony': 'Break up consecutive uniform card grids with tables, asymmetric splits, lists, or interactive blocks.',
   'hover-contrast-loss': 'Preserve >= 3:1 (ideally >= 4.5:1) text contrast in :hover styles.',
-  'canvas-bleed-through': 'Keep nested regions inside --surface cards transparent with 1px solid var(--border) dividers, or use a subtle --surface-2 (L_bg <= L_surface2 <= L_surface).',
-  'weak-surface-separation': 'Separate --bg, --surface, and --surface-2 in oklch() with monotonic lightness (or add a crisp structural border and two-layer shadow).',
-  'sunken-inner-surface': 'Keep nested regions inside elevated --surface cards transparent with 1px solid var(--border) dividers, or use a subtle --surface-2 that is never darker than --bg (L_bg <= L_surface2 <= L_surface).',
+  'canvas-bleed-through': 'Prefer open unboxed layout (whitespace, typography, subtle horizontal rules, or contrasting full-bleed bands); if nesting inside a --surface panel, keep inner regions transparent or use a subtle tonal step --surface-2.',
+  'weak-surface-separation': 'Use whitespace, typographic hierarchy, or clear tonal contrast (such as an inverse chapter or distinct OKLab lightness step) instead of near-identical stacked fills; add a crisp hairline or layered shadow only where containment is genuinely needed.',
+  'sunken-inner-surface': 'Prefer open unboxed spacing or transparent inner groupings inside elevated regions; if a secondary surface is needed, keep its lightness between --bg and --surface or use an intentional tinted/contrasting band.',
   'competing-solid-actions': 'Keep at most ONE solid high-contrast button per action group (including --danger); render secondary and destructive actions beside a primary CTA as quiet outlined/transparent buttons.',
+  'svg-colors': 'Decorative inline SVG colors are advisory; verify palette harmony visually or bind UI icon fills/strokes to currentColor or var(--...).',
+  'planned-chapter-missing': 'Implement the contrasting chapter promised in visualContract.tonalPlan/palette (e.g., a full-bleed .on-dark or .band-chromatic section) or explicitly note why it was dropped.',
   'primitive-svg': 'Enrich large diagrams and charts with reference grids, varied stroke weights, material hatching or tolerance bands, and dimension/value callouts (>= 12 SVG primitives) and keep screen <text> >= 10px.',
   'internal-horizontal-scroll': 'Reflow wide content, tables, or grids into stacked cards/rows on mobile (<= 768px) instead of relying on internal horizontal scroll.',
   'svg-label-overlap': 'Reposition or stagger overlapping SVG <text> labels so their bounding boxes have clear separation.',
@@ -141,7 +143,7 @@ function parseVerifyContext(argv) {
   let stage = 'full';
   if (stageIndex >= 0) {
     stage = args[stageIndex + 1];
-    if (!['calibrate', 'full'].includes(stage)) throw new Error('Invalid --stage; expected calibrate or full.');
+    if (!['calibrate', 'sketch', 'full'].includes(stage)) throw new Error('Invalid --stage; expected calibrate, sketch or full.');
     args.splice(stageIndex, 2);
   }
 
@@ -194,7 +196,7 @@ function parseVerifyContext(argv) {
 
   const startedAtMs = Date.now();
   const rawKey = basename(source, extname(source)).replace(/[^\w.]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'artifact';
-  const safeKey = rawKey + (suffix ? '-' + hash(suffix).slice(0, 6) : '') + (stage === 'calibrate' ? '-calibrate' : '');
+  const safeKey = rawKey + (suffix ? '-' + hash(suffix).slice(0, 6) : '') + (stage !== 'full' ? `-${stage}` : '');
   const verifyRoot = join(dirname(statePath), '.craft-verification');
   mkdirSync(verifyRoot, { recursive: true });
   const directory = mkdtempSync(join(verifyRoot, safeKey + '--'));
@@ -261,6 +263,96 @@ function mergeDiscoveredStates(reportsByWidth) {
   return { hasDarkTheme, tabs: [...tabsMap.values()] };
 }
 
+function isAdvisoryTokenFinding(f) {
+  return f?.severity === 'advisory' || f?.code === 'svg-colors';
+}
+
+function buildCompositionProfile(reportsByWidth, frames, guideState) {
+  const desktopFrame = frames.find(f => f.width === 1440) ?? frames.find(f => f.width >= 768) ?? frames[0];
+  if (!desktopFrame) return { compositionProfile: null, compositionSummary: null, desktopWidth: null };
+  const desktopReport = reportsByWidth.get(desktopFrame.width);
+  const raw = desktopReport?.compositionProfile;
+  if (!raw || typeof raw !== 'object') return { compositionProfile: null, compositionSummary: null, desktopWidth: desktopFrame.width };
+
+  const vc = guideState?.plan?.visualContract;
+  const declaredFonts = typeof vc?.typography === 'string' && vc.typography.trim()
+    ? vc.typography.trim()
+    : vc?.source === 'library-system' && vc.systemId
+      ? `system:${vc.systemId}`
+      : vc?.source === 'project-brand' && vc.brandSource
+        ? `brand:${vc.brandSource}`
+        : null;
+  const renderedFonts = [];
+  const seenFont = new Set();
+  for (const sample of desktopReport?.fonts ?? []) {
+    for (const actual of sample?.actual ?? []) {
+      if (actual?.glyphCount > 0 && actual.familyName && !seenFont.has(actual.familyName)) {
+        seenFont.add(actual.familyName);
+        renderedFonts.push(actual.familyName);
+      }
+    }
+  }
+  const genStatus = guideState?.plan?.tools?.generation?.status ?? 'unknown';
+  const profile = {
+    ...raw,
+    images: {
+      ...(raw.images ?? { count: 0, areaShare: 0, inFirstScreen: false }),
+      generationTool: genStatus,
+    },
+    declaredFonts,
+    ...(renderedFonts.length ? { renderedFonts } : {}),
+  };
+  const topBg = Array.isArray(profile.sectionBackgrounds) && profile.sectionBackgrounds[0]
+    ? `${profile.sectionBackgrounds[0].bg} (${Math.round(profile.sectionBackgrounds[0].heightShare * 100)}%, L=${profile.sectionBackgrounds[0].oklabL})`
+    : 'n/a';
+  const ws = profile.whitespaceStats;
+  const typePart = profile.typographyScale?.h1Px
+    ? `${profile.typographyScale.h1Px}/${profile.typographyScale.bodyPx}px (${profile.typographyScale.ratio}x)`
+    : `body ${profile.typographyScale?.bodyPx ?? '?'}px`;
+  const wsPart = ws
+    ? `, coverage ${ws.contentCoverageRatio}, maxGap ${ws.maxVerticalGapPx}px, emptyMargins ${ws.emptyMarginShare}`
+    : '';
+  const summaryLine = `${desktopFrame.width}×${profile.documentHeight}px (${profile.viewportRatio}x vh), ${profile.topSections} sections, top bg ${topBg}, boxed ${profile.boxedCardSections}/${profile.topSections}, images ${profile.images.count} (area ${Math.round((profile.images.areaShare ?? 0) * 100)}%, firstScreen: ${profile.images.inFirstScreen ? 'yes' : 'no'}, gen: ${genStatus}), type ${typePart}${wsPart}`;
+  return { compositionProfile: profile, compositionSummary: summaryLine, desktopWidth: desktopFrame.width };
+}
+
+function checkPlannedChapterDrift(guideState, compositionProfile, desktopWidth, advisories) {
+  if (!compositionProfile || !Array.isArray(compositionProfile.sectionBackgrounds) || !compositionProfile.sectionBackgrounds.length) return;
+  if ((compositionProfile.topSections ?? 0) < 2) return;
+  const vc = guideState?.plan?.visualContract;
+  const rawText = [vc?.tonalPlan, vc?.palette].filter(s => typeof s === 'string').join(' ');
+  if (!rawText) return;
+  // Strip explicit negations like "without dark slabs" or "no dark chapter" before testing promises.
+  const cleanedText = rawText.replace(/\b(?:no|without|avoid(?:ing)?)\s+(?:a\s+|any\s+)?(?:dark\s+(?:chapters?|bands?|sections?|slabs?)|paper\s+(?:chapters?|spreads?|bands?)|\.?on-dark|\.?band-chromatic|\.?chapter-light|\.?chapter-paper|full-bleed\s+dark|contrasting\s+(?:chapters?|bands?))(?:\s+or\s+(?:dark\s+(?:chapters?|bands?|sections?|slabs?)|paper\s+(?:chapters?|spreads?|bands?)|\.?chapter-paper|a\s+second\s+accent))?|без\s+(?:т[её]мн\S*\s+(?:глав\S*|секц\S*|полос\S*)|бумажн\S*\s+(?:глав\S*|разворот\S*|полос\S*)|контрастн\S*\s+(?:глав\S*|секц\S*))/gi, ' ');
+  const PROMISED_CHAPTER_RE = /(?:^|[\s(,;:])(?:\.?on-dark|\.?band-chromatic|\.?chapter-light|\.?chapter-paper)(?=$|[\s),;:.])|\b(?:dark\s+(?:chapter|band|section)|full-bleed\s+dark|contrasting\s+(?:chapter|band)|paper\s+(?:chapter|spread|band))\b|(?:т[её]мн\S*\s+(?:глав|секц|полос)|бумажн\S*\s+(?:глав|разворот|полос))/i;
+  if (!PROMISED_CHAPTER_RE.test(cleanedText)) return;
+  const dominant = compositionProfile.sectionBackgrounds[0];
+  const dominantL = dominant.oklabL;
+  const flatShare = compositionProfile.sectionBackgrounds
+    .filter(b => Math.abs((b.oklabL ?? dominantL) - dominantL) < 0.08)
+    .reduce((sum, b) => sum + (b.heightShare ?? 0), 0);
+  if (flatShare >= 0.95) {
+    advisories.push({
+      code: 'planned-chapter-missing',
+      severity: 'advisory',
+      check: 'verify',
+      width: desktopWidth,
+      selector: null,
+      craftId: null,
+      rect: null,
+      message: `visualContract promised a contrasting chapter, but ${Math.round(flatShare * 100)}% of section height stays within ΔL < 0.08 around L=${dominantL.toFixed(2)} (${dominant.bg}). Implement the planned chapter or explicitly note why it was dropped.`,
+      evidence: {
+        dominantBg: dominant.bg,
+        dominantOklabL: dominantL,
+        flatHeightShare: Math.round(flatShare * 1000) / 1000,
+        topSections: compositionProfile.topSections,
+        sectionBackgrounds: compositionProfile.sectionBackgrounds,
+      },
+      repair: repairs['planned-chapter-missing'],
+    });
+  }
+}
+
 function finalizeReport(ctx, state) {
   const {
     args, statePath, state: guideState, source, targetSpec, stage, widthList,
@@ -269,8 +361,12 @@ function finalizeReport(ctx, state) {
   } = ctx;
   const {
     results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
-    tokenReport, activeTokenWarnings, stateCoverage,
+    skippedInSketch = [], tokenReport, activeTokenWarnings, stateCoverage,
+    reportsByWidth = new Map(), overview = null,
   } = state;
+
+  const { compositionProfile, compositionSummary, desktopWidth } = buildCompositionProfile(reportsByWidth, frames, guideState);
+  checkPlannedChapterDrift(guideState, compositionProfile, desktopWidth, advisories);
 
   const allFrames = [...frames, ...stateFrames];
   const validResolutions = !resolutionsError && resolutionsData ? resolutionsData.items : [];
@@ -305,7 +401,7 @@ function finalizeReport(ctx, state) {
 
   const unchanged = computeSourceDigest(source, { projectCss }).sourceSha256 === before;
   const validationExit = r => r.exitCode === 1 && (
-    r.name === 'tokens' ? tokenReport?.findings?.length > 0 :
+    r.name === 'tokens' ? tokenReport?.findings?.some(f => !isAdvisoryTokenFinding(f)) :
     r.name === 'tokens-dark' ? r.hasFindings :
     r.name === 'inspect' ? frames.some(f => f.errors > 0) :
     r.hasErrors
@@ -317,8 +413,9 @@ function finalizeReport(ctx, state) {
     unresolvedReviews: unresolvedReviews.length,
     checkFailures: results.filter(r => r.error || r.evidenceError || (r.exitCode !== 0 && !validationExit(r))).length,
   };
-  const technicalPassed = unchanged && counts.checkFailures === 0 && counts.tokenWarnings === 0 && counts.renderErrors === 0 && frames.length === widthList.length;
-  const reviewResolved = counts.unresolvedReviews === 0;
+  const tokensOk = stage === 'sketch' ? true : counts.tokenWarnings === 0;
+  const technicalPassed = unchanged && counts.checkFailures === 0 && tokensOk && counts.renderErrors === 0 && frames.length === widthList.length;
+  const reviewResolved = stage === 'sketch' ? true : counts.unresolvedReviews === 0;
   const passed = technicalPassed && reviewResolved;
 
   if (counts.checkFailures === 0) {
@@ -331,19 +428,26 @@ function finalizeReport(ctx, state) {
     }
   }
 
-  const stageArgs = stage === 'calibrate' ? ['--stage', 'calibrate'] : [];
+  const stageArgs = stage !== 'full' ? ['--stage', stage] : [];
   const repeat = ['node', join(scriptRoot, 'verify.mjs'), targetSpec, '--state', statePath, ...stageArgs, ...args].map(quote).join(' ');
-  const status = counts.checkFailures ? 'incomplete' : !technicalPassed ? 'failed' : counts.unresolvedReviews > 0 ? 'needs-review' : 'passed';
+  const status = counts.checkFailures ? 'incomplete' : !technicalPassed ? 'failed' : !reviewResolved ? 'needs-review' : 'passed';
   const hasStrips = allFrames.some(f => f.strips?.length > 0);
   const hasMobileTabs = stateFrames.some(f => f.state?.startsWith('tab-') && f.width <= 768);
   const uncoveredIntervals = allFrames.flatMap(f => (f.uncoveredIntervals ?? []).map(u => ({ width: f.width, state: f.state ?? 'default', ...u })));
+  const inspectionReadHint = ` For troubleshooting, flags, and --resolutions schema, read references/inspection.md via: node ${quote(join(scriptRoot, 'craft-guide.mjs'))} read --path references/inspection.md`;
+  const overviewBasename = overview ? basename(overview) : 'overview-1440.png';
+  const firstDesktopStrip = frames.find(f => f.width === 1440)?.strips?.[0]?.screenshot
+    ? basename(frames.find(f => f.width === 1440).strips[0].screenshot)
+    : (frames[0]?.screenshot ? basename(frames[0].screenshot) : 'frame-1440-s1.png');
   const nextMessage = status === 'needs-review'
-    ? 'Unresolved review findings block acceptance (passed: false, exit 1). Inspect each in the final PNGs' + (hasStrips ? ' and ALL 1:1 viewport strips (frame-*-s*.png)' : '') + (hasMobileTabs ? ' as well as mobile tab captures (state-tab-*-390.png)' : '') + ' and fix the layout or supply valid --resolutions FILE before delivery.'
+    ? 'Unresolved review findings block acceptance (passed: false, exit 1). Inspect each in the final PNGs' + (overview ? ` (${overviewBasename})` : '') + (hasStrips ? ' and ALL 1:1 viewport strips (frame-*-s*.png)' : '') + (hasMobileTabs ? ' as well as mobile tab captures (state-tab-*-390.png)' : '') + ' and fix the layout or supply valid --resolutions FILE before delivery.' + inspectionReadHint
     : passed
-      ? (stage === 'calibrate'
-        ? 'Calibration passed. View the 1:1 first-screen PNGs, build remaining sections, and run full verify.mjs without --stage calibrate.'
-        : 'View EVERY final PNG' + (hasStrips ? ' (including ALL 1:1 viewport strips frame-*-s*.png)' : '') + (hasMobileTabs ? ' and mobile tab captures (state-tab-*.png)' : '') + ' and reconcile required facts for each width/state with the brief; deliver these exact files.')
-      : 'Work remains. Read diagnostics and logs, fix confirmed causes without removing required content or weakening checks, then repeat this full command. An environment failure must be reported as incomplete, not passed.';
+      ? (stage === 'sketch'
+        ? `Sketch pass complete. View ${overviewBasename} and ${firstDesktopStrip} to critique overall composition, chapter rhythm, imagery, and whitespaceStats before detailing, then run full verify.mjs without --stage sketch.`
+        : stage === 'calibrate'
+          ? 'Calibration passed. View the 1:1 first-screen PNGs, build remaining sections, and run full verify.mjs without --stage calibrate.'
+          : 'View EVERY final PNG' + (overview ? ` (start with ${overviewBasename}` + (hasStrips ? ' plus ALL 1:1 viewport strips frame-*-s*.png)' : ')') : (hasStrips ? ' (including ALL 1:1 viewport strips frame-*-s*.png)' : '')) + (hasMobileTabs ? ' and mobile tab captures (state-tab-*.png)' : '') + ' and reconcile required facts for each width/state with the brief; deliver these exact files.')
+      : 'Work remains. Read diagnostics and logs, fix confirmed causes without removing required content or weakening checks, then repeat this full command. An environment failure must be reported as incomplete, not passed.' + (status === 'failed' ? inspectionReadHint : '');
 
   const report = {
     schemaVersion: 2,
@@ -353,6 +457,9 @@ function finalizeReport(ctx, state) {
     ...(initialDigest.assetsSha256 ? { assetsSha256: initialDigest.assetsSha256 } : {}),
     guideEdition: guideState.edition,
     route: guideState.plan.visualPath,
+    ...(overview ? { overview } : {}),
+    ...(compositionProfile ? { compositionProfile } : {}),
+    ...(compositionSummary ? { compositionSummary } : {}),
     checks: results,
     sourceUnchanged: unchanged,
     counts,
@@ -369,6 +476,7 @@ function finalizeReport(ctx, state) {
     stateCoverage,
     ...(uncoveredIntervals.length && { uncoveredIntervals }),
     ...(stage === 'calibrate' && { deferredInCalibrate }),
+    ...(stage === 'sketch' && { skippedInSketch }),
     coverage: {
       content: args.includes('--contract') ? 'explicit expectations only' : 'not checked: compare required facts across every frame',
       screenshots: frames.some(f => f.capture.internalScrollRegions > 0)
@@ -471,12 +579,14 @@ export async function verifyInProcess(argv) {
 
   let tokenReport = null;
   let activeTokenWarnings = 0;
+  let overviewPath = null;
+  const skippedInSketch = ctx.stage === 'sketch' ? ['tokens', 'tokens-dark', 'inspect-dark', 'tabs'] : [];
   const primaryStaticKeys = new Set();
   const reportsByWidth = new Map();
 
   try {
-    // 1. Primary tokens check (reusing browser if available).
-    {
+    // 1. Primary tokens check (reusing browser if available; skipped in --stage sketch for fast canvas feedback).
+    if (ctx.stage !== 'sketch') {
       const logPath = join(ctx.directory, 'tokens.log');
       const check = { name: 'tokens', exitCode: null, error: null, signal: null, log: logPath };
       results.push(check);
@@ -505,7 +615,9 @@ export async function verifyInProcess(argv) {
         writeFileSync(join(ctx.directory, 'tokens.json'), JSON.stringify(tokenReport, null, 2) + '\n');
         for (const f of tokenReport.findings) {
           if (isStaticTokenFinding(f)) primaryStaticKeys.add(tokenFindingKey(f));
-          if (ctx.stage === 'calibrate' && (f.code === 'unused-token' || f.code === 'mutation-no-effect')) {
+          if (isAdvisoryTokenFinding(f)) {
+            advisories.push({ ...f, severity: 'advisory', check: 'tokens', repair: repairs[f.code] ?? 'Advisory notice; review visually if relevant.' });
+          } else if (ctx.stage === 'calibrate' && (f.code === 'unused-token' || f.code === 'mutation-no-effect')) {
             deferredInCalibrate.push({ ...f, check: 'tokens' });
           } else {
             activeTokenWarnings++;
@@ -523,7 +635,7 @@ export async function verifyInProcess(argv) {
     }
 
     // Helper to run an in-process inspect step against the shared browser.
-    const runInProcessShot = async (name, shotArgv, logPath) => {
+    const runInProcessShot = async (name, shotArgv, logPath, extraShotOpts = {}) => {
       const lines = [];
       const logger = {
         log: (...a) => lines.push(a.join(' ')),
@@ -541,7 +653,7 @@ export async function verifyInProcess(argv) {
           return check;
         }
         const opts = parseShotArgs([...shotArgv, '--inspect']);
-        const res = await runShot({ ...opts, logger }, browser);
+        const res = await runShot({ ...opts, ...extraShotOpts, logger }, browser);
         check.exitCode = res.exitCode;
       } catch (error) {
         check.exitCode = error?.exitCode ?? (error?.code === 'NO_BROWSER' || error?.code === 'NO_WEBSOCKET' ? 3 : 1);
@@ -553,7 +665,45 @@ export async function verifyInProcess(argv) {
     };
 
     // 2. Primary inspect step across all requested widths.
-    {
+    if (ctx.stage === 'sketch') {
+      const hasDesktopWidth = ctx.widthList.some(w => w >= 600);
+      for (const width of ctx.widthList) {
+        const isFullWidth = hasDesktopWidth ? width >= 600 : width === ctx.widthList[0];
+        const wArgs = [];
+        for (let idx = 0; idx < ctx.inspectArgs.length; idx++) {
+          if (ctx.inspectArgs[idx] === '--width') { wArgs.push('--width', String(width)); idx++; }
+          else if (ctx.inspectArgs[idx] === '--full' && !isFullWidth) { continue; }
+          else wArgs.push(ctx.inspectArgs[idx]);
+        }
+        if (isFullWidth && !wArgs.includes('--fit') && !wArgs.includes('--at') && !wArgs.includes('--full')) wArgs.push('--full');
+        const png = join(ctx.directory, ctx.widthList.length > 1 ? `frame-${width}.png` : 'frame.png');
+        const logPath = join(ctx.directory, ctx.widthList.length > 1 ? `inspect-${width}.log` : 'inspect.log');
+        const checkName = ctx.widthList.length > 1 ? `inspect-${width}` : 'inspect';
+        const check = await runInProcessShot(checkName, [ctx.targetSpec, ...wArgs, '--out', png, '--strict'], logPath, { skipHoverContrast: true, skipTabKeyboard: true });
+        try {
+          const reportPath = png.replace(/\.png$/, '.json');
+          const report = validateInspectFrame(reportPath, png, width, ctx.before);
+          reportsByWidth.set(width, report);
+          const strips = Array.isArray(report.strips) ? report.strips : [];
+          const errCount = report.findings.filter(f => f.severity === 'error').length;
+          const revFindings = report.findings.filter(f => f.severity === 'review');
+          const advCount = (report.advisory ?? []).length;
+          check.hasErrors = errCount > 0;
+          frames.push({
+            width, height: report.viewport.height, capture: report.capture, screenshot: png,
+            strips, uncoveredIntervals: report.uncoveredIntervals ?? [], report: reportPath,
+            sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
+            errors: errCount, review: revFindings.length, advisory: advCount, reviewFindings: revFindings,
+          });
+          for (const f of report.findings) {
+            diagnostics.push({ ...f, check: checkName, width, repair: repairs[f.code] ?? 'Inspect this finding in the final PNG and correct confirmed defects.' });
+          }
+          collectAdvisoriesFromReport(report, checkName, width, null, advisories);
+        } catch (error) {
+          check.evidenceError = error.message;
+        }
+      }
+    } else {
       const logPath = join(ctx.directory, 'inspect.log');
       const check = await runInProcessShot('inspect', [ctx.targetSpec, ...ctx.inspectArgs, '--out', join(ctx.directory, 'frame.png'), '--strict'], logPath);
       try {
@@ -579,6 +729,30 @@ export async function verifyInProcess(argv) {
         }
       } catch (error) {
         check.evidenceError = error.message;
+      }
+    }
+
+    // Generate compact overview-1440.png contact sheet for desktop frame in full and sketch stages.
+    if ((ctx.stage === 'full' || ctx.stage === 'sketch') && browser && frames.length > 0) {
+      const desktopFrame = frames.find(f => f.width === 1440) ?? frames.find(f => f.width >= 768) ?? frames[0];
+      if (desktopFrame && existsSync(desktopFrame.screenshot)) {
+        const targetOverview = join(ctx.directory, `overview-${desktopFrame.width}.png`);
+        try {
+          const ov = await renderOverviewSheet(
+            browser,
+            desktopFrame.strips ?? [],
+            {
+              width: desktopFrame.width,
+              height: desktopFrame.height,
+              documentHeight: desktopFrame.capture?.documentHeight ?? desktopFrame.height,
+              sourceName: basename(ctx.source),
+              fallbackScreenshot: desktopFrame.screenshot,
+            },
+            targetOverview,
+          );
+          desktopFrame.overview = ov.path;
+          overviewPath = ov.path;
+        } catch {}
       }
     }
 
@@ -617,12 +791,16 @@ export async function verifyInProcess(argv) {
               throw new Error('Missing or mismatched dark token evidence.');
             }
             writeFileSync(join(ctx.directory, 'tokens-dark.json'), JSON.stringify(darkTok, null, 2) + '\n');
-            tokDarkCheck.hasFindings = darkTok.findings.length > 0;
+            tokDarkCheck.hasFindings = darkTok.findings.some(f => !isAdvisoryTokenFinding(f));
             for (const f of darkTok.findings) {
               // Do not double-count static warnings already reported in the primary tokens check.
               if (isStaticTokenFinding(f) && primaryStaticKeys.has(tokenFindingKey(f))) continue;
-              activeTokenWarnings++;
-              diagnostics.push({ ...f, check: 'tokens-dark', theme: 'dark', severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
+              if (isAdvisoryTokenFinding(f)) {
+                advisories.push({ ...f, severity: 'advisory', check: 'tokens-dark', theme: 'dark', repair: repairs[f.code] ?? 'Advisory notice; review visually if relevant.' });
+              } else {
+                activeTokenWarnings++;
+                diagnostics.push({ ...f, check: 'tokens-dark', theme: 'dark', severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
+              }
             }
           } catch (error) {
             if (tokDarkCheck.exitCode === null) tokDarkCheck.exitCode = error?.exitCode ?? 1;
@@ -732,7 +910,8 @@ export async function verifyInProcess(argv) {
 
   return finalizeReport(ctx, {
     results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
-    tokenReport, activeTokenWarnings, stateCoverage,
+    skippedInSketch, tokenReport, activeTokenWarnings, stateCoverage,
+    reportsByWidth, overview: overviewPath,
   });
 }
 
@@ -740,6 +919,7 @@ export async function verifyInProcess(argv) {
 function verifyWithRunner(argv, run) {
   const ctx = parseVerifyContext(argv);
   const results = [], diagnostics = [], advisories = [], frames = [], stateFrames = [], deferredInCalibrate = [];
+  const skippedInSketch = ctx.stage === 'sketch' ? ['tokens', 'tokens-dark', 'inspect-dark', 'tabs'] : [];
   const stateCoverage = emptyStateCoverage();
 
   // Fail-fast: reject invalid or stale --resolutions BEFORE invoking any runner.
@@ -747,16 +927,19 @@ function verifyWithRunner(argv, run) {
     results.push({ name: 'resolutions', exitCode: 1, error: ctx.resolutionsError, evidenceError: ctx.resolutionsError });
     return finalizeReport(ctx, {
       results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
-      tokenReport: null, activeTokenWarnings: 0, stateCoverage,
+      skippedInSketch, tokenReport: null, activeTokenWarnings: 0, stateCoverage,
     });
   }
 
-  const steps = [
-    ['tokens', ['check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, ...ctx.themeArgs, ...ctx.projectCssArgs, '--strict', '--json']],
-    ['inspect', [ctx.targetSpec, ...ctx.inspectArgs, '--out', join(ctx.directory, 'frame.png'), '--strict']],
-  ];
+  const steps = ctx.stage === 'sketch'
+    ? [['inspect', [ctx.targetSpec, ...ctx.inspectArgs, '--out', join(ctx.directory, 'frame.png'), '--strict']]]
+    : [
+        ['tokens', ['check', ctx.targetSpec, '--width', ctx.widths, ...ctx.modeArgs, ...ctx.themeArgs, ...ctx.projectCssArgs, '--strict', '--json']],
+        ['inspect', [ctx.targetSpec, ...ctx.inspectArgs, '--out', join(ctx.directory, 'frame.png'), '--strict']],
+      ];
   let tokenReport = null;
   let activeTokenWarnings = 0;
+  let overviewPath = null;
   const primaryStaticKeys = new Set();
   const reportsByWidth = new Map();
 
@@ -775,7 +958,9 @@ function verifyWithRunner(argv, run) {
         writeFileSync(join(ctx.directory, 'tokens.json'), JSON.stringify(tokenReport, null, 2) + '\n');
         for (const f of tokenReport.findings) {
           if (isStaticTokenFinding(f)) primaryStaticKeys.add(tokenFindingKey(f));
-          if (ctx.stage === 'calibrate' && (f.code === 'unused-token' || f.code === 'mutation-no-effect')) {
+          if (isAdvisoryTokenFinding(f)) {
+            advisories.push({ ...f, severity: 'advisory', check: name, repair: repairs[f.code] ?? 'Advisory notice; review visually if relevant.' });
+          } else if (ctx.stage === 'calibrate' && (f.code === 'unused-token' || f.code === 'mutation-no-effect')) {
             deferredInCalibrate.push({ ...f, check: name });
           } else {
             activeTokenWarnings++;
@@ -788,9 +973,11 @@ function verifyWithRunner(argv, run) {
           const png = join(ctx.directory, ctx.widthList.length > 1 ? 'frame-' + width + '.png' : 'frame.png');
           const reportPath = png.replace(/\.png$/, '.json'), report = validateInspectFrame(reportPath, png, width, ctx.before);
           reportsByWidth.set(width, report);
+          if (report.overview && !overviewPath) overviewPath = report.overview;
           const strips = Array.isArray(report.strips) ? report.strips : [];
           frames.push({
             width, height: report.viewport.height, capture: report.capture, screenshot: png,
+            ...(report.overview ? { overview: report.overview } : {}),
             strips, uncoveredIntervals: report.uncoveredIntervals ?? [], report: reportPath,
             sourceSha256: report.sourceSha256, screenshotSha256: report.screenshotSha256,
             errors: report.findings.filter(f => f.severity === 'error').length,
@@ -822,11 +1009,15 @@ function verifyWithRunner(argv, run) {
         const darkTok = JSON.parse(tokDarkRes.stdout);
         if (darkTok.schemaVersion !== 1 || darkTok.sourceSha256 !== ctx.before || !darkTok.browserAvailable) throw new Error('Missing or mismatched dark token evidence.');
         writeFileSync(join(ctx.directory, 'tokens-dark.json'), JSON.stringify(darkTok, null, 2) + '\n');
-        tokDarkCheck.hasFindings = darkTok.findings.length > 0;
+        tokDarkCheck.hasFindings = darkTok.findings.some(f => !isAdvisoryTokenFinding(f));
         for (const f of darkTok.findings) {
           if (isStaticTokenFinding(f) && primaryStaticKeys.has(tokenFindingKey(f))) continue;
-          activeTokenWarnings++;
-          diagnostics.push({ ...f, check: 'tokens-dark', theme: 'dark', severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
+          if (isAdvisoryTokenFinding(f)) {
+            advisories.push({ ...f, severity: 'advisory', check: 'tokens-dark', theme: 'dark', repair: repairs[f.code] ?? 'Advisory notice; review visually if relevant.' });
+          } else {
+            activeTokenWarnings++;
+            diagnostics.push({ ...f, check: 'tokens-dark', theme: 'dark', severity: 'warning', repair: repairs[f.code] ?? 'Read the linked report and correct the confirmed cause.' });
+          }
         }
       } catch (error) { tokDarkCheck.evidenceError = error.message; }
 
@@ -919,7 +1110,8 @@ function verifyWithRunner(argv, run) {
 
   return finalizeReport(ctx, {
     results, diagnostics, advisories, frames, stateFrames, deferredInCalibrate,
-    tokenReport, activeTokenWarnings, stateCoverage,
+    skippedInSketch, tokenReport, activeTokenWarnings, stateCoverage,
+    reportsByWidth, overview: overviewPath,
   });
 }
 

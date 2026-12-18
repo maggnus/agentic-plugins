@@ -10,13 +10,14 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { inspectHtml, runTokensCheck } from '../skills/craft-design/scripts/tokens.mjs';
+import { inspectHtml, runTokensCheck, exportTokens, importTokens } from '../skills/craft-design/scripts/tokens.mjs';
 import { capabilities, validatePlan, curriculum } from '../skills/craft-design/scripts/craft-guide.mjs';
 import { findBrowser, launchBrowser, collectLocalAssets, resolveLocalAssetPath } from '../skills/craft-design/scripts/cdp.mjs';
 import { parseShotArgs, runShot } from '../skills/craft-design/scripts/shot.mjs';
 import { verify } from '../skills/craft-design/scripts/verify.mjs';
 import { assertSafeUrl, fetchSafe, isBlockedIp, validateOpenverseId, MAX_IMAGE_BYTES } from '../skills/craft-design/scripts/images.mjs';
 import { waitForExpectations } from '../skills/craft-design/scripts/contract.mjs';
+import { guard, words } from '../hooks/guard.mjs';
 
 const skill = join(dirname(fileURLToPath(import.meta.url)), '../skills/craft-design');
 const css = readFileSync(join(skill, 'library/design-systems/stripe/tokens.css'), 'utf8');
@@ -77,13 +78,83 @@ for (const name of readdirSync(join(skill, 'library/design-systems'))) {
   assert.ok(!r.warnings.some(w => w.code === 'unused-token'), name + ': supplied scale is preserved');
 }
 
-// --- Static CSS expressions: border-radius: 50% and token-bound box-shadow geometry ---
+// --- Static CSS expressions: border-radius: 50%, token-bound & achromatic shadows/scrims, relative em/% font-size ---
 const exprHtml = wrap(
-  ':root{--bg:#fff;--fg:#111;--border:#cbd5e1;--accent:#2563eb}',
-  'body{background:var(--bg);color:var(--fg)}.avatar{border-radius:50%;box-shadow:0 0 0 1px var(--border)}.pill{border-radius:9999px;box-shadow:inset 0 1px 2px var(--accent)}',
-  '<div class="avatar">A</div><div class="pill">B</div>'
+  ':root{--bg:#fff;--fg:#111;--border:#cbd5e1;--accent:#2563eb;--text-base:16px;--text-hero:48px}',
+  'body{background:var(--bg);color:var(--fg);font-size:var(--text-base)}.avatar{border-radius:50%;box-shadow:0 0 0 1px var(--border)}.pill{border-radius:9999px;box-shadow:inset 0 1px 2px var(--accent)}.scrim{background:linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,0.45)),radial-gradient(circle,oklch(100% 0 0 / 0.14),transparent)}.elev{box-shadow:0 8px 24px rgba(0,0,0,0.45),inset 0 1px 0 rgb(255 255 255 / 0.15);text-shadow:0 2px 12px rgb(0 0 0 / 0.4);filter:drop-shadow(0 4px 10px oklch(0 0 0 / 0.35))}.opt{font-size:1.05em}.pct{font-size:92%}.fluid{font-size:clamp(var(--text-base),2vw,var(--text-hero))}',
+  '<div class="avatar">A</div><div class="pill">B</div><div class="scrim elev opt">C</div><div class="pct fluid">D</div>'
 );
-assert.deepEqual(inspectHtml(exprHtml).warnings, [], 'border-radius: 50%/9999px and box-shadow: 0 0 0 1px var(--border) pass static check');
+assert.deepEqual(inspectHtml(exprHtml).warnings, [], 'achromatic translucent shadows/scrims, relative em/% font-size, and clamp(var()) pass static check');
+
+// Raw chromatic literals, opaque rgba(0,0,0,1), rgba outside shadow/gradient, and raw px/rem font-size remain blocked.
+for (const [label, badRule] of [
+  ['hex color', '.x{color:#123456}'],
+  ['opaque black in shadow', '.x{box-shadow:0 4px 12px rgba(0,0,0,1)}'],
+  ['colored rgba in shadow', '.x{box-shadow:0 4px 12px rgba(18,33,28,0.45)}'],
+  ['achromatic rgba on plain background', '.x{background:rgba(0,0,0,0.45)}'],
+  ['raw px font-size', '.x{font-size:18px}'],
+  ['raw rem font-size', '.x{font-size:1.25rem}'],
+]) {
+  const rep = inspectHtml(exprHtml.replace('</style>', badRule + '</style>'));
+  assert.ok(rep.warnings.some(w => w.code === 'literal'), `${label} still caught as literal`);
+}
+
+// svg-colors is emitted with severity: advisory (non-blocking).
+{
+  const svgAdvRep = inspectHtml(exprHtml.replace('</body>', '<svg viewBox="0 0 40 40"><path fill="#b91c1c" d="M0 0h20v20z"/><circle cx="20" cy="20" r="8" fill="#0ea5e9"/></svg></body>'));
+  assert.equal(svgAdvRep.warnings.length, 1);
+  assert.equal(svgAdvRep.warnings[0].code, 'svg-colors');
+  assert.equal(svgAdvRep.warnings[0].severity, 'advisory');
+}
+
+// tokens.mjs export (--format css|dtcg|tailwind-v4) on page with .on-dark and --space-* passes clean roundtrip.
+{
+  const exportWork = mkdtempSync(join(tmpdir(), 'craft-export-roundtrip-'));
+  try {
+    const expHtmlFile = join(exportWork, 'index.html');
+    writeFileSync(expHtmlFile, wrap(
+      `:root {
+        --bg: #f3f2ec;
+        --fg: #111412;
+        --accent: #1d4ed8;
+        --space-2: 8px;
+        --space-4: 16px;
+        --font-body: "Inter", sans-serif;
+      }
+      [data-theme="dark"] {
+        --bg: #12211c;
+        --fg: #f1f1ec;
+        --accent: #60a5fa;
+      }
+      .on-dark {
+        --bg: #12211c;
+        --fg: #f1f1ec;
+        --chapter-only: #e5b869;
+      }`,
+      'body{background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:var(--space-4)}.on-dark{background:var(--bg);color:var(--chapter-only)}',
+      '<main><section><h1>Home</h1></section><section class="on-dark"><p>Chapter</p></section></main>'
+    ));
+    const cssExp = exportTokens(expHtmlFile, { format: 'css' });
+    assert.match(cssExp.output, /--space-4:\s*16px;/);
+    assert.match(cssExp.output, /\[data-theme="dark"\]/);
+    assert.ok(!cssExp.output.includes('.on-dark') && !cssExp.output.includes('--chapter-only'), 'css export excludes local chapter scopes');
+
+    const dtcgExp = exportTokens(expHtmlFile, { format: 'dtcg' });
+    assert.equal(dtcgExp.json.spacing?.['4']?.$value, '16px');
+    assert.equal(dtcgExp.json.color?.bg?.$extensions?.['craft-design']?.modes?.dark, '#12211c');
+    assert.ok(!JSON.stringify(dtcgExp.json).includes('chapter-only'), 'dtcg export excludes local chapter tokens');
+    const reimported = importTokens({ sources: [{ file: 'tokens.json', json: dtcgExp.json }] });
+    assert.match(reimported.css, /--space-4:\s*16px;/);
+    assert.match(reimported.css, /--bg:\s*#12211c;/);
+
+    const twExp = exportTokens(expHtmlFile, { format: 'tailwind-v4' });
+    assert.match(twExp.output, /@theme inline/);
+    assert.match(twExp.output, /--spacing-4:\s*var\(--space-4\);/);
+    assert.ok(!twExp.output.includes('.on-dark') && !twExp.output.includes('--chapter-only'), 'tailwind-v4 export excludes local chapter scopes');
+  } finally {
+    rmSync(exportWork, { recursive: true, force: true });
+  }
+}
 
 const theme = ':root{--bg:#fff;--fg:#111;--font-body:Arial,sans-serif;--text-base:16px;--space-4:16px}';
 const styles = 'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-base);padding:var(--space-4)}';
@@ -529,6 +600,7 @@ try {
       const { exitCode, report: data, logText } = await runTokensCheck({
         file: opts.file ?? html,
         widths: opts.widths ?? [1440, 390],
+        theme: opts.theme ?? null,
         strict: true,
         json: true,
         projectCss: Boolean(opts.projectCss),
@@ -571,35 +643,78 @@ try {
       r = await runTokens(ua);
       assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.equal(r.data.findings.length, 0, 'default p margin is not a copied author value');
-      r = await runTokens(ua.replace('</style>', 'p{margin:16px}</style>'));
-      assert.equal(r.status, 1, 'authored literal remains a duplicate candidate');
-      assert.ok(r.data.findings.some(f => f.code === 'possible-duplicate'));
+      // kind === 'space' no longer triggers false possible-duplicate when literal padding/margin/gap coincides with --space-*.
+      r = await runTokens(ua.replace('</style>', 'p{margin:16px;padding:16px}.bar{display:flex;gap:16px;padding-inline:16px;margin-block:16px}</style>').replace('</body>', '<div class="bar"><span>One</span><span>Two</span></div></body>'));
+      assert.equal(r.status, 0, 'literal padding/margin/gap coinciding with --space-4 produces 0 possible-duplicate: ' + r.stdout);
+      assert.ok(!r.data.findings.some(f => f.code === 'possible-duplicate'));
       r = await runTokens(ua.replace('</style>', '@media(max-width:600px){body{font-size:16px}}</style>'));
       assert.equal(r.status, 1, 'responsive broken binding must still fail');
       assert.ok(r.data.findings.some(f => f.code === 'mutation-no-effect'));
-      for (const style of ['padding-inline:16px', 'margin-block:16px', 'writing-mode:vertical-rl;direction:rtl;padding-block:16px;padding-inline:16px', '--gutter:16px;padding:var(--gutter)']) {
-        const logical = await runTokens(wrap(theme, styles + `.bar{${style}}`, '<div class="bar">Copied spacing</div>'));
-        assert.equal(logical.status, 1, style + logical.stdout);
-        assert.ok(logical.data.findings.some(f => f.code === 'possible-duplicate'), style);
+      // Non-space kinds (color, radius, text) keep strict possible-duplicate checks, including logical properties and unsafe aliases.
+      const radTheme = ':root{--bg:#ffffff;--fg:#111111;--accent:#1d4ed8;--radius-md:12px;--font-body:sans-serif}';
+      const radBaseCss = 'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}.card{border-radius:var(--radius-md);border:1px solid var(--accent);padding:16px}';
+      for (const [extraTok, style] of [['', 'border-start-start-radius:12px'], ['', '--r-copy:12px;border-radius:var(--r-copy)'], ['--radius-sm:6px;', 'border-radius:calc(var(--radius-sm) + 6px)']]) {
+        const dupRad = await runTokens(wrap(radTheme.replace('--bg:', extraTok + '--bg:'), radBaseCss + `.bar{${style}}`, '<div class="card">Ref</div><div class="bar">Copied radius</div>'));
+        assert.equal(dupRad.status, 1, style + dupRad.stdout);
+        assert.ok(dupRad.data.findings.some(f => f.code === 'possible-duplicate'), style);
       }
-      for (const value of ['var(--space-2) 16px', 'calc(var(--space-2) + 8px)']) {
-        const mixed = await runTokens(wrap(theme.replace('--bg:', '--space-2:8px;--bg:'), styles + `.bar{padding:${value}}`, '<div class="bar">Mixed variable and copied literal</div>'));
-        assert.equal(mixed.status, 1, value + mixed.stdout);
-        assert.ok(mixed.data.findings.some(f => f.code === 'possible-duplicate'), value);
-      }
-      for (const value of ['var(--space-2) 16px', 'calc(var(--space-2) + 8px)']) {
-        const mixedGap = await runTokens(wrap(theme.replace('--bg:', '--space-2:8px;--bg:'), styles + `.bar{display:flex;gap:${value}}`, '<div class="bar"><span>One</span><span>Two</span></div>'));
-        assert.equal(mixedGap.status, 1, value + mixedGap.stdout);
-        assert.ok(mixedGap.data.findings.some(f => f.code === 'possible-duplicate'), value);
-      }
-      const mixedAlias = await runTokens(wrap(theme.replace('--bg:', '--space-2:8px;--bg:'), styles + '.bar{--gutter:calc(var(--space-2) + 8px);padding:var(--gutter)}', '<div class="bar">Mixed value behind alias</div>'));
-      assert.equal(mixedAlias.status, 1, mixedAlias.stdout);
-      assert.ok(mixedAlias.data.findings.some(f => f.code === 'possible-duplicate'));
-      const semanticAlias = await runTokens(wrap(theme.replace('--bg:', '--other-space:16px;--bg:'), styles + '.bar{--gutter:var(--other-space);padding:var(--gutter)}', '<div class="bar">Distinct semantic alias</div>'));
-      assert.equal(semanticAlias.status, 0, semanticAlias.stdout);
-      const unsafeAlias = await runTokens(wrap(theme.replace('--bg:', '--other-space:var(--gutter);--bg:'), styles + ':root{--gutter:16px}.bar{padding:var(--other-space)}', '<div class="bar">Alias to copied local value</div>'));
-      assert.equal(unsafeAlias.status, 1, unsafeAlias.stdout);
-      assert.ok(unsafeAlias.data.findings.some(f => f.code === 'possible-duplicate'));
+      const semanticRadAlias = await runTokens(wrap(radTheme.replace('--bg:', '--radius-panel:12px;--bg:'), radBaseCss + '.bar{--local-r:var(--radius-panel);border-radius:var(--local-r)}', '<div class="card">Ref</div><div class="bar">Distinct semantic alias</div>'));
+      assert.equal(semanticRadAlias.status, 0, semanticRadAlias.stdout);
+      const unsafeColorAlias = await runTokens(wrap(radTheme.replace('--bg:', '--brand-copy:var(--local-hex);--bg:'), radBaseCss + ':root{--local-hex:#1d4ed8}.bar{color:var(--brand-copy)}', '<div class="card">Ref</div><div class="bar">Alias to copied color</div>'));
+      assert.equal(unsafeColorAlias.status, 1, unsafeColorAlias.stdout);
+      assert.ok(unsafeColorAlias.data.findings.some(f => f.code === 'possible-duplicate'));
+
+      // Local contrast scope (.on-dark) + [data-theme="dark"] with matching --fg/--bg and chapter-only tokens -> 0 warnings in both light and dark.
+      const onDarkDualTheme = `:root{--bg:#f3f2ec;--fg:#121514;--surface:#ffffff;--accent:#1d4ed8;--band-ink:#121514;--font-body:sans-serif}
+        [data-theme="dark"]{--bg:#12211c;--fg:#f1f1ec;--surface:#1b2d27;--accent:#60a5fa;--band-ink:#f1f1ec}
+        .on-dark{--bg:#12211c;--fg:#f1f1ec;--surface:#1b2d27;--band-ink:#f1f1ec;--chapter-muted:#c4d1cb}`;
+      const onDarkDualCss = 'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}.light-sec{padding:24px;background:var(--surface)}.on-dark{padding:24px;background:var(--bg);color:var(--fg)}.on-dark .sub{color:var(--chapter-muted)}.on-dark .lead{color:var(--band-ink)}a{color:var(--accent)}';
+      const onDarkDualHtml = wrap(onDarkDualTheme, onDarkDualCss, '<main><section class="light-sec"><h1>Salon</h1><a href="#x">Link</a></section><section class="on-dark"><h2 class="lead">Dark Chapter</h2><p class="sub">Chapter detail</p></section></main>');
+      const onDarkLightRes = await runTokens(onDarkDualHtml, { widths: [1440, 390] });
+      assert.equal(onDarkLightRes.status, 0, '.on-dark + [data-theme=dark] passes in light mode with 0 warnings: ' + onDarkLightRes.stdout);
+      assert.equal(onDarkLightRes.data.summary.warnings, 0);
+      const onDarkDarkRes = await runTokens(onDarkDualHtml, { widths: [1440, 390], theme: 'dark' });
+      assert.equal(onDarkDarkRes.status, 0, '.on-dark + [data-theme=dark] passes in dark mode with 0 possible-duplicate/mutation-no-effect: ' + onDarkDarkRes.stdout);
+      assert.equal(onDarkDarkRes.data.summary.warnings, 0);
+
+      // B2: Broken overridden binding inside .on-dark must still fail with mutation-no-effect (exit 1).
+      const brokenOnDarkHtml = wrap(
+        ':root{--bg:#faf8f5;--fg:#18181b;--broken-tok:#c2410c;--font-body:sans-serif}\n.on-dark{--bg:#111113;--fg:#f4f4f5;--broken-tok:#fb923c}',
+        'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}.on-dark{padding:24px;background:var(--bg);color:var(--fg)}.on-dark .item{color:var(--broken-tok)}.on-dark p.item{color:var(--fg)}',
+        '<main><section class="on-dark"><p class="item">Overridden dark token</p></section></main>'
+      );
+      const brokenOnDarkRes = await runTokens(brokenOnDarkHtml, { widths: [1440] });
+      assert.equal(brokenOnDarkRes.status, 1, 'B2: broken overridden binding inside .on-dark fails with exit 1');
+      assert.ok(brokenOnDarkRes.data.findings.some(f => f.code === 'mutation-no-effect' && f.message.includes('--broken-tok')), 'B2: mutation-no-effect caught for --broken-tok');
+      assert.equal(brokenOnDarkRes.data.frames[0].results.find(x => x.token === '--broken-tok')?.boundToLocalThemeScope, false);
+
+      // Pseudo-elements (::before/::after) and dynamic JS state selectors (.is-selected, [aria-invalid="true"], [data-open="true"]) -> 0 mutation-no-effect.
+      const pseudoStateTheme = ':root{--bg:#ffffff;--fg:#111111;--badge-dot:#1d4ed8;--rule-after:#94a3b8;--sel-border:#16a34a;--err-border:#dc2626;--open-bg:#f1f5f9;--font-body:sans-serif}';
+      const pseudoStateCss = `body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:20px}
+        .item::before{content:"";display:inline-block;width:8px;height:8px;background:var(--badge-dot)}
+        .item::after{content:"";display:block;height:1px;background:var(--rule-after)}
+        .card{border:1px solid var(--fg);padding:12px}.card.is-selected{border-color:var(--sel-border)}
+        input{border:1px solid var(--fg);padding:8px}input[aria-invalid="true"]{border-color:var(--err-border)}
+        .panel[data-open="true"]{background:var(--open-bg)}`;
+      const pseudoStateHtml = wrap(pseudoStateTheme, pseudoStateCss, '<main><div class="item">Row</div><div class="card">Card</div><input aria-label="Email"><div class="panel">Panel</div></main>');
+      const pseudoStateRes = await runTokens(pseudoStateHtml, { widths: [1440] });
+      assert.equal(pseudoStateRes.status, 0, '::before/::after and dynamic JS state selectors pass with 0 mutation-no-effect: ' + pseudoStateRes.stdout);
+      assert.ok(pseudoStateRes.data.frames[0].results.find(x => x.token === '--badge-dot').changed > 0, '::before mutation detected');
+      assert.ok(pseudoStateRes.data.frames[0].results.find(x => x.token === '--rule-after').changed > 0, '::after mutation detected');
+      assert.equal(pseudoStateRes.data.frames[0].results.find(x => x.token === '--sel-border').deferredToInteractiveState, true);
+      assert.equal(pseudoStateRes.data.frames[0].results.find(x => x.token === '--err-border').deferredToInteractiveState, true);
+      assert.equal(pseudoStateRes.data.frames[0].results.find(x => x.token === '--open-bg').deferredToInteractiveState, true);
+      // Dead dynamic selector whose base element does not exist in DOM still triggers mutation-no-effect.
+      const deadDynamicRes = await runTokens(pseudoStateHtml.replace('--open-bg:#f1f5f9;', '--open-bg:#f1f5f9;--ghost:#9333ea;').replace('</style>', '.ghost-widget.is-selected{color:var(--ghost)}</style>'), { widths: [1440] });
+      assert.equal(deadDynamicRes.status, 1, 'dead dynamic selector with absent base still triggers mutation-no-effect');
+      assert.ok(deadDynamicRes.data.findings.some(f => f.code === 'mutation-no-effect' && f.message.includes('--ghost')));
+
+      // svg-colors is advisory and does not cause tokens.mjs --strict exit 1.
+      const svgTokRes = await runTokens(wrap(':root{--bg:#ffffff;--fg:#111111;--font-body:sans-serif}', 'body{background:var(--bg);color:var(--fg);font-family:var(--font-body)}', '<main><h1>Artwork</h1><svg width="48" height="48" viewBox="0 0 48 48"><circle cx="24" cy="24" r="18" fill="#b91c1c"/><rect x="10" y="10" width="12" height="12" fill="#0ea5e9"/></svg></main>'), { widths: [1440] });
+      assert.equal(svgTokRes.status, 0, 'svg-colors does not block tokens.mjs --strict: ' + svgTokRes.stdout);
+      assert.equal(svgTokRes.data.summary.warnings, 0);
+      assert.equal(svgTokRes.data.summary.advisory, 1);
+      assert.equal(svgTokRes.data.advisories[0].code, 'svg-colors');
 
       // border: 0 + color: var(--accent-on) where --accent-on === --bg produces 0 false possible-duplicate.
       const borderZeroTheme = ':root{--bg:#ffffff;--fg:#111111;--accent:#1d4ed8;--accent-on:#ffffff;--font-body:sans-serif}';
@@ -615,6 +730,26 @@ try {
       assert.equal(interactiveRes.status, 0, ':hover/:focus-visible tokens pass strict tokens check: ' + interactiveRes.stdout);
       assert.equal(interactiveRes.data.frames[0].results.find(x => x.token === '--accent-hover').deferredToInteractiveState, true);
       assert.equal(interactiveRes.data.frames[0].results.find(x => x.token === '--focus-ring').deferredToInteractiveState, true);
+
+      // B4: Modern :is(:hover, :focus-visible) / :where(:focus-visible, .is-active) / :is(.foo:hover, :focus-visible) strip cleanly,
+      // while absent base selectors like .ghost:is(:hover, :focus-visible) still fail with mutation-no-effect.
+      const modernInteractiveTheme = ':root{--bg:#faf8f5;--fg:#18181b;--hover-c:#b91c1c;--where-c:#1d4ed8;--mixed-c:#047857;--active-is-c:#92400e;--font-body:sans-serif}';
+      const modernInteractiveCss = 'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}.btn{padding:10px 18px;border:1px solid var(--fg);background:var(--bg);color:var(--fg)}.btn:is(:hover, :focus-visible){color:var(--hover-c)}.btn:where(:focus-visible, .is-active){border-color:var(--where-c)}.btn:is(.foo:hover, :focus-visible){outline-color:var(--mixed-c)}.btn:is(.foo, :hover){background:var(--active-is-c)}';
+      const modernInteractiveHtml = wrap(modernInteractiveTheme, modernInteractiveCss, '<main><button class="btn foo" type="button">Click</button></main>');
+      const modernInteractiveRes = await runTokens(modernInteractiveHtml, { widths: [1440] });
+      assert.equal(modernInteractiveRes.status, 0, 'B4: :is/:where interactive selectors defer cleanly: ' + modernInteractiveRes.stdout);
+      assert.equal(modernInteractiveRes.data.frames[0].results.find(x => x.token === '--hover-c')?.deferredToInteractiveState, true);
+      assert.equal(modernInteractiveRes.data.frames[0].results.find(x => x.token === '--where-c')?.deferredToInteractiveState, true);
+      assert.equal(modernInteractiveRes.data.frames[0].results.find(x => x.token === '--mixed-c')?.deferredToInteractiveState, true);
+      assert.ok((modernInteractiveRes.data.frames[0].results.find(x => x.token === '--active-is-c')?.changed ?? 0) > 0, 'B4: .btn:is(.foo, :hover) mutates matched .btn.foo directly');
+      const ghostModernHtml = wrap(
+        modernInteractiveTheme.replace('--font-body:sans-serif', '--ghost-c:#7c3aed;--font-body:sans-serif'),
+        modernInteractiveCss + '.ghost:is(:hover, :focus-visible){color:var(--ghost-c)}',
+        '<main><button class="btn foo" type="button">Click</button></main>'
+      );
+      const ghostModernRes = await runTokens(ghostModernHtml, { widths: [1440] });
+      assert.equal(ghostModernRes.status, 1, 'B4: absent .ghost:is(:hover, :focus-visible) still triggers mutation-no-effect');
+      assert.ok(ghostModernRes.data.findings.some(f => f.code === 'mutation-no-effect' && f.message.includes('--ghost-c')));
 
       // Local project --project-css runtime mutation check via shared browser.
       const linkedRuntime = await runTokensCheck({ file: linkedScreen, widths: [1440], strict: true, json: true, projectCss: true, logger: silentLogger }, sharedBrowser);
@@ -935,6 +1070,181 @@ try {
       assert.equal(oneWayRes.status, 1, 'one-way arrow navigation fails tab-keyboard-navigation');
       assert.equal(oneWayRes.data.stateCoverage.tabs.keyboard.passed, false);
       assert.ok(oneWayRes.data.diagnostics.some(d => d.code === 'tab-keyboard-navigation'));
+      assert.match(oneWayRes.data.next, /references\/inspection\.md/, 'failed/needs-review verify hints reading references/inspection.md');
+      // B1: Execute the exact command printed in verify.mjs's next hint (both --no-guard and guarded via guard.mjs)
+      // plus negative path traversal test.
+      {
+        const hintMatch = oneWayRes.data.next.match(/via:\s*(node\s+.+?read\s+--path\s+references\/inspection\.md)/);
+        assert.ok(hintMatch, 'B1: verify.mjs next contains runnable read command');
+        const hintCmd = hintMatch[1];
+        const hintArgv = words(hintCmd);
+        const noGuardHint = spawnSync(process.execPath, [hintArgv[1], '--no-guard', ...hintArgv.slice(2)], { encoding: 'utf8' });
+        assert.equal(noGuardHint.status, 0, 'B1: --no-guard hint command exits 0: ' + noGuardHint.stderr);
+        assert.ok(noGuardHint.stdout.includes('# Render inspection') && noGuardHint.stdout.includes('--resolutions'), 'B1: --no-guard hint returns references/inspection.md content');
+        const guardTmp = join(work, 'b1-guard-tmp');
+        const guardData = join(guardTmp, 'craft-guide-guards-' + (process.getuid?.() ?? 'user'));
+        mkdirSync(guardTmp, { recursive: true });
+        const guardDecision = guard({ session_id: 'b1-hint', cwd: work, tool_name: 'Bash', tool_input: { command: hintCmd } }, { root: skill, data: guardData });
+        assert.notEqual(guardDecision.hookSpecificOutput?.permissionDecision, 'deny', 'B1: guard.mjs allows verify.mjs hint command');
+        const guardedHint = spawnSync(process.execPath, hintArgv.slice(1), { cwd: work, encoding: 'utf8', env: { ...process.env, TMPDIR: guardTmp } });
+        assert.equal(guardedHint.status, 0, 'B1: guarded hint command exits 0: ' + guardedHint.stderr);
+        assert.ok(guardedHint.stdout.includes('# Render inspection') && guardedHint.stdout.includes('--resolutions'), 'B1: guarded hint returns references/inspection.md content');
+        const travAttempt = spawnSync(process.execPath, [hintArgv[1], '--no-guard', 'read', '--path', 'references/../SKILL.md'], { encoding: 'utf8' });
+        assert.equal(travAttempt.status, 2, 'B1: path traversal references/../SKILL.md rejected with exit 2');
+      }
+
+      // End-to-end verify: overview-1440.png, --stage sketch (fast, skips tokens/dark/tabs),
+      // svg-colors routed to advisories (non-blocking), compositionProfile + whitespaceStats,
+      // and non-blocking advisory: planned-chapter-missing when visualContract promised a dark chapter.
+      const chapterPlan = {
+        visualPath: 'direct',
+        reason: 'Editorial page with promised dark chapter',
+        tools: {
+          generation: { status: 'available', evidence: 'Image generator available in session' },
+          viewing: { status: 'available', evidence: 'Browser screenshots' },
+        },
+        visualContract: {
+          source: 'custom-spec',
+          palette: 'Warm ivory canvas (#f3f2ec) paired with deep forest dark chapter (.on-dark #12211c) and ink (#111412)',
+          tonalPlan: 'Light editorial opener leading into one full-bleed dark chapter (.on-dark #12211c) for contrast',
+          typography: 'Instrument Serif / Inter for headings and editorial copy',
+        },
+        capabilities: Object.fromEntries(capabilities.map(c => [c.id, { choice: 'skip', evidence: 'Unit fixture' }])),
+      };
+      const chapterExtra = validatePlan(chapterPlan);
+      const chapterGuide = curriculum(chapterExtra);
+      const chapterState = join(work, 'chapter-state.json');
+      writeFileSync(chapterState, JSON.stringify({
+        schema: 1, extra: chapterExtra, plan: chapterPlan, phase: 'ready',
+        edition: chapterGuide.edition, acknowledged: chapterGuide.pages.length,
+      }));
+      const runChapterVerify = async (options = []) => {
+        let latest = null;
+        const origLog = console.log;
+        console.log = v => { latest = JSON.parse(v); };
+        try {
+          const status = await verify([html, '--state', chapterState, '--width', '1440,390', '--wait', '0', ...options]);
+          return { status, stdout: JSON.stringify(latest), data: latest };
+        } finally {
+          console.log = origLog;
+        }
+      };
+
+      const flatSectionsHtml = wrap(
+        `:root{--bg:#f3f2ec;--fg:#111412;--surface:#ffffff;--border:#d6d4cc;--accent:#1d4ed8;--accent-on:#ffffff;--font-body:system-ui,sans-serif;--text-hero:48px;--text-body:16px;--space-4:16px}
+         [data-theme="dark"]{--bg:#12211c;--fg:#f1f1ec;--surface:#1b2d27;--border:#2d453d;--accent:#60a5fa;--accent-on:#0f172a}`,
+        `*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-body)}
+         main{padding-bottom:var(--space-4)}section{min-height:520px;padding:48px 140px}section+section{margin-top:180px}
+         h1{font-size:var(--text-hero);margin:0 0 12px}
+         .tabs{display:flex;gap:16px}[role="tab"]{min-height:44px;min-width:96px;padding:10px 16px;border:1px solid var(--border);background:var(--surface);color:var(--fg)}
+         [role="tab"][aria-selected="true"]{background:var(--accent);color:var(--accent-on)}[hidden]{display:none}`,
+        `<main>
+           <section><h1>Chess Salon</h1><p>Opening prose with clear scale.</p>
+             <svg width="48" height="48" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="18" fill="#b91c1c"/><rect x="14" y="14" width="20" height="20" fill="#0ea5e9"/></svg>
+           </section>
+           <section>
+             <div role="tablist" class="tabs"><button role="tab" id="ct1" aria-selected="true" aria-controls="cp1">Schedule</button><button role="tab" id="ct2" aria-selected="false" aria-controls="cp2">Archive</button></div>
+             <div id="cp1" role="tabpanel"><p>Weekly blitz evenings.</p></div>
+             <div id="cp2" role="tabpanel" hidden><p>Past tournament records.</p></div>
+           </section>
+           <section><h2>Membership</h2><p>Apply in person.</p></section>
+         </main>
+         <script>const ts=[...document.querySelectorAll('[role=tab]')];const act=b=>{ts.forEach(x=>{const on=x===b;x.setAttribute('aria-selected',String(on));document.getElementById(x.getAttribute('aria-controls')).hidden=!on;});};ts.forEach((b,i)=>{b.onclick=()=>act(b);b.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const n=ts[(i+(e.key==='ArrowRight'?1:-1)+ts.length)%ts.length];n.focus();act(n);}};});</script>`
+      );
+      writeFileSync(html, flatSectionsHtml);
+
+      // (a) --stage sketch: fast, skips tokens/dark/tabs, generates overview-1440.png & compositionProfile with whitespaceStats.
+      const tSketch0 = Date.now();
+      const sketchRes = await runChapterVerify(['--stage', 'sketch']);
+      const sketchMs = Date.now() - tSketch0;
+      assert.equal(sketchRes.status, 0, '--stage sketch passes cleanly: ' + sketchRes.stdout);
+      assert.equal(sketchRes.data.stage, 'sketch');
+      assert.ok(sketchRes.data.overview && existsSync(sketchRes.data.overview), '--stage sketch generates overview-1440.png');
+      assert.equal(sketchRes.data.frames[0].overview, sketchRes.data.overview);
+      const sketchOvBuf = readFileSync(sketchRes.data.overview);
+      assert.equal(sketchOvBuf.subarray(1, 4).toString(), 'PNG');
+      assert.ok(sketchOvBuf.readUInt32BE(16) <= 1440 && sketchOvBuf.readUInt32BE(20) > 0);
+      assert.ok(!sketchRes.data.checks.some(c => c.name === 'tokens' || c.name === 'tokens-dark' || c.name === 'inspect-dark' || c.name.startsWith('inspect-tab-')), '--stage sketch skips tokens, dark theme and tab clicks');
+      assert.ok(sketchRes.data.compositionProfile?.whitespaceStats?.maxVerticalGapPx >= 140, 'sketch compositionProfile reports whitespaceStats');
+      assert.equal(sketchRes.data.compositionProfile.images.generationTool, 'available');
+      assert.match(sketchRes.data.compositionProfile.declaredFonts ?? '', /Instrument Serif/);
+      assert.match(sketchRes.data.next, /overview-1440\.png/, 'sketch next reminds to review overview-1440.png');
+      assert.ok(sketchMs < 15000, `sketch completed promptly (${sketchMs}ms)`);
+
+      // (b) --stage full: overview-1440.png, svg-colors -> advisory (non-blocking), planned-chapter-missing -> advisory (non-blocking).
+      const fullChapterRes = await runChapterVerify();
+      assert.equal(fullChapterRes.status, 0, 'full verify with svg-colors and planned-chapter-missing passes (both advisory): ' + fullChapterRes.stdout);
+      assert.equal(fullChapterRes.data.passed, true);
+      assert.equal(fullChapterRes.data.counts.tokenWarnings, 0, 'svg-colors is not counted in blocking tokenWarnings');
+      assert.ok(fullChapterRes.data.advisories.some(a => a.code === 'svg-colors' && a.severity === 'advisory'), 'svg-colors routed to advisories[]');
+      assert.ok(fullChapterRes.data.advisories.some(a => a.code === 'planned-chapter-missing' && a.severity === 'advisory'), 'planned-chapter-missing emitted as non-blocking advisory');
+      assert.ok(fullChapterRes.data.overview && existsSync(fullChapterRes.data.overview), 'full verify generates overview-1440.png');
+      assert.equal(fullChapterRes.data.frames[0].overview, fullChapterRes.data.overview);
+      assert.ok(typeof fullChapterRes.data.compositionSummary === 'string' && fullChapterRes.data.compositionSummary.includes('1440×'));
+
+      // (c) Adding the promised .on-dark chapter clears planned-chapter-missing AND passes tokens + tokens-dark cleanly.
+      const withDarkChapterHtml = flatSectionsHtml
+        .replace('[data-theme="dark"]{--bg:#12211c;--fg:#f1f1ec;--surface:#1b2d27;--border:#2d453d;--accent:#60a5fa;--accent-on:#0f172a}',
+          '[data-theme="dark"]{--bg:#12211c;--fg:#f1f1ec;--surface:#1b2d27;--border:#2d453d;--accent:#60a5fa;--accent-on:#0f172a}\n.on-dark{--bg:#12211c;--fg:#f1f1ec;--surface:#1b2d27;--border:#2d453d}')
+        .replace('h1{font-size:var(--text-hero);margin:0 0 12px}', 'h1{font-size:var(--text-hero);margin:0 0 12px}.on-dark{background:var(--bg);color:var(--fg)}')
+        .replace('<section><h2>Membership</h2>', '<section class="on-dark"><h2>Membership</h2>');
+      writeFileSync(html, withDarkChapterHtml);
+      const fulfilledChapterRes = await runChapterVerify();
+      assert.equal(fulfilledChapterRes.status, 0, 'page with fulfilled .on-dark chapter + [data-theme=dark] passes full verify: ' + fulfilledChapterRes.stdout);
+      assert.ok(!fulfilledChapterRes.data.advisories.some(a => a.code === 'planned-chapter-missing'), 'planned-chapter-missing clears once contrasting chapter is present');
+
+      // C1: .chapter-paper / paper spread / Russian бумажная глава recognition in checkPlannedChapterDrift.
+      {
+        const makePaperState = (name, tonalPlan, palette = 'Deep nocturnal slate (#12211c) canvas with ivory ink (#f1f1ec) and brass accent (#c49a45)') => {
+          const p = {
+            ...chapterPlan,
+            visualContract: {
+              source: 'custom-spec',
+              palette,
+              tonalPlan,
+              typography: 'Instrument Serif / Inter for headings and editorial copy',
+            },
+          };
+          const ex = validatePlan(p);
+          const g = curriculum(ex);
+          const st = join(work, `${name}-state.json`);
+          writeFileSync(st, JSON.stringify({ schema: 1, extra: ex, plan: p, phase: 'ready', edition: g.edition, acknowledged: g.pages.length }));
+          return st;
+        };
+        const runWithState = async (st, extraOpts = []) => {
+          let latest = null;
+          const origLog = console.log;
+          console.log = v => { latest = JSON.parse(v); };
+          try {
+            const status = await verify([html, '--state', st, '--width', '1440', '--wait', '0', '--stage', 'sketch', ...extraOpts]);
+            return { status, data: latest };
+          } finally {
+            console.log = origLog;
+          }
+        };
+        const flatDarkHtml = wrap(
+          ':root{--bg:#12211c;--fg:#f1f1ec;--font-body:system-ui,sans-serif;--text-hero:48px;--text-body:16px}',
+          '*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-body)}section{min-height:420px;padding:48px 120px}h1{font-size:var(--text-hero);margin:0 0 12px}',
+          '<main><section><h1>Nocturnal Salon</h1><p>First dark act.</p></section><section><h2>Manifesto</h2><p>Second dark act missing paper spread.</p></section></main>'
+        );
+        writeFileSync(html, flatDarkHtml);
+        const paperStateEn = makePaperState('paper-en', 'Dark nocturnal ground with one .chapter-paper spread for the manifesto');
+        const paperMissEn = await runWithState(paperStateEn);
+        assert.equal(paperMissEn.status, 0);
+        assert.ok(paperMissEn.data.advisories.some(a => a.code === 'planned-chapter-missing'), 'C1: .chapter-paper promise emits planned-chapter-missing when flat');
+        const paperStateRu = makePaperState('paper-ru', 'Тёмная основа и одна бумажная глава для каталога');
+        const paperMissRu = await runWithState(paperStateRu);
+        assert.equal(paperMissRu.status, 0);
+        assert.ok(paperMissRu.data.advisories.some(a => a.code === 'planned-chapter-missing'), 'C1: Russian бумажная глава promise emits planned-chapter-missing when flat');
+        const paperNegState = makePaperState('paper-neg', 'Dark nocturnal ground without .chapter-paper or paper spread');
+        const paperNegRes = await runWithState(paperNegState);
+        assert.equal(paperNegRes.status, 0);
+        assert.ok(!paperNegRes.data.advisories.some(a => a.code === 'planned-chapter-missing'), 'C1: explicit negation without .chapter-paper does not emit planned-chapter-missing');
+        writeFileSync(html, flatDarkHtml.replace('h1{font-size:var(--text-hero);margin:0 0 12px}', 'h1{font-size:var(--text-hero);margin:0 0 12px}.chapter-paper{background:#f3f2ec;color:#111412}').replace('<section><h2>Manifesto</h2>', '<section class="chapter-paper"><h2>Manifesto</h2>'));
+        const paperFulfilled = await runWithState(paperStateEn);
+        assert.equal(paperFulfilled.status, 0);
+        assert.ok(!paperFulfilled.data.advisories.some(a => a.code === 'planned-chapter-missing'), 'C1: fulfilled .chapter-paper section clears planned-chapter-missing');
+      }
     } finally {
       await sharedBrowser.close();
     }

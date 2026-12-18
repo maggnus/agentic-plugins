@@ -18,16 +18,17 @@
 // may end in ?query and/or #fragment, so a state (a tab, the back of a card,
 // an open menu) can be shot. Set CHROME_PATH to choose the browser.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
 import { launchBrowser, findBrowser, sha256, timed, exitClean, collectLocalAssets, computeSourceDigest } from './cdp.mjs';
 import { inspectPage, checkTabKeyboard } from './inspect.mjs';
 import { validateContract, waitForExpectations, evaluateExpectations } from './contract.mjs';
 import { validateScenario, applyScenario } from './scenario.mjs';
 
-const USAGE = 'usage: node shot.mjs <file-or-url> [--width 1440,390] [--height 900] [--mode auto|desktop|mobile] [--theme dark|light] [--full] [--strips] [--strips-near-click] [--scenario fixture.json] [--at <y|selector>] [--click <selector>]... [--out shot.png] [--inspect [--fit] [--strict] [--contract file.json]]';
+const USAGE = 'usage: node shot.mjs <file-or-url> [--width 1440,390] [--height 900] [--mode auto|desktop|mobile] [--theme dark|light] [--full] [--strips] [--strips-near-click] [--overview sheet.png] [--scenario fixture.json] [--at <y|selector>] [--click <selector>]... [--out shot.png] [--inspect [--fit] [--strict] [--contract file.json]]';
 const MAX_CAPTURE_HEIGHT = 16000;
 
 function cliError(message, exitCode = 2) {
@@ -66,6 +67,7 @@ export function parseShotArgs(argv) {
   const theme = flag('--theme');
   const contractPath = flag('--contract');
   const scenarioPath = flag('--scenario');
+  const overview = flag('--overview');
   const out = flag('--out');
   const target = args[0];
   const unknown = args.filter(a => a.startsWith('--'));
@@ -99,6 +101,7 @@ export function parseShotArgs(argv) {
     theme,
     contractPath,
     scenarioPath,
+    overview,
     out,
   };
 }
@@ -236,24 +239,167 @@ const HOVER_CONTRAST_FN = `function() {
     const a = fg[3];
     return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
   };
-  const ancestors = [];
+  const isVis = node => {
+    if (!node.getClientRects().length) return false;
+    for (let p = node; p; p = p.parentElement) {
+      const ps = getComputedStyle(p);
+      if (ps.visibility === 'hidden' || ps.visibility === 'collapse' || Number(ps.opacity) === 0 || ps.contentVisibility === 'hidden') return false;
+    }
+    return true;
+  };
+  const ancestorNodes = [];
   for (let p = this.parentElement; p; p = p.parentElement) {
     const ps = getComputedStyle(p);
     if (ps.backgroundImage !== 'none' || ps.mixBlendMode !== 'normal' || ps.filter !== 'none') return null;
-    ancestors.unshift(ps);
-  }
-  let parentBg = [255, 255, 255, 1];
-  for (const ps of ancestors) {
-    const pOp = parseFloat(ps.opacity);
-    const op = Number.isNaN(pOp) ? 1 : Math.max(0, Math.min(1, pOp));
-    const pCol = parse(ps.backgroundColor);
-    parentBg = over([pCol[0], pCol[1], pCol[2], pCol[3] * op], parentBg);
+    ancestorNodes.unshift(p);
   }
   const elOpRaw = parseFloat(st.opacity);
   const elOp = Number.isNaN(elOpRaw) ? 1 : Math.max(0, Math.min(1, elOpRaw));
   const bg = parse(st.backgroundColor);
   const fg = parse(st.color);
   if (!bg || !fg) return null;
+
+  const ancestorBgs = ancestorNodes.map(p => {
+    const ps = getComputedStyle(p);
+    const pOp = parseFloat(ps.opacity);
+    const op = Number.isNaN(pOp) ? 1 : Math.max(0, Math.min(1, pOp));
+    const pCol = parse(ps.backgroundColor);
+    return [pCol[0], pCol[1], pCol[2], pCol[3] * op];
+  });
+  let opaqueAncestorIdx = -1;
+  for (let i = ancestorBgs.length - 1; i >= 0; i--) {
+    if (ancestorBgs[i][3] >= 0.99) { opaqueAncestorIdx = i; break; }
+  }
+
+  let solidUnderByLca = null;
+  if (bg[3] * elOp < 0.99) {
+    const MEDIA_TAG = /^(?:img|picture|video|canvas|svg)$/;
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const ancIndex = new Map(ancestorNodes.map((n, idx) => [n, idx]));
+    const findLcaIdx = node => {
+      for (let p = node.parentElement; p; p = p.parentElement) {
+        const idx = ancIndex.get(p);
+        if (idx !== undefined) return idx;
+      }
+      return -1;
+    };
+    const paintRankUnder = (node, lca) => {
+      const path = [];
+      for (let p = node; p && p !== lca; p = p.parentElement) path.unshift(p);
+      for (const p of path) {
+        const ps = getComputedStyle(p);
+        const z = parseInt(ps.zIndex, 10);
+        if (!Number.isNaN(z)) return { layer: z < 0 ? -1 : 1, z };
+        if (ps.position !== 'static') return { layer: 1, z: 0 };
+      }
+      return { layer: 0, z: 0 };
+    };
+    const comparePaintOrder = (a, b, lca) => {
+      const ra = paintRankUnder(a, lca), rb = paintRankUnder(b, lca);
+      if (ra.layer !== rb.layer) return ra.layer - rb.layer;
+      if (ra.z !== rb.z) return ra.z - rb.z;
+      const pos = a.compareDocumentPosition(b);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+      if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+      return 0;
+    };
+    const underLayers = [];
+    const seenLayers = new Set();
+    if (cx >= 0 && cy >= 0 && cx < innerWidth && cy < innerHeight) {
+      const hitStack = document.elementsFromPoint(cx, cy);
+      let elHitIdx = hitStack.indexOf(this);
+      if (elHitIdx < 0) elHitIdx = hitStack.findIndex(h => this.contains(h));
+      if (elHitIdx >= 0) {
+        for (let h = elHitIdx + 1; h < hitStack.length; h++) {
+          const layer = hitStack[h];
+          if (ancIndex.has(layer) || this.contains(layer) || layer.contains(this) || !isVis(layer)) continue;
+          const lcaIdx = findLcaIdx(layer);
+          if (lcaIdx < 0 || opaqueAncestorIdx > lcaIdx) continue;
+          seenLayers.add(layer);
+          const ls = getComputedStyle(layer);
+          const isMedia = MEDIA_TAG.test(layer.localName);
+          const hasComplexPaint = ls.backgroundImage !== 'none' || ls.mixBlendMode !== 'normal' || ls.filter !== 'none';
+          const rawBg = parse(ls.backgroundColor);
+          const op = parseFloat(ls.opacity);
+          const effAlpha = rawBg[3] * (Number.isNaN(op) ? 1 : Math.max(0, Math.min(1, op)));
+          if (!isMedia && !hasComplexPaint && effAlpha <= 0) continue;
+          underLayers.push({ node: layer, lcaIdx, lca: ancestorNodes[lcaIdx], isComplex: isMedia || hasComplexPaint, bg: [rawBg[0], rawBg[1], rawBg[2], effAlpha], hitRank: h });
+        }
+      }
+    }
+    const visibleLayerRect = (node, stopAt) => {
+      const nr = node.getBoundingClientRect();
+      let left = nr.left, top = nr.top, right = nr.right, bottom = nr.bottom;
+      const pos = getComputedStyle(node).position;
+      if (pos === 'fixed') return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+      let clippingActive = pos !== 'absolute';
+      for (let p = node.parentElement; p && p !== stopAt && p !== document.documentElement; p = p.parentElement) {
+        const ps = getComputedStyle(p);
+        if (!clippingActive) {
+          if (ps.position !== 'static' || ps.transform !== 'none' || ps.filter !== 'none' || /^(?:layout|paint|strict|content)$/.test(ps.contain)) {
+            clippingActive = true;
+          } else {
+            continue;
+          }
+        }
+        const clipX = /^(?:hidden|clip|scroll|auto)$/.test(ps.overflowX);
+        const clipY = /^(?:hidden|clip|scroll|auto)$/.test(ps.overflowY);
+        if (clipX || clipY) {
+          const pr = p.getBoundingClientRect();
+          if (clipX) { left = Math.max(left, pr.left); right = Math.min(right, pr.right); }
+          if (clipY) { top = Math.max(top, pr.top); bottom = Math.min(bottom, pr.bottom); }
+        }
+      }
+      return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+    };
+    const scope = (opaqueAncestorIdx >= 0 && ancestorNodes[opaqueAncestorIdx] !== document.documentElement) ? ancestorNodes[opaqueAncestorIdx] : document.body;
+    for (const layer of scope.querySelectorAll('*')) {
+      if (seenLayers.has(layer) || layer === this || ancIndex.has(layer) || this.contains(layer) || layer.contains(this) || !isVis(layer)) continue;
+      const lr = visibleLayerRect(layer, scope);
+      if (lr.width <= 0 || lr.height <= 0 || cx < lr.left || cx > lr.right || cy < lr.top || cy > lr.bottom) continue;
+      const lcaIdx = findLcaIdx(layer);
+      if (lcaIdx < 0 || opaqueAncestorIdx > lcaIdx) continue;
+      const lca = ancestorNodes[lcaIdx];
+      if (comparePaintOrder(layer, this, lca) >= 0) continue;
+      const ls = getComputedStyle(layer);
+      const isMedia = MEDIA_TAG.test(layer.localName);
+      const hasComplexPaint = ls.backgroundImage !== 'none' || ls.mixBlendMode !== 'normal' || ls.filter !== 'none';
+      const rawBg = parse(ls.backgroundColor);
+      const op = parseFloat(ls.opacity);
+      const effAlpha = rawBg[3] * (Number.isNaN(op) ? 1 : Math.max(0, Math.min(1, op)));
+      if (!isMedia && !hasComplexPaint && effAlpha <= 0) continue;
+      seenLayers.add(layer);
+      underLayers.push({ node: layer, lcaIdx, lca, isComplex: isMedia || hasComplexPaint, bg: [rawBg[0], rawBg[1], rawBg[2], effAlpha], hitRank: null });
+    }
+    if (underLayers.length) {
+      underLayers.sort((a, b) => {
+        if (a.lcaIdx !== b.lcaIdx) return b.lcaIdx - a.lcaIdx;
+        if (a.hitRank !== null && b.hitRank !== null) return a.hitRank - b.hitRank;
+        return comparePaintOrder(b.node, a.node, a.lca);
+      });
+      const visibleUnder = [];
+      for (const layer of underLayers) {
+        if (layer.isComplex) return null;
+        visibleUnder.push(layer);
+        if (layer.bg[3] >= 0.99) break;
+      }
+      solidUnderByLca = new Map();
+      for (let i = visibleUnder.length - 1; i >= 0; i--) {
+        const layer = visibleUnder[i];
+        const bucket = solidUnderByLca.get(layer.lcaIdx) ?? [];
+        bucket.push(layer.bg);
+        solidUnderByLca.set(layer.lcaIdx, bucket);
+      }
+    }
+  }
+
+  let parentBg = [255, 255, 255, 1];
+  for (let i = 0; i < ancestorBgs.length; i++) {
+    parentBg = over(ancestorBgs[i], parentBg);
+    if (solidUnderByLca?.has(i)) {
+      for (const ubg of solidUnderByLca.get(i)) parentBg = over(ubg, parentBg);
+    }
+  }
   // Exact CSS Porter-Duff compositing: element bg & fg inside group, then group opacity over real parentBg.
   const effBg = over([bg[0], bg[1], bg[2], bg[3] * elOp], parentBg);
   const aOut = fg[3] + bg[3] * (1 - fg[3]);
@@ -359,6 +505,127 @@ async function checkHoverContrast(s) {
   return findings;
 }
 
+function escapeHtmlText(text) {
+  return String(text ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+// Render a compact overview contact sheet (<= 1440px wide) from captured strips
+// using an already-running headless Chromium instance (no external npm deps).
+export async function renderOverviewSheet(cdpOrOptions, strips, meta = {}, outPath) {
+  if (!outPath) throw cliError('renderOverviewSheet requires outPath', 2);
+  const resolvedOut = resolve(outPath);
+  const rawItems = Array.isArray(strips) ? strips.filter(st => st?.screenshot && existsSync(st.screenshot)) : [];
+  const items = rawItems.length
+    ? rawItems
+    : (meta?.fallbackScreenshot && existsSync(meta.fallbackScreenshot)
+      ? [{ index: 1, y: 0, width: meta.width || 1440, height: meta.height || meta.documentHeight || 900, screenshot: meta.fallbackScreenshot }]
+      : []);
+  if (!items.length) throw cliError('renderOverviewSheet: no existing strip screenshots provided', 2);
+
+  const pageWidth = Number(meta?.width) || items[0].width || 1440;
+  const docHeight = Number(meta?.documentHeight) || items.reduce((m, s) => Math.max(m, (s.y || 0) + (s.height || 0)), 0) || items[0].height || 900;
+  const cols = items.length === 1 ? 1 : items.length === 2 ? 2 : 3;
+  const sheetWidth = cols === 1 ? 1000 : cols === 2 ? 1320 : 1440;
+  const sourceLabel = meta?.sourceName ? escapeHtmlText(meta.sourceName) : 'page';
+  const cardsHtml = items.map((st, i) => {
+    const idx = st.index ?? (i + 1);
+    const y = Math.round(st.y ?? 0);
+    const h = st.height ? Math.round(st.height) : null;
+    const rangeTxt = h ? `y=${y}..${y + h}` : `y=${y}`;
+    const srcUrl = pathToFileURL(resolve(st.screenshot)).href;
+    return `<figure class="tile"><figcaption><span class="tag">S${idx}</span><span class="meta">(${rangeTxt})</span></figcaption><div class="frame"><img src="${escapeHtmlText(srcUrl)}" alt="S${idx}"></div></figure>`;
+  }).join('\n');
+
+  const sheetHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>
+    *{box-sizing:border-box}
+    html,body{margin:0;padding:0;background:#18181b;color:#f4f4f5;font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
+    .sheet{width:${sheetWidth}px;padding:20px 24px 24px;background:#18181b}
+    .hdr{display:flex;justify-content:space-between;align-items:baseline;gap:16px;padding-bottom:14px;margin-bottom:16px;border-bottom:1px solid rgba(255,255,255,.14)}
+    .title{font-weight:700;font-size:14px;letter-spacing:.03em;color:#fafafa}
+    .stats{font-size:12px;color:#a1a1aa}
+    .grid{display:grid;grid-template-columns:repeat(${cols},minmax(0,1fr));gap:18px;align-items:start}
+    .tile{margin:0;background:#27272a;border:1px solid rgba(255,255,255,.14);border-radius:6px;overflow:hidden}
+    figcaption{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;background:#202024;border-bottom:1px solid rgba(255,255,255,.1);font-size:12px}
+    .tag{font-weight:700;color:#fafafa}
+    .meta{color:#a1a1aa}
+    .frame{background:#09090b;line-height:0}
+    img{display:block;width:100%;height:auto}
+  </style></head><body><main class="sheet">
+    <header class="hdr">
+      <div class="title">OVERVIEW · ${sourceLabel}</div>
+      <div class="stats">${pageWidth} × ${Math.round(docHeight)} px · ${items.length} strip${items.length === 1 ? '' : 's'}</div>
+    </header>
+    <section class="grid">${cardsHtml}</section>
+  </main></body></html>`;
+
+  mkdirSync(dirname(resolvedOut), { recursive: true });
+  const tmpHtml = join(dirname(resolvedOut), `.craft-overview-${randomUUID()}.html`);
+  writeFileSync(tmpHtml, sheetHtml);
+
+  let browser = null;
+  let ownsBrowser = false;
+  let page = null;
+  let send = null;
+  if (typeof cdpOrOptions === 'function') {
+    send = cdpOrOptions;
+  } else if (cdpOrOptions && typeof cdpOrOptions.openPage === 'function') {
+    browser = cdpOrOptions;
+  } else if (cdpOrOptions && typeof cdpOrOptions.send === 'function') {
+    send = cdpOrOptions.send;
+  } else {
+    if (!findBrowser()) throw cliError('no Chrome, Chromium, Edge or Brave found; set CHROME_PATH', 3);
+    browser = await launchBrowser({ prefix: 'craft-design-overview-' });
+    ownsBrowser = true;
+  }
+
+  try {
+    if (browser) {
+      page = await browser.openPage();
+      send = page.send;
+    }
+    await send('Page.enable');
+    await send('Emulation.setDeviceMetricsOverride', { width: sheetWidth, height: 900, deviceScaleFactor: 1, mobile: false });
+    const loaded = page ? page.once('Page.loadEventFired', 15000) : null;
+    const nav = await send('Page.navigate', { url: pathToFileURL(tmpHtml).href });
+    if (nav?.errorText) throw new Error(nav.errorText);
+    if (loaded) await loaded.catch(() => {});
+    const measuredH = (await send('Runtime.evaluate', {
+      expression: `(async () => {
+        await Promise.race([
+          Promise.all([...document.images].map(img => img.decode().catch(() => {}))),
+          new Promise(r => setTimeout(r, 5000)),
+        ]);
+        return Math.ceil(document.querySelector('.sheet')?.getBoundingClientRect().height || document.documentElement.scrollHeight || 900);
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    })).result?.value ?? 900;
+    const captureHeight = Math.max(120, Math.min(Number(measuredH) || 900, MAX_CAPTURE_HEIGHT));
+    const { data } = await send('Page.captureScreenshot', {
+      format: 'png',
+      clip: { x: 0, y: 0, width: sheetWidth, height: captureHeight, scale: 1 },
+      captureBeyondViewport: true,
+    });
+    const pngBuf = Buffer.from(data, 'base64');
+    writeFileSync(resolvedOut, pngBuf);
+    return {
+      path: resolvedOut,
+      width: sheetWidth,
+      height: captureHeight,
+      stripsCount: items.length,
+      sha256: sha256(pngBuf),
+    };
+  } finally {
+    try { unlinkSync(tmpHtml); } catch {}
+    if (page) await page.close().catch(() => {});
+    if (ownsBrowser && browser) await browser.close().catch(() => {});
+  }
+}
+
 export async function runShot(rawOpts, sharedBrowser = null) {
   const opts = {
     widths: [1440],
@@ -377,13 +644,16 @@ export async function runShot(rawOpts, sharedBrowser = null) {
     theme: undefined,
     contractPath: undefined,
     scenarioPath: undefined,
+    overview: undefined,
+    skipHoverContrast: false,
+    skipTabKeyboard: false,
     out: undefined,
     logger: null,
     ...rawOpts,
   };
   const log = opts.logger?.log ?? ((...a) => console.log(...a));
   const logErr = opts.logger?.error ?? ((...a) => console.error(...a));
-  const { target, widths, height: heightFlag, wait, at, clicks, full, strips: stripsFlag, stripsNearClick, inspect, fit, strict, projectCss, mode, theme, contractPath, scenarioPath, out: outFlag } = opts;
+  const { target, widths, height: heightFlag, wait, at, clicks, full, strips: stripsFlag, stripsNearClick, inspect, fit, strict, projectCss, mode, theme, contractPath, scenarioPath, overview, skipHoverContrast, skipTabKeyboard, out: outFlag } = opts;
 
   let contract = null, contractBytes;
   try {
@@ -415,7 +685,7 @@ export async function runShot(rawOpts, sharedBrowser = null) {
 
   // A report named like its contract would otherwise destroy the expectations.
   // Also refuse aliases/hardlinks to either input, before launching the browser.
-  if (outFlag) {
+  if (outFlag || overview) {
     const inputs = [...(sourceFile ? [sourceFile] : []), ...(contractPath ? [contractPath] : []), ...(scenarioPath ? [scenarioPath] : [])];
     const sameFile = (a, b) => {
       if (resolve(a) === resolve(b)) return true;
@@ -423,11 +693,19 @@ export async function runShot(rawOpts, sharedBrowser = null) {
       const x = statSync(a), y = statSync(b);
       return x.dev === y.dev && x.ino === y.ino;
     };
-    for (const width of widths) {
-      const out = outPath(width, 0);
-      for (const result of [out, ...(inspect || scenario ? [out.replace(/\.png$/i, '') + '.json'] : [])]) {
-        if (inputs.some(input => sameFile(result, input))) {
-          throw cliError(`output would overwrite an input: ${result}`, 2);
+    if (overview) {
+      const ovResolved = resolve(overview);
+      if (inputs.some(input => sameFile(ovResolved, input))) {
+        throw cliError(`output would overwrite an input: ${ovResolved}`, 2);
+      }
+    }
+    if (outFlag) {
+      for (const width of widths) {
+        const out = outPath(width, 0);
+        for (const result of [out, ...(inspect || scenario ? [out.replace(/\.png$/i, '') + '.json'] : [])]) {
+          if (inputs.some(input => sameFile(result, input))) {
+            throw cliError(`output would overwrite an input: ${result}`, 2);
+          }
         }
       }
     }
@@ -634,7 +912,7 @@ export async function runShot(rawOpts, sharedBrowser = null) {
         if (missing) throw new Error(missing);
         await new Promise(ok => setTimeout(ok, 100));
       }
-      const hoverFindings = inspect ? await checkHoverContrast(s) : [];
+      const hoverFindings = inspect && !skipHoverContrast ? await checkHoverContrast(s) : [];
       const metrics = JSON.parse((await s('Runtime.evaluate', { expression: MEASURE(width), returnByValue: true })).result.value);
       const params = { format: 'png' };
       if (full) {
@@ -650,7 +928,8 @@ export async function runShot(rawOpts, sharedBrowser = null) {
       const strips = [];
       const uncoveredIntervals = [];
       let stripScope = null;
-      if (full && (stripsFlag || stripsNearClick || inspect)) {
+      const overviewWidth = widths.includes(1440) ? 1440 : widths[0];
+      if (full && (stripsFlag || stripsNearClick || inspect || (overview && width === overviewWidth))) {
         const captureHeight = Math.min(metrics.page, MAX_CAPTURE_HEIGHT);
         if (captureHeight > height * 1.35) {
           const MAX_STRIPS = 24;
@@ -716,6 +995,23 @@ export async function runShot(rawOpts, sharedBrowser = null) {
         }
       }
 
+      let overviewInfo = null;
+      if (overview && width === overviewWidth) {
+        overviewInfo = await renderOverviewSheet(
+          browser,
+          strips,
+          {
+            width,
+            height,
+            documentHeight: metrics.page,
+            sourceName: sourceFile ? basename(sourceFile) : target,
+            fallbackScreenshot: out,
+          },
+          overview,
+        );
+        log(`overview: ${overviewInfo.path}`);
+      }
+
       let evidence;
       const sourceDigest = sourceFile ? computeSourceDigest(sourceFile, { projectCss }) : null;
       if (inspect || scenario) {
@@ -726,6 +1022,7 @@ export async function runShot(rawOpts, sharedBrowser = null) {
           url,
           capturedAt: new Date().toISOString(),
           screenshot: out,
+          ...(overviewInfo ? { overview: overviewInfo.path } : {}),
           strips,
           ...(stripScope ? { stripScope } : {}),
           uncoveredIntervals,
@@ -799,7 +1096,7 @@ export async function runShot(rawOpts, sharedBrowser = null) {
           for (const result of [...ready, ...checks].filter(r => !r.pass)) report.findings.push({ code: 'content-contract', severity: 'error',
             selector: result.check.selector, message: 'Rendered content does not meet an explicit expectation.', evidence: result });
         }
-        if (clicks.length === 0) {
+        if (clicks.length === 0 && !skipTabKeyboard) {
           await checkTabKeyboard(s, report);
         }
         for (const error of runtime.errors) report.findings.push({ code: 'runtime-error', severity: contract?.noRuntimeErrors ? 'error' : 'review',
@@ -831,7 +1128,7 @@ export async function runShot(rawOpts, sharedBrowser = null) {
         : 'no horizontal overflow';
       log(out);
       log(`  ${width}x${height}${mobile ? ' mobile' : ''}${layout}, page height ${metrics.page}px, ${overflow}`);
-      frameResults.push({ width, height, mobile, out, reportPath, report: finalReport, metrics });
+      frameResults.push({ width, height, mobile, out, ...(overviewInfo ? { overview: overviewInfo.path } : {}), reportPath, report: finalReport, metrics });
     } finally {
       await page.close();
     }

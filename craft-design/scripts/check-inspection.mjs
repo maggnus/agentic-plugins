@@ -228,14 +228,15 @@ try {
       const strongHierarchy = await run('strong-hierarchy', advisorySuiteHtml.replace('font-size:24px', 'font-size:36px'), [], 1440, 640);
       assert.ok(!strongHierarchy.report.advisory.some(f => f.code === 'flat-hierarchy'), '36px / 16px (2.25x) does not trigger flat-hierarchy');
 
-      // competing-solid-actions stays in findings (review), covers <a href> CTAs, and excludes filter/tab groups.
+      // competing-solid-actions emits into report.advisory (non-blocking), covers <a href> CTAs, and excludes filter/tab groups.
       const competingHtml = '<!doctype html><body style="margin:0;background:#F8FAFC;color:#111">' +
         '<section data-craft-id="btn-sec1"><div style="display:flex;gap:12px">' +
         '<button style="background:#2563EB;color:#fff;width:140px;height:40px;border:0">Save</button>' +
         '<button style="background:#DC2626;color:#fff;width:140px;height:40px;border:0">Delete</button>' +
         '</div></section><section data-craft-id="btn-sec2"></section><section data-craft-id="btn-sec3"></section><section data-craft-id="btn-sec4"></section></body>';
       const competingCheck = await run('competing', competingHtml, [], 1440);
-      assert.ok(competingCheck.report.findings.some(f => f.code === 'competing-solid-actions' && f.severity === 'review'), 'competing-solid-actions detected as review');
+      assert.ok(competingCheck.report.advisory.some(f => f.code === 'competing-solid-actions' && f.severity === 'advisory'), 'competing-solid-actions detected as advisory');
+      assert.ok(!competingCheck.report.findings.some(f => f.code === 'competing-solid-actions'), 'competing-solid-actions is not a blocking review finding');
 
       const competingLinksHtml = '<!doctype html><body style="margin:0;background:#F8FAFC;color:#111">' +
         '<section data-craft-id="cta-sec1"><div style="display:flex;gap:12px">' +
@@ -243,7 +244,8 @@ try {
         '<a href="#demo" style="display:inline-flex;align-items:center;justify-content:center;background:#0F172A;color:#fff;width:140px;height:40px;text-decoration:none">Book demo</a>' +
         '</div></section><section data-craft-id="cta-sec2"></section><section data-craft-id="cta-sec3"></section><section data-craft-id="cta-sec4"></section></body>';
       const competingLinksCheck = await run('competing-links', competingLinksHtml, [], 1440);
-      assert.ok(competingLinksCheck.report.findings.some(f => f.code === 'competing-solid-actions' && f.severity === 'review'), 'competing-solid-actions detects paired solid <a href> CTAs');
+      assert.ok(competingLinksCheck.report.advisory.some(f => f.code === 'competing-solid-actions' && f.severity === 'advisory'), 'competing-solid-actions detects paired solid <a href> CTAs as advisory');
+      assert.ok(!competingLinksCheck.report.findings.some(f => f.code === 'competing-solid-actions'), 'competing-solid-actions links are not in findings');
 
       const filterBarHtml = '<!doctype html><body style="margin:0;background:#F8FAFC;color:#111">' +
         '<section data-craft-id="flt-sec1"><div class="filter-bar" data-filters style="display:flex;gap:12px">' +
@@ -251,7 +253,7 @@ try {
         '<button aria-pressed="true" style="background:#2563EB;color:#fff;width:130px;height:40px;border:0">Active</button>' +
         '</div></section><section data-craft-id="flt-sec2"></section><section data-craft-id="flt-sec3"></section><section data-craft-id="flt-sec4"></section></body>';
       const filterBarCheck = await run('filter-bar', filterBarHtml, [], 1440);
-      assert.ok(!filterBarCheck.report.findings.some(f => f.code === 'competing-solid-actions'), 'filter/toggle groups are excluded from competing-solid-actions');
+      assert.ok(!filterBarCheck.report.advisory.some(f => f.code === 'competing-solid-actions') && !filterBarCheck.report.findings.some(f => f.code === 'competing-solid-actions'), 'filter/toggle groups are excluded from competing-solid-actions');
 
       const cleanCardsHtml = '<!doctype html><body style="margin:0;background:#F8FAFC;color:#111">' +
         '<section data-craft-id="cc1" style="display:flex;gap:20px;padding:24px">' +
@@ -260,7 +262,7 @@ try {
         '<article style="background:#FFFFFF;padding:20px;border:1px solid #E2E8F0"><button style="background:#2563EB;color:#fff;width:140px;height:40px;border:0">Plan C</button></article>' +
         '</section><section data-craft-id="cc2"></section><section data-craft-id="cc3"></section></body>';
       const cleanCardsCheck = await run('clean-cards', cleanCardsHtml, [], 1440);
-      assert.ok(!cleanCardsCheck.report.findings.some(f => f.code === 'competing-solid-actions'), 'adjacent article cards with one solid CTA each do not trigger competing-solid-actions');
+      assert.ok(!cleanCardsCheck.report.advisory.some(f => f.code === 'competing-solid-actions') && !cleanCardsCheck.report.findings.some(f => f.code === 'competing-solid-actions'), 'adjacent article cards with one solid CTA each do not trigger competing-solid-actions');
       assert.ok(!cleanCardsCheck.report.advisory.some(f => f.code === 'sunken-inner-surface'), 'input and button inside white card do not trigger sunken-inner-surface');
 
       const edgeCleanHtml = '<!doctype html><body style="margin:0;background:#F8FAFC;color:#111">' +
@@ -279,7 +281,7 @@ try {
         '</section></main><section data-craft-id="ec4"></section></body>';
       const edgeCleanCheck = await run('edge-clean', edgeCleanHtml, [], 1440);
       assert.ok(!edgeCleanCheck.report.advisory.some(f => f.code === 'sunken-inner-surface'), '.on-dark inside white main, search wrapper, and tablist do not trigger sunken-inner-surface');
-      assert.ok(!edgeCleanCheck.report.findings.some(f => f.code === 'competing-solid-actions'), 'transparent grid column cards with gap:20px inside white section do not trigger competing-solid-actions');
+      assert.ok(!edgeCleanCheck.report.advisory.some(f => f.code === 'competing-solid-actions') && !edgeCleanCheck.report.findings.some(f => f.code === 'competing-solid-actions'), 'transparent grid column cards with gap:20px inside white section do not trigger competing-solid-actions');
 
       const wrappedFooterBtnsHtml = '<!doctype html><body style="margin:0;background:#F8FAFC;color:#111">' +
         '<section data-craft-id="wf1" style="background:#FFFFFF;padding:24px"><div style="display:flex;gap:12px">' +
@@ -287,7 +289,8 @@ try {
         '<div class="btn-wrap" style="height:40px"><button style="background:#DC2626;color:#fff;width:140px;height:40px;border:0">Delete</button></div>' +
         '</div></section><section data-craft-id="wf2"></section><section data-craft-id="wf3"></section><section data-craft-id="wf4"></section></body>';
       const wrappedFooterBtnsCheck = await run('wrapped-footer-btns', wrappedFooterBtnsHtml, [], 1440);
-      assert.ok(wrappedFooterBtnsCheck.report.findings.some(f => f.code === 'competing-solid-actions' && f.severity === 'review'), 'two solid buttons wrapped in small btn-wrap divs inside one panel still trigger competing-solid-actions');
+      assert.ok(wrappedFooterBtnsCheck.report.advisory.some(f => f.code === 'competing-solid-actions' && f.severity === 'advisory'), 'two solid buttons wrapped in small btn-wrap divs inside one panel trigger competing-solid-actions as advisory');
+      assert.ok(!wrappedFooterBtnsCheck.report.findings.some(f => f.code === 'competing-solid-actions'), 'wrapped competing-solid-actions is not in findings');
 
       // Mobile menu / disclosure buttons with aria-controls+aria-expanded (without tab role/context or role="tabpanel" target)
       // must NOT be classified as discoveredStates.tabs, while genuine tabs and tabpanel controllers still are.
@@ -338,7 +341,126 @@ try {
       assert.ok(scopedStripsRun.report.strips.length >= 1 && scopedStripsRun.report.strips.length < fullStripsRun.report.strips.length, 'scoped tab capture emits strictly fewer strips than full capture');
       assert.deepEqual(scopedStripsRun.report.uncoveredIntervals, [], '--strips-near-click does not mark intentionally skipped regions as uncoveredIntervals');
 
-      console.log('inspection fixtures passed: clipping, occlusion, repair, scroll policy, WCAG inline links, captions, 7 advisory heuristics, CTA/filter calibration, names, images, fonts, state and hashes');
+      // Photo hero (<img> + gradient .scrim + light text/button) on light <body>: 0 false text-contrast & hover-contrast-loss,
+      // both above and below the fold, while solid-background contrast bugs & opaque cards over photos are still caught.
+      const photoSvgUri = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500"><rect width="1200" height="500" fill="#1b2a24"/></svg>');
+      const photoHeroHtml = `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>*{box-sizing:border-box}body{margin:0;background:#f3f2ec;color:#111;font:16px/1.5 Arial,sans-serif}
+        .hero{position:relative;min-height:420px;overflow:hidden}.hero img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
+        .scrim{position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0.12),rgba(0,0,0,0.75));pointer-events:none}
+        .copy{position:relative;z-index:1;padding:48px}.hero-hdr{position:relative;z-index:2;padding:48px}.ghost{background:rgba(0,0,0,0.22);color:#fff;border:1px solid #fff;min-height:44px;padding:10px 20px}
+        .ghost:hover{background:rgba(255,255,255,0.22);color:#fff}
+        .opaque-card{margin-top:16px;background:#ffffff;padding:16px;width:300px}
+        .sib-white-card{position:absolute;left:0;right:0;bottom:0;height:140px;background:#ffffff;z-index:1;pointer-events:none}
+        .sib-white-copy{position:absolute;left:48px;bottom:48px;z-index:2}
+        .sib-section{position:relative;min-height:160px;padding:32px}.sib-bg{position:absolute;inset:0;background:#12211c;pointer-events:none}
+        .sib-copy{position:relative;z-index:1}.spacer{height:900px;padding:32px}</style>
+        <body><main>
+          <section class="hero">
+            <img src="${photoSvgUri}" alt="Club interior">
+            <div class="scrim" aria-hidden="true"></div>
+            <header class="hero-hdr">
+              <h1 id="hero-title" style="color:#ffffff;font-size:48px;margin:0 0 12px">Grand Chess Salon</h1>
+              <p id="hero-sub" style="color:#f4f4f0">White editorial copy inside nested header over photo and scrim.</p>
+              <button id="hero-cta" class="ghost" type="button">Reserve board</button>
+              <div class="opaque-card"><p id="bad-in-opaque-card" style="color:#eeeeee;margin:0">Unreadable on white card</p></div>
+            </header>
+          </section>
+          <section class="hero" style="min-height:320px">
+            <img src="${photoSvgUri}" alt="Card backdrop" style="z-index:0">
+            <div class="copy"><section class="inner"><p id="nested-sec-good" style="color:#ffffff">White text inside nested section over photo</p></section></div>
+            <div class="sib-white-card" aria-hidden="true"></div>
+            <div class="sib-white-copy"><p id="bad-over-white-sib" style="color:#ffffff;margin:0">White over opaque white sibling</p></div>
+          </section>
+          <section class="sib-section">
+            <div class="sib-bg" aria-hidden="true"></div>
+            <div class="sib-copy">
+              <h2 id="good-on-dark-sib" style="color:#ffffff;margin:0 0 8px">Readable on solid sibling</h2>
+              <p id="bad-on-dark-sib" style="color:#1b2e28;margin:0">Low contrast on solid sibling</p>
+            </div>
+          </section>
+          <section class="spacer">
+            <p id="real-bad-contrast" style="color:#eeeee8">Real low contrast on light canvas</p>
+          </section>
+          <section class="hero">
+            <img src="${photoSvgUri}" alt="Lower photo">
+            <div class="scrim" aria-hidden="true"></div>
+            <header class="hero-hdr">
+              <h2 id="below-fold-hero-h2" style="color:#ffffff;font-size:36px;margin:0 0 8px">Below-fold nested header heading</h2>
+              <p id="below-fold-hero-p" style="color:#f4f4f0;margin:0">Below-fold nested header copy over photo and scrim.</p>
+            </header>
+          </section>
+        </main></body></html>`;
+      const photoHeroRun = await run('photo-hero', photoHeroHtml, ['--full'], 1440, 720);
+      const contrastSelectors = photoHeroRun.report.findings.filter(f => f.code === 'text-contrast').map(f => f.selector);
+      assert.ok(photoHeroRun.report.coverage.complexBackgroundsSkipped >= 5, 'photo hero marks text over img+scrim (including nested <header>/<section>) as complexBackgroundsSkipped');
+      assert.ok(!contrastSelectors.includes('#hero-title') && !contrastSelectors.includes('#hero-sub') && !contrastSelectors.includes('#hero-cta'), 'above-fold nested <header> text/button over photo+scrim produce 0 false text-contrast');
+      assert.ok(!contrastSelectors.includes('#nested-sec-good'), 'nested <section> over outer <section> photo produces 0 false text-contrast');
+      assert.ok(!contrastSelectors.includes('#below-fold-hero-h2') && !contrastSelectors.includes('#below-fold-hero-p'), 'below-fold (y > 1200) nested <header> heading/copy over photo+scrim produce 0 false text-contrast');
+      assert.ok(!contrastSelectors.includes('#good-on-dark-sib'), 'solid dark sibling layer composites cleanly for readable white text');
+      assert.ok(!photoHeroRun.report.findings.some(f => f.code === 'hover-contrast-loss' && f.selector === '#hero-cta'), 'ghost button inside nested <header> over photo+scrim does not trigger false hover-contrast-loss');
+      assert.ok(contrastSelectors.includes('#real-bad-contrast'), 'real low contrast on solid light canvas is still caught');
+      assert.ok(contrastSelectors.includes('#bad-on-dark-sib'), 'real low contrast on solid dark sibling is still caught');
+      assert.ok(contrastSelectors.includes('#bad-in-opaque-card'), 'low contrast inside opaque white card over photo is still caught');
+      assert.ok(contrastSelectors.includes('#bad-over-white-sib'), 'white text over opaque white sibling layer above photo is still caught');
+
+      // Decorative [aria-hidden="true"] bleed/quiet typography is exempt from text-clipped and text-contrast, while real defects still report.
+      const bleedTypeHtml = html(`
+        <section style="position:relative;width:320px;height:110px;overflow:hidden;border:1px solid #ccc;background:#ffffff">
+          <span id="bleed-num" aria-hidden="true" style="position:absolute;right:-32px;top:-28px;font-size:160px;line-height:1;opacity:0.15">01</span>
+          <span id="quiet-aria-num" aria-hidden="true" style="position:absolute;left:8px;top:4px;font-size:48px;line-height:1;color:#e5e5e5">02</span>
+          <p style="position:relative;z-index:1;margin:16px">Editorial chapter copy</p>
+        </section>
+        <section style="width:200px;height:40px;overflow:hidden;background:#ffffff">
+          <p id="real-clipped-text" style="margin:0">First line<br>Second line<br>Third hidden line</p>
+        </section>
+        <section style="background:#ffffff;padding:8px">
+          <p id="real-quiet-text" style="margin:0;color:#e5e5e5">Low contrast non-hidden text</p>
+        </section>`);
+      const bleedTypeRun = await run('bleed-type', bleedTypeHtml, [], 720, 640);
+      const clippedSelectors = bleedTypeRun.report.findings.filter(f => f.code === 'text-clipped').map(f => f.selector);
+      const bleedContrastSelectors = bleedTypeRun.report.findings.filter(f => f.code === 'text-contrast').map(f => f.selector);
+      assert.ok(!clippedSelectors.includes('#bleed-num'), 'aria-hidden decorative bleed numeral does not trigger text-clipped');
+      assert.ok(clippedSelectors.includes('#real-clipped-text'), 'non-aria-hidden clipped text still triggers error: text-clipped');
+      assert.ok(!bleedContrastSelectors.includes('#quiet-aria-num'), 'aria-hidden quiet decorative numeral (opacity: 1) does not trigger text-contrast');
+      assert.ok(bleedContrastSelectors.includes('#real-quiet-text'), 'non-aria-hidden low-contrast text still triggers text-contrast');
+
+      // compositionProfile + whitespaceStats + shot.mjs --overview contact sheet PNG (<= 1440px wide).
+      const overviewPng = join(work, 'overview-1440.png');
+      const profileHtml = `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>*{box-sizing:border-box}body{margin:0;background:#f3f2ec;color:#111;font:16px/1.5 Arial,sans-serif}
+        section{padding:48px 180px}section.s1{min-height:700px}section.s2{min-height:700px;margin-top:220px}
+        section.s3{min-height:700px;background:#12211c;color:#f4f4f0}
+        h1{font-size:64px;margin:0 0 16px}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+        .card{background:#fff;border:1px solid #d4d4ce;padding:20px;min-height:120px}</style>
+        <body><main>
+          <section class="s1"><h1>Editorial Masthead</h1><p>Opening story paragraph with generous scale.</p><img src="${photoSvgUri}" width="400" height="220" alt="Hero photo"></section>
+          <section class="s2"><div class="cards"><article class="card">Card A</article><article class="card">Card B</article><article class="card">Card C</article></div></section>
+          <section class="s3"><h2>Dark chapter</h2><p>Contrasting full-bleed band.</p></section>
+        </main></body></html>`;
+      const profileRun = await run('profile-overview', profileHtml, ['--full', '--overview', overviewPng], 1440, 900);
+      assert.equal(profileRun.status, 0, profileRun.stdout);
+      assert.equal(profileRun.report.overview, overviewPng, '--overview path recorded in frame report');
+      assert.ok(existsSync(overviewPng), 'overview-1440.png written to disk');
+      const ovBuf = readFileSync(overviewPng);
+      assert.equal(ovBuf.subarray(1, 4).toString(), 'PNG', 'overview-1440.png is a valid PNG');
+      const ovWidth = ovBuf.readUInt32BE(16), ovHeight = ovBuf.readUInt32BE(20);
+      assert.ok(ovWidth > 0 && ovWidth <= 1440 && ovHeight > 0, `overview PNG dimensions (${ovWidth}x${ovHeight}) fit <= 1440px wide`);
+      const cp = profileRun.report.compositionProfile;
+      assert.ok(cp && cp.documentHeight >= 2000 && cp.viewportRatio >= 2, 'compositionProfile captures documentHeight and viewportRatio');
+      assert.equal(cp.topSections, 3, 'compositionProfile counts topSections');
+      assert.ok(cp.sectionBackgrounds.length >= 2, 'compositionProfile detects contrasting section backgrounds');
+      assert.equal(cp.boxedCardSections, 1, 'compositionProfile detects boxedCardSections');
+      assert.equal(cp.images.count, 1, 'compositionProfile counts decoded images');
+      assert.equal(cp.images.inFirstScreen, true, 'compositionProfile detects first-screen image');
+      assert.equal(cp.typographyScale.h1Px, 64);
+      assert.equal(cp.typographyScale.ratio, 4);
+      assert.ok(cp.whitespaceStats && cp.whitespaceStats.maxVerticalGapPx >= 200, 'whitespaceStats detects large vertical gap');
+      assert.ok(cp.whitespaceStats.largeVerticalGaps.some(g => g.gapPx >= 200), 'largeVerticalGaps reports >= 140px void');
+      assert.ok(cp.whitespaceStats.contentCoverageRatio > 0 && cp.whitespaceStats.contentCoverageRatio < 1, 'contentCoverageRatio in (0, 1)');
+      assert.ok(cp.whitespaceStats.emptyMarginShare >= 0 && cp.whitespaceStats.emptyMarginShare < 1, 'emptyMarginShare in [0, 1)');
+
+      console.log('inspection fixtures passed: clipping, bleed-type, photo-hero contrast, occlusion, repair, scroll policy, WCAG inline links, captions, 8 advisory heuristics, compositionProfile, overview sheet, names, images, fonts, state and hashes');
     } finally {
       await browser.close();
     }

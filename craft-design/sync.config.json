@@ -93,10 +93,18 @@
       "animation-discipline"
     ]
   },
+  "coreSections": {
+    "taste-skill": [
+      "01",
+      "02",
+      "05",
+      "10"
+    ]
+  },
   "craftExclude": [
     "FUTURE_SECTIONS.md"
   ],
-  "splitThresholdBytes": 20000,
+  "splitThresholdBytes": 32000,
   "downscaleImagesOverBytes": 300000,
   "downscaleMaxPixels": 420,
   "excludedByDecision": {

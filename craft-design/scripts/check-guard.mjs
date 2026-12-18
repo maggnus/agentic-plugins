@@ -64,6 +64,14 @@ try {
  assert.ok(blocked(guard(event(`node ${script} next --state ${statePath} --receipt receipt | head -1`),options)));
  assert.ok(blocked(guard(event(`python3 -c "print('craft-guide.mjs')"`),options)));
  assert.ok(!blocked(guard(event(`node ${script} status --state ${statePath}`),options)));
+ // Batch read --path ... --pick ... is allowed during reading phase while direct shell access to library/ and state stays blocked.
+ const pickResource='skills/taste-skill/sections/';
+ assert.ok(!blocked(guard(event(`node ${script} read --path ${pickResource} --pick 01,02`),options)),'guide read --pick is allowed during reading phase');
+ const readingPick=spawnSync(process.execPath,[script,'read','--path',pickResource,'--pick','01,02'],{cwd:dir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+ assert.equal(readingPick.status,0,readingPick.stderr);
+ assert.ok(readingPick.stdout.startsWith(`LIBRARY ${pickResource} [pick=01,02] 1/1\n`),'observed read --pick works during reading phase in 1 call');
+ assert.ok(blocked(guard(event(`node ${script} read --path ${pickResource} --pick 01,02 | head -5`),options)),'piped read --pick stays blocked during reading phase');
+ assert.ok(blocked(guard(event(`cat ${join(skillRoot,'library/skills/taste-skill/sections/01-0-brief-inference-read-the-room-before-anything-.md')}`),options)),'direct shell read of library section stays blocked during reading phase');
  // The printed Next works from another cwd in the Codex form (session cwd, command only).
  const status=spawnSync(process.execPath,[script,'status','--state',statePath],{cwd:dir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
  assert.equal(status.status,0,status.stderr);
@@ -117,6 +125,20 @@ try {
   assert.ok(!blocked(guard(form(`node ${script} read --path ${resource}`),options)),client+': guide read is allowed while choosing');
   const out=child();assert.equal(out.status,0,client+': '+out.stderr);assert.ok(out.stdout.startsWith(`LIBRARY ${resource} 1/`),client+': observed read returns the page');
   assert.equal(child().status,2,client+': the observed proof is single-use');
+  // Batch read --pick allowed while choosing; piped --pick and direct shell reads of sections/ stay blocked.
+  assert.ok(blocked(guard(form(`cat ${join(libPath,'skills/taste-skill/sections/01-0-brief-inference-read-the-room-before-anything-.md')}`),options)),client+': direct shell read of split section stays blocked while choosing');
+  assert.ok(blocked(guard(form(`node ${script} read --path ${pickResource} --pick 01,02 | head -5`),options)),client+': piped read --pick stays blocked while choosing');
+  assert.ok(!blocked(guard(form(`node ${script} read --path ${pickResource} --pick 01,02`),options)),client+': guide read --pick allowed while choosing');
+  const pickOut=spawnSync(process.execPath,[script,'read','--path',pickResource,'--pick','01,02'],{cwd:work,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+  assert.equal(pickOut.status,0,client+': '+pickOut.stderr);
+  assert.ok(pickOut.stdout.startsWith(`LIBRARY ${pickResource} [pick=01,02] 1/1\n`),client+': observed read --pick returns picked sections in 1 call');
+  assert.equal(spawnSync(process.execPath,[script,'read','--path',pickResource,'--pick','01,02'],{cwd:work,encoding:'utf8',env:{...process.env,TMPDIR:dir}}).status,2,client+': read --pick proof is single-use');
+  // Guard allows reading canonical references/inspection.md (verify.mjs failure hint) while blocking piped variants.
+  assert.ok(!blocked(guard(form(`node ${script} read --path references/inspection.md`),options)),client+': guide read --path references/inspection.md allowed');
+  const refOut=spawnSync(process.execPath,[script,'read','--path','references/inspection.md'],{cwd:work,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+  assert.equal(refOut.status,0,client+': '+refOut.stderr);
+  assert.ok(refOut.stdout.startsWith('LIBRARY references/inspection.md 1/')&&refOut.stdout.includes('--resolutions'),client+': observed read references/inspection.md returns content');
+  assert.ok(blocked(guard(form(`node ${script} read --path references/inspection.md | head -5`),options)),client+': piped read references/inspection.md blocked');
  }
  assert.ok(!blocked(guard({...event(''),tool_name:'Read',tool_input:{file_path:join(skillRoot,'library',resource)}},options)),'a client read tool also works while choosing');
  assert.ok(blocked(guard(event('echo premature > index.html'),options)),'choosing is not authoring');
@@ -171,6 +193,10 @@ try {
  const agyRead=spawnSync(process.execPath,[script,'read','--path',resource],{cwd:agyDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
  assert.equal(agyRead.status,0,agyRead.stderr);
  assert.ok(agyRead.stdout.startsWith(`LIBRARY ${resource} 1/`),'antigravity: observed read returns the page');
+ assert.ok(agyAllowed(guard(agyCmd(`node ${script} read --path library/${pickResource} --pick 01,02`),options)),'antigravity: guide read --pick with library/ prefix allowed while choosing');
+ const agyPick=spawnSync(process.execPath,[script,'read','--path',`library/${pickResource}`,'--pick','01,02'],{cwd:agyDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+ assert.equal(agyPick.status,0,agyPick.stderr);
+ assert.ok(agyPick.stdout.startsWith(`LIBRARY ${pickResource} [pick=01,02] 1/1\n`),'antigravity: observed read --pick returns picked sections in 1 call');
  // Antigravity malformed stdin with "conversationId" fails closed with { decision: "deny" }.
  const badAgyStdin=spawnSync(process.execPath,[guardScript],{input:'{"conversationId":"agy-broken","toolCall":{',encoding:'utf8'});
  assert.equal(badAgyStdin.status,0,badAgyStdin.stderr);

@@ -13,8 +13,8 @@ import { inflateSync } from 'node:zlib';
 import { exportTokens, importTokens, inspectHtml, runTokensCheck, themeRange } from '../skills/craft-design/scripts/tokens.mjs';
 import { findBrowser, launchBrowser } from '../skills/craft-design/scripts/cdp.mjs';
 import { parseShotArgs, runShot } from '../skills/craft-design/scripts/shot.mjs';
-import { parseCraftRequires } from '../skills/craft-design/scripts/craft-guide.mjs';
-import { applyCraftRequiresOverride, rebuildCatalog, rebrandTree } from './sync-library.mjs';
+import { parseCraftRequires, parseCoreSections } from '../skills/craft-design/scripts/craft-guide.mjs';
+import { applyCoreSectionsOverride, applyCraftRequiresOverride, applyEntryOverlay, rebuildCatalog, rebrandTree, unsplitEntry } from './sync-library.mjs';
 
 const plugin = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repo = join(plugin, '..');
@@ -178,11 +178,15 @@ assert.ok(catalogSkillIds.includes('design-system'), 'design-system skill is ind
 for (const dsRef of ['ENTRY.md', 'references/checklist.md', 'references/token-architecture.md']) {
   assert.ok(existsSync(join(library, 'skills/design-system', dsRef)), `design-system includes ${dsRef}`);
 }
+const directionsDocIds = [...read(join(library, 'directions.md')).matchAll(/^### .+?`\(id:\s*([^)]+)\)`/gm)].map(m => m[1].trim());
 assert.deepEqual(
   [...catalogDirectionIds].sort(),
-  ['atmospheric-spatial', 'brutalist-experimental', 'chromatic-swiss', 'dark-precision', 'editorial-monocle', 'human-approachable', 'modern-minimal', 'tactile-architectural', 'tech-utility'],
-  'catalog.tsv indexes all 9 visual directions'
+  [...directionsDocIds].sort(),
+  'catalog.tsv indexes every visual direction declared in directions.md'
 );
+for (const baseDir of ['atmospheric-spatial', 'brutalist-experimental', 'chromatic-swiss', 'dark-precision', 'editorial-cinema', 'editorial-monocle', 'human-approachable', 'modern-minimal', 'nocturnal-tactile', 'tactile-architectural', 'tech-utility']) {
+  assert.ok(catalogDirectionIds.includes(baseDir), `catalog.tsv includes baseline direction ${baseDir}`);
+}
 
 // Split entries link to existing sections; overlays are applied.
 for (const entry of readdirSync(join(library, 'skills'))) {
@@ -215,11 +219,17 @@ assert.ok(atelierTokens.includes('#efe7d2') && atelierTokens.includes('#ed6f5c')
 const size = walk(library).reduce((sum, p) => sum + statSync(p).size, 0);
 assert.ok(size < 5 * 1024 * 1024, `curated library stays under 5 MB (${(size / 1048576).toFixed(2)} MB)`);
 assert.ok(statSync(join(skill, 'references/charter-craft.md')).size < 24500, 'charter-craft.md stays under 24.5 KB');
-for (const overlayId of ['dashboard', 'mobile-app']) {
+for (const overlayId of ['dashboard', 'mobile-app', 'taste-skill']) {
   const overlayBody = read(join(plugin, 'overlays', overlayId + '.md')).trim();
   const entryBody = read(join(library, 'skills', overlayId, 'ENTRY.md'));
   assert.ok(overlayBody.length > 50 && entryBody.includes(overlayBody), `${overlayId}/ENTRY.md includes its adaptation overlay`);
 }
+assert.equal(config.splitThresholdBytes, 32000, 'sync.config.json splitThresholdBytes raised to 32000');
+assert.deepEqual(config.coreSections?.['taste-skill'], ['01', '02', '05', '10'], 'sync.config.json declares taste-skill coreSections');
+assert.equal(existsSync(join(library, 'skills/emil-design-eng/sections')), false, 'emil-design-eng merged back into whole ENTRY.md without sections/');
+const emilMerged = read(join(library, 'skills/emil-design-eng/ENTRY.md'));
+assert.ok(Buffer.byteLength(emilMerged) > 25000 && emilMerged.includes('# Design Engineering') && emilMerged.includes('## Review Checklist'), 'emil-design-eng ENTRY.md contains full merged content');
+assert.deepEqual(parseCoreSections(read(join(library, 'skills/taste-skill/ENTRY.md'))), ['01', '02', '05', '10'], 'taste-skill ENTRY.md carries craft.core_sections in frontmatter');
 
 // Run sync-library.mjs --check (rebrand & hygiene verification).
 execFileSync(process.execPath, [join(plugin, 'scripts/sync-library.mjs'), '--check'], { stdio: 'inherit' });
@@ -323,6 +333,29 @@ execFileSync(process.execPath, [join(plugin, 'scripts/sync-library.mjs'), '--che
     rebuildCatalog(libStage);
     assert.equal(read(join(libStage, 'skills/web-prototype/ENTRY.md')), entryAfter1, 'rebuildCatalog is idempotent on ENTRY.md');
     assert.equal(read(join(libStage, 'catalog.tsv')), catalogAfter1, 'rebuildCatalog is idempotent on catalog.tsv');
+
+    // Overlay, coreSections, and unsplitEntry idempotence regressions.
+    const overlaySample = '> **craft-design adaptation — Demo.**\n> - Rule one.\n';
+    const rawEntry = '---\nname: sample\ncraft:\n  mode: prototype\n---\n\n# Sample\n\nBody.\n';
+    const withOverlay = applyEntryOverlay(rawEntry, overlaySample);
+    assert.ok(withOverlay.includes(overlaySample.trim()), 'applyEntryOverlay injects multi-line adaptation blockquote');
+    assert.equal(applyEntryOverlay(withOverlay, overlaySample), withOverlay, 'applyEntryOverlay is idempotent');
+    const updatedOverlay = '> **craft-design adaptation — Demo v2.**\n> - Rule two.\n';
+    const replacedOverlay = applyEntryOverlay(withOverlay, updatedOverlay);
+    assert.ok(replacedOverlay.includes('Demo v2') && !replacedOverlay.includes('Rule one'), 'applyEntryOverlay replaces older adaptation blockquote cleanly');
+
+    const withCore = applyCoreSectionsOverride(rawEntry, ['01', '02', '05', '10']);
+    assert.deepEqual(parseCoreSections(withCore), ['01', '02', '05', '10'], 'applyCoreSectionsOverride injects craft.core_sections');
+    assert.equal(applyCoreSectionsOverride(withCore, ['01', '02', '05', '10']), withCore, 'applyCoreSectionsOverride is idempotent');
+
+    const unsplitDir = join(libStage, 'skills/mini-unsplit');
+    mkdirSync(join(unsplitDir, 'sections'), { recursive: true });
+    writeFileSync(join(unsplitDir, 'sections/01-a.md'), '## A\nAlpha.\n');
+    writeFileSync(join(unsplitDir, 'sections/02-b.md'), '## B\nBeta.\n');
+    const splitIndex = '---\nname: mini-unsplit\n---\n\n# Mini\n\n## Sections\n\nThis entry was split by craft-design so that only the needed parts are read.\n\n| Section | Size |\n|---|---|\n| [A](sections/01-a.md) | 1 KB |\n| [B](sections/02-b.md) | 1 KB |\n';
+    const unsplitOut = unsplitEntry(unsplitDir, splitIndex, 32000);
+    assert.equal(existsSync(join(unsplitDir, 'sections')), false, 'unsplitEntry deletes sections/ when merged size <= threshold');
+    assert.ok(unsplitOut.includes('## A\nAlpha.') && unsplitOut.includes('## B\nBeta.') && !unsplitOut.includes('This entry was split by craft-design'), 'unsplitEntry restores complete ENTRY.md');
   } finally {
     rmSync(libStage, { recursive: true, force: true });
   }

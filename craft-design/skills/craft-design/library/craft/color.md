@@ -1,89 +1,129 @@
 # Color craft rules
 
-Universal color rules applied on top of the active `DESIGN.md`. The
-design system supplies the palette tokens; this file enforces how to
-*use* them.
+Universal color and light-optics rules applied on top of the active visual
+contract or `DESIGN.md`. The contract supplies the tokens; this file governs
+how color, polarity and surface light behave across regimes.
 
 > Adapted from [refero_skill](https://github.com/referodesign/refero_skill)
-> (MIT). All examples reference the standard tokens
-> (`--bg`, `--surface`, `--surface-2`, `--fg`, `--muted`, `--border`, `--border-strong`, `--accent`).
+> (MIT), calibrated for OKLch optics and `instrument` vs. `editorial` regimes.
 
-## Palette structure
+## Palette structure by regime
 
-Plan only the palette layers that the artifact actually needs before writing any CSS (quiet neutral or contract canvas + 0–10% of one focal `--accent`; `--accent-2` and semantic status hues only when real data series or live states require them; pure monochrome/print with 0% chromatic accent is equally valid):
+### 1. Neutral UI Framework `[instrument]` `[publication]`
+For operational software, dashboards, documentation and long-form reading,
+neutral grounds carry cognitive calm while one accent signals state:
 
 | Layer | Share of pixels | Tokens |
 |---|---|---|
-| **Neutrals / base** | Dominant (70–90% or contract canvas) | `--bg`, `--surface`, `--surface-2`, `--fg`, `--muted`, `--border`, `--border-strong` |
-| **Focal accent** (one) | 0–10% | `--accent`, `--accent-on`, optional quiet tint `--accent-soft` (`color-mix(in oklch, var(--accent) 12%, transparent)`, never for body text) |
-| **Conditional secondary** | Only if distinct data series/poles require | `--accent-2` |
+| **Neutrals / base** | Dominant (`70–90%` or contract canvas) | `--bg`, `--surface`, `--surface-2`, `--fg`, `--muted`, `--border`, `--border-strong` |
+| **Focal accent** (one) | `0–10%` | `--accent`, `--accent-on`, optional `--accent-soft` (`color-mix(in oklch, var(--accent) 12%, transparent)`, never for body text) |
+| **Conditional secondary** | Only for distinct data series/poles | `--accent-2` |
 | **Conditional semantic** | Only for live states/incidents | `--success`, `--warn`, `--danger` |
-| **Effect** | <1% | gradients, glows; rarely justified |
+| **Effect** | `< 1%` | rarely justified |
 
-## Surface planes & separation
+### 2. Material & Atmospheric Light Palette `[editorial]`
+Do **not** choke a cultural venue, restaurant, studio or flagship brand under a
+`70–90%` sterile neutral cap. Paint with **material mass and temperature**:
+- **Rich ground planes:** deep espresso-charcoal, bottle-green baize, saturated
+  Swiss cobalt/vermilion, mineral limestone or archival cream paper—chosen from
+  the subject's real materials, not default `#F4F1EA` oatmeal.
+- **Full-bleed photographic color fields:** let a cohesive `3–5` frame photo
+  series carry tonal richness, tying UI tokens directly to the Lighting Bible's
+  shadows, highlights and accents.
+- **Temperature contrast & intentional chapters:** pair warm key accents (aged
+  brass, ochre, vermilion) against cool dusk or deep ink grounds, and mark 1–2
+  narrative turns with full-bleed contrast chapters (`.on-dark`,
+  `.band-chromatic`, `.chapter-paper`) re-declaring every dependent token at
+  `>= 4.5:1` / `>= 3:1` contrast.
 
-Choose the surface organization that fits the genre and medium:
+## Dark Mode as Lighting, Not Toggle `[editorial]`
 
-1. **Airy / structural:** whitespace, typographic scale, and hairline dividers (`1px solid var(--border)`) carry hierarchy without boxes, fills, or drop shadows.
-2. **Layered / tactile:** stepped `oklch()` surfaces without **contour congestion** ("box inside a box"):
-   - **Light — elevated on tinted canvas (`L_bg <= L_surface2 <= L_surface`):** `--bg` (`oklch(0.968 0.004 H)`) → `--surface-2` (`0.980`) → `--surface` (`0.998`) with `1px solid oklch(0.20 0.01 H / 0.10)` and a color-harmonized layered shadow.
-   - **Light — recessed on pure white:** `#ffffff` canvas → `#f8fafd` / `#e5edf5` panels (`ΔL = -0.015..-0.055`) + `1px` line without shadows (Stripe, Emil Kowalski). Subtle pairs (`#f8fafd` on `#ffffff` with a soft border and no shadow) may emit non-blocking `advisory/weak-surface-separation` in `inspect.mjs` — keep it consciously when chosen (`advisory/sunken-inner-surface` applies instead to a recessed panel nested inside an elevated card on a tinted canvas).
-   - **Dark (monotonic step-up & white-alpha):** solid steps (`0.14 → 0.19 → 0.23` or precision `ΔL = +0.025..+0.040`) or composited `rgba(255,255,255, 0.02 / 0.05 / 0.08)` layers (Linear, Raycast, Mercury) preserving canvas hue, with `oklch(1 0 0 / 0.08)` borders and top specular rims — declare every translucent surface, rim, and border as a `:root` token inside `/* tokens:start */ ... /* tokens:end */` and consume via `var(--...)` in component CSS to avoid `literal` warnings in `tokens.mjs check`.
-   - **Transparent inner regions:** charts, KPIs, logs, and footers inside `--surface` stay `transparent` with `1px solid var(--border)` hairlines; reserve `--surface-2` for functional wells (`thead`, switch tracks, code blocks), never repainting nested blocks to `--bg`.
-   - **Neutral chroma (`C`) & CTA regimes:** pick one neutral strategy — *achromatic* (`C = 0`, galleries/terminals), *micro-tinted* (`C_bg = 0.002–0.005`, `C_muted = 0.008–0.015` — 3–5× higher on mid-greys against simultaneous contrast), or *atmospheric* (`C = 0.020–0.055`, Stripe/Mercury). On dark tools, a **light-achromatic primary CTA** (`#e5e5e6`–`#ededed` + dark ink, Linear/Vercel/Raycast) is valid alongside chromatic CTAs; for vivid hardware/consumer brands, progressively enhance via `Display P3` / `oklch` `C > 0.25`.
-   - **Alternate contrast chapters (`.on-dark`, `.band-chromatic`, `.chapter-light`):** 1–2 decisive chapters per page, re-declaring every dependent token inside the scope (`>= 4.5:1` / `>= 3:1`).
+In `[editorial]`, **polarity is part of the art direction**:
+- **Do NOT bolt a light/dark theme switcher into the header** of a club,
+  restaurant, exhibition, portfolio or flagship launch unless the user
+  explicitly requested dual themes.
+- Commit to the primary polarity that embodies the subject's lighting (e.g.,
+  deep evening darkness for an after-hours salon; daylight gallery or bold
+  chromatic planes for a studio), then build visual drama with 1–2 full-bleed
+  contrast chapters rather than a redundant dark-mode clone.
+- Never build dark polarity by blindly inverting light hexes into flat swamp
+  black + neon buttons—stage real dark surfaces, warm highlights and calibrated
+  contrast.
+- Dual light/dark toggles remain native and welcome in `[instrument]` apps,
+  developer docs and design systems.
+
+## Surface planes, materiality & token hygiene
+
+Choose the surface system fitting the regime:
+1. **Cinematic / photographic & tactile `[editorial]`:** edge-to-edge imagery,
+   directional gradient scrims over `<img>`, confident flat color planes, and
+   subtle film-grain texture (`::before` / `::after` overlay with inline noise
+   SVG `< 30 KB`, `opacity <= 0.06`, `mix-blend-mode: overlay`,
+   `pointer-events: none`) to eliminate sterile digital flatness and 8-bit
+   banding.
+2. **Airy / structural `[publication]` `[instrument]`:** whitespace, scale and
+   crisp `1px solid var(--border)` hairlines without heavy boxes or shadows.
+3. **Layered / tactile `[instrument]`:** monotonic `oklch()` steps without
+   contour congestion ("box inside a box"):
+   - **Light — elevated on tinted canvas (`L_bg <= L_surface2 <= L_surface`):**
+     `--bg` (`0.968`) → `--surface-2` (`0.980`) → `--surface` (`0.998`) +
+     subtle border and tinted two-layer shadow.
+   - **Light — recessed on pure white:** `#ffffff` canvas → `#f8fafd`/`#e5edf5`
+     panels (`ΔL = -0.015..-0.055`) + `1px` line without shadows (non-blocking
+     `advisory/weak-surface-separation` is acceptable when chosen deliberately).
+   - **Dark (monotonic step-up & white-alpha):** solid steps (`0.14 → 0.19 →
+     0.23` or `ΔL = +0.025..+0.040`) or subtle white-alpha overlays preserving
+     canvas hue, with crisp top specular rims (`inset 0 1px 0`).
+   - **Transparent inner regions:** charts, KPIs and logs inside `--surface`
+     stay `transparent` with `1px` dividers; reserve `--surface-2` for
+     functional wells (`thead`, tracks, code blocks).
+   - **Neutral chroma (`C`) & CTA regimes:** pick *achromatic* (`C = 0`),
+     *micro-tinted* (`C_bg = 0.002–0.005`, `C_muted = 0.008–0.015`) or
+     *atmospheric* (`C = 0.020–0.055`). On dark tools, a light-achromatic CTA
+     (`#ededed` + dark ink) is valid; for vivid hardware/consumer brands,
+     progressively enhance via `Display P3` / `oklch` `C > 0.25`.
+
+**Token hygiene (one rule):** declare semantic palette, surface, typography,
+radius and elevation tokens inside `/* tokens:start */ ... /* tokens:end */`
+(including `.on-dark`, `.band-chromatic`, `.chapter-paper` and
+`[data-theme="dark"]` overrides) and consume via `var(--...)` in CSS.
+Achromatic translucent `rgba(0,0,0,α)` / `rgba(255,255,255,α)` /
+`oklch(0|1 0 0 / α)` values are permitted directly inside `box-shadow`,
+`text-shadow`, `filter`, and `linear-gradient` / `radial-gradient`
+(photographic scrims) without bloating `:root`; borders and hairlines still
+use `var(--border)`.
 
 ## Perceptual color & light physics
 
-- **Helmholtz–Kohlrausch:** high-chroma hues read brighter than grey at identical `L`; slightly lower `L` or `C` on large saturated blocks/badges.
-- **Simultaneous contrast (Albers) & Bezold–Brücke:** tint text on colored planes with the base hue instead of `rgba(0,0,0,α)`; check extreme hover/lightness steps for hue drift and compensate `H` slightly.
-- **Unified light, shadows & borders (Comeau / Hobday / Tufte):** keep one overhead `x:y` light angle. On light themes, use color-harmonized 2–4-layer shadows (contact umbra + tinted penumbra, not muddy black blur). On dark themes, use lightness steps + top specular rim (`inset 0 0.5px 0` / `0 1px 0`) + `box-shadow: 0 0 0 1px` rings instead of `border`. Pair optical glass with chroma lift (`backdrop-filter: blur(20–24px) saturate(1.4–1.6)`) and subtle grain (`mix-blend-mode: overlay`) to prevent dark 8-bit banding. Obey **double-contrast borders** (darker than both planes on light; lighter than both on dark), add `inset 0 0 0 1px oklch(0 0 0 / 0.08)` on light-edge photos/avatars, and apply **Tufte's `1 + 1 = 3` / smallest effective difference** (never stack fill + heavy border + shadow). Declare every multi-layer shadow, specular rim, and `inset` edge (`oklch(0 0 0 / 0.08)`, `rgba(255,255,255,0.08)`, etc.) as a `:root` token inside `/* tokens:start */ ... /* tokens:end */` and reference it via `var(--...)` in component styles so `tokens.mjs check` emits zero `literal` warnings.
+- **Helmholtz–Kohlrausch:** high-chroma hues read brighter than grey at equal
+  `L`; slightly lower `L` or `C` on large saturated planes.
+- **Simultaneous contrast (Albers) & Bezold–Brücke:** tint text on colored
+  planes with the base hue instead of grey; check strong hover/lightness shifts
+  for hue drift and compensate `H` slightly.
+- **Unified light, shadows & borders:** share one overhead light angle. Use
+  tinted multi-layer shadows on light themes (contact umbra + soft penumbra),
+  top specular rims + `box-shadow` hairline rings on dark themes, and optical
+  glass (`backdrop-filter: blur(20px) saturate(1.5)`) strictly over live
+  photography/canvases. Obey **double-contrast borders** (darker than both
+  planes on light; lighter than both on dark) and **Tufte's `1 + 1 = 3`**
+  (never stack fill + heavy border + shadow).
 
-## Contrast minimums
+## Contrast minimums & canvas ceiling
 
-Run these as gates, not goals:
+Run these as hard gates, never as goals:
 
 | Pair | Minimum |
 |---|---|
-| Normal text (<24 px regular, or <18.66 px bold) on background | **4.5:1** |
-| Large text (≥24 px regular or ≥18.66 px bold, per WCAG 2.1/2.2) | **3:1** |
+| Normal text (`< 24px` regular, or `< 18.66px` bold) on background | **4.5:1** |
+| Large text (`>= 24px` regular or `>= 18.66px` bold, WCAG 2.1/2.2) | **3:1** |
 | UI components and graphical objects against adjacent surfaces | **3:1** |
 
-When the brand color clashes (low-contrast indigo on light background is
-common), darken the accent to a `600`-level shade for text use; reserve
-the brand-bright variant for fills only.
-
-## Canvas polarity & contrast ceiling
-
-Fatigue comes from **21:1 body-text contrast**, not `#000`/`#fff` alone. Soft defaults (`#0f0f0f`/`#fafafa`) remain safe; pure `#000000` or `#ffffff` canvases are equally valid (Vercel, Stripe, Pentagram, Teenage Engineering) **when body text stays around `15–18:1`** (`L <= 0.95` on black, e.g. `#ededed`; `L >= 0.20` on white, e.g. `#1a1a1a` / `#061b31`).
-
-On dark surfaces, prefer semi-transparent white borders (`rgba(255,255,255,0.08)`) or `box-shadow` hairline rings — declared as `:root` tokens inside `/* tokens:start */ ... /* tokens:end */` and applied via `var(--...)` — over solid dark lines.
-
-## Semantic color naming
-
-Always name tokens by **purpose**, never by hue:
-
-```css
-/* good */
---accent: #2f6feb;
---success: #17a34a;
-
-/* bad — locks you out of theming */
---blue-500: #2f6feb;
---green-500: #17a34a;
-```
-
-## Anti-defaults
-
-- **Indigo `#6366f1`** (Tailwind `indigo-500`) is the most reliable
-  AI-slop tell. The active `DESIGN.md` provides `--accent`; use it. If
-  the brief truly needs indigo, make the user say so explicitly. If
-  your `DESIGN.md` encodes indigo as `--accent`, that is intentional —
-  `scripts/tokens.mjs` only flags hardcoded literals outside `:root`, so
-  `var(--accent)` passes cleanly.
-- **Two-stop "trust" gradient** (purple → blue, blue → cyan, etc.) on a
-  hero is the second most reliable tell. A flat surface + one
-  type-driven hierarchy beats it every time.
-- **Decorative gradients with no functional purpose**. Gradients should
-  separate hierarchies (header → body, primary CTA → secondary), not
-  decorate empty space.
+- **Canvas polarity & ceiling:** fatigue comes from `21:1` body contrast, not
+  pure `#000`/`#fff` alone. Both soft canvases (`#0f0f0f`/`#fafafa`) and pure
+  `#000000`/`#ffffff` are valid **when body text sits around `15–18:1`**
+  (`L <= 0.95` on black; `L >= 0.20` on white).
+- **Semantic naming:** name tokens by purpose (`--accent`, `--success`), never
+  by raw hue (`--blue-500`), so chapter overrides stay clean.
+- **Anti-defaults:** never ship uncontracted Tailwind indigo (`#6366f1`),
+  two-stop purple/cyan hero trust gradients, or default `#F4F1EA` oatmeal +
+  terracotta unless genuinely commanded by the brand.

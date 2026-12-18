@@ -1,141 +1,184 @@
 # Render inspection
 
-## Complete verification and repair
+## Verification stages & Live Canvas Loop
 
-Use `verify.mjs FILE --state STATE --width 1440,390 --fit` for a responsive
-single-screen artifact (default heights 900 and 844). Omit `--fit` when scrolling
-is intended: ordinary pages are captured in full by default, and long scrolling
-pages also emit overlapping **1:1 viewport strips** (`frame-*-s1.png`,
-`frame-*-s2.png`, …) with per-strip hashes and `uncoveredIntervals` so fine
-typography and SVG details can be audited at true 1:1 pixel scale. Explicit `--at`
-keeps a targeted capture; `--fit` keeps the viewport. `verify.mjs` runs strict
-theme checks and render inspection in a shared Chromium session, then validates
-source, PNG and strip hashes before reporting a pass. It returns current counts,
-per-frame reports, a bounded diagnostic list and the exact `repeatCommand`.
+`verify.mjs FILE --state STATE --width 1440,390` runs strict theme checks and
+render inspection in a shared Chromium session, validates source, PNG and strip
+hashes, writes `summary.json` and captures into `.craft-verification` next to
+the state, and returns current counts, `compositionProfile`, per-frame reports,
+bounded diagnostics and the exact `repeatCommand`.
 
-Read the saved `summary.json` for any omitted diagnostics. Repair confirmed causes
-and repeat the full command after edits; inspect **EVERY** new PNG (every width
-`frame-*.png`, **ALL** 1:1 viewport strips `frame-*-s*.png`, and every state
-capture `frame-dark-*.png` and `state-tab-*-<width>.png` on each width). A
-previously passing width may regress after a shared style change. Never copy an
-old PNG or count into the final delivery.
+Choose the stage matching the workflow phase:
+
+- **`--stage sketch` (Live Canvas Stage 1):** run on the lean visual skeleton
+  (`~300–500` lines: real photo series in `img/`, color bands, tonal breaks,
+  display scale and primary focal object, before heavy JS or forms). Emits the
+  full-page contact sheet **`overview-1440.png`** plus `frame-1440-s1.png` and
+  `compositionProfile` while skipping `tokens`, `tokens-dark`, `inspect-dark`
+  and tab-click sweeps and not blocking `passed` on `unresolvedReviews` (render
+  `errors` and check failures still block), so you can inspect pacing, graphic
+  mass and dead voids and recut early.
+- **`--stage calibrate`:** fast first-screen calibration (`1440×900` and
+  `390×844` without `--full`), deferring `unused-token` and `mutation-no-effect`
+  while keeping `literal` warnings blocking.
+- **`--stage full` (default — Stage 2 delivery):** captures the full document,
+  emits **`overview-1440.png`** alongside overlapping **1:1 viewport strips**
+  (`frame-*-s1.png`, `frame-*-s2.png`, … with per-strip hashes and
+  `uncoveredIntervals`), records `compositionProfile`, and—without `--at`—tests
+  declared `[data-theme="dark"]` states and up to 6 inactive tabs
+  (`stateCoverage`, `stateFrames`).
+
+Use `--fit` only for single-screen no-scroll artifacts (default heights `900`
+desktop, `844` phone). Explicit `--at` keeps a targeted capture.
+
+Read `summary.json` for any omitted diagnostics. Repair confirmed causes and
+repeat the full command after edits; inspect **`overview-1440.png`** and
+**EVERY** new PNG (every width `frame-*.png`, **ALL** 1:1 viewport strips
+`frame-*-s*.png`, and every state capture `frame-dark-*.png` and
+`state-tab-*-<width>.png` on each width). A previously passing width may
+regress after a shared style change. Never copy an old PNG or count into the
+final delivery.
+
+## Contact sheet (`overview-1440.png`) & `compositionProfile`
+
+For multi-section pages, `verify.mjs` / `inspect.mjs` emit two compositional
+aids designed for the Art-Director Critique Pass in `charter.md`:
+
+- **`overview-1440.png`:** a full-page scaled contact sheet showing every act
+  together in one glance—built to expose filing-cabinet uniformity, dead
+  `160–200px` blank gaps, one-legged left headers, weak tonal contrast and
+  bloated page length that can hide when viewing isolated strips one by one.
+- **`compositionProfile`** (recorded in `summary.json` and desktop frame JSON):
+  - **`whitespaceStats`:** summarizes vertical inter-section voids, empty
+    canvas ratios, horizontal column balance and total document height to flag
+    dead-void bloat.
+  - **`sectionBackgrounds`:** samples resolved background surfaces and
+    lightness across major bands to detect single-tone monotony and verify
+    planned `.on-dark` / `.band-chromatic` / `.chapter-paper` chapters.
+  - **`images`:** counts rendered `<img>` assets, tracks hero-fold coverage,
+    intrinsic-vs-rendered ratios and viewport area to spot single-postcard
+    under-staging in `editorial` builds.
+
+## Findings: blocking vs. advisory
 
 Findings are split into three severities:
 
 - **`error` (blocking):** objective render, layout, accessibility-name, image,
-  truncation or contract/scenario failures; fail `technicalPassed` (`status: 'failed'`, exit 1).
-- **`review` (blocking until fixed or resolved):** objective visual or interaction
-  defects (`text-contrast`, `possible-occlusion`, `small-target`,
-  `bloated-mobile-header`, `hover-contrast-loss`, `competing-solid-actions`,
-  `broken-theme-toggle`, `tab-keyboard-navigation`, `internal-horizontal-scroll`,
-  `svg-label-overlap`, `svg-label-collision`, runtime errors). When
-  `technicalPassed` is true but `unresolvedReviews > 0`, `verify.mjs` returns
-  `passed: false`, `status: 'needs-review'`, and exit code `1`.
-- **`advisory` (non-blocking):** compositional and aesthetic heuristics
-  (`primitive-svg`, `card-grid-monotony`, `sunken-inner-surface`,
+  truncation or contract/scenario failures; fail `technicalPassed`
+  (`status: 'failed'`, exit 1).
+- **`review` (blocking until fixed or resolved):** objective visual or
+  interaction defects (`text-contrast`, `possible-occlusion`, `small-target`,
+  `bloated-mobile-header`, `hover-contrast-loss`,
+  `broken-theme-toggle`, `tab-keyboard-navigation`,
+  `internal-horizontal-scroll`, `svg-label-overlap`, `svg-label-collision`,
+  runtime errors). When `technicalPassed` is true but `unresolvedReviews > 0`,
+  `verify.mjs` returns `passed: false`, `status: 'needs-review'`, exit `1`.
+- **`advisory` (non-blocking):** compositional, media and aesthetic cues
+  (`planned-chapter-missing`, `svg-colors`, `competing-solid-actions`,
+  `primitive-svg`, `card-grid-monotony`, `sunken-inner-surface`,
   `weak-surface-separation`, `canvas-bleed-through`, `flat-hierarchy`,
   `cramped-uppercase`, and `capture-truncated` when 1:1 `strips` are emitted).
-  They never fail `passed`, never require `--resolutions`, and serve as
-  visual-review cues alongside the PNGs.
+  They never fail `passed`
+  and never require `--resolutions`; use them alongside `overview-1440.png`
+  and 1:1 strips during art-director review:
+  - **`planned-chapter-missing`:** `visualContract.tonalPlan` promised a dark,
+    paper or chromatic contrast chapter that was not observed in
+    `compositionProfile.sectionBackgrounds`. Verify visually and restore the
+    missing tonal turn rather than flattening the page.
+  - **`svg-colors`:** literal fill/stroke colors inside inline SVG artwork or
+    diagrams are reported as non-blocking `advisory` rather than blocking
+    `tokenWarnings` (structural CSS color literals outside `:root` remain
+    blocking).
 
 `technicalPassed` covers mandatory technical checks (`unchanged`, zero
 `checkFailures`, `tokenWarnings`, `renderErrors`, and all requested frames).
-`passed` also requires zero `unresolvedReviews` (`reviewResolved: true`); `clean`
-requires zero `renderReviews` altogether. Fix review defects in the layout, or
-supply `--resolutions FILE` (`version: 1`, matching `sourceSha256`,
+`passed` also requires zero `unresolvedReviews` (`reviewResolved: true`);
+`clean` requires zero `renderReviews` altogether. Fix review defects in the
+layout, or supply `--resolutions FILE` (`version: 1`, matching `sourceSha256`,
 `items: [{ code, width, selector, state?, resolution: 'false-positive'|'source-exception'|'verified-after-scroll', rationale|reason (>= 15 chars), evidence? (>= 10 chars) }]`;
-`state` defaults to `'default'`, set `'dark-theme'` or `'tab-N'` for non-default
-states). `evidence` (`>= 10 chars`) is required for `'source-exception'` and
-`'verified-after-scroll'` (and optional for `'false-positive'`, where
-`rationale`/`reason` alone suffices; if provided on `false-positive`, it must
+`state` defaults to `'default'`, set `'dark-theme'` or `'tab-N'` for
+non-default states). `evidence` (`>= 10 chars`) is required for
+`'source-exception'` and `'verified-after-scroll'` (optional for
+`'false-positive'`, where `rationale`/`reason` suffices; if present it must
 still be `>= 10 chars`). Both `width` and `selector` (for element-level
-findings) are required so one entry cannot bulk-waive every element or viewport
-of a code. Stale `sourceSha256` fails before browser work; targeted
-`false-positive` resolutions with explicit `width`, exact `selector`, and
-`rationale`/`reason` are accepted, while bulk waivers omitting `width` or
-`selector` are rejected. In `--stage full` without `--at`, `verify.mjs` also
-verifies declared `[data-theme="dark"]` states and up to 6 inactive tabs
-(`stateCoverage`, `stateFrames`). For `state-tab-*` captures on long pages, 1:1
-strips are automatically scoped to the switched tab region (`--strips-near-click`),
-while baseline `frame-*` and `frame-dark-*` captures keep full-page strips. When
-no visible `[data-theme-toggle]` control is found, dark mode is activated by
-setting `data-theme="dark"` on `<html>`, so dynamic theme-label scripts should
-observe `<html>` attribute changes (`MutationObserver`) or mark their toggle
-button with `data-theme-toggle`. `status` separates `passed`, `needs-review`,
-`failed` (confirmed technical findings) and `incomplete` (missing evidence or tool
-failure).
-A warning exit is a quality result, not a tool failure. Neither boolean proves
-visual quality or content. `coverage` states the scope explicitly; each frame's
-`capture` records image dimensions, document height and whether the whole document
-was captured. When a full capture exceeds the image height limit,
-`capture-truncated` is emitted as `advisory` if 1:1 viewport `strips` are
-generated (with `uncoveredIntervals` recorded for any remaining sections) and as
-a blocking `error` only when no `strips` are present; in either case, inspect
-the strips and capture any uncovered sections explicitly. Never remove content
-or merely switch to `--at` to claim full coverage. Preserve the incomplete full
-report, take additional `--at` captures, and state that the complete page was
-reviewed through multiple images rather than a single full verification. Internal
-scroll regions are reported separately: a full document canvas does not capture
-their offscreen contents. Capture their relevant states explicitly.
+findings) are required so one entry cannot bulk-waive a code. Stale
+`sourceSha256` fails before browser work.
 
-`tokens.mjs check FILE --width 1440,390 --strict --json` returns structured theme
-evidence. Check responsive widths together. It supports both self-contained HTML
-themes (`/* tokens:start */ ... /* tokens:end */`) and **local project CSS**
-linked via relative `<link rel="stylesheet" href="...">` inside the artifact or
-project directory (distinct from untrusted external CSS CDNs flagged by
-`external-css`; only allowlisted font CDNs are permitted). A token with no visible
-matched consumer at one width, and an observed binding at another requested width,
-is recorded as inactive there rather than broken; tokens bound exclusively to
-dynamic pseudo-class states (`:hover`, `:focus-visible`, `:active`, `:disabled`,
-`:invalid`) or inactive media blocks are deferred rather than flagged as
-`mutation-no-effect`, and zero-width invisible borders (`border: 0`) do not trigger
-`possible-duplicate`. An overridden visible consumer, unknown stylesheet
-applicability, or no observed effect anywhere still warns. This is a conservative
-heuristic; it does not prove every consumer follows a token. Matching values alone
-do not make distinct semantic tokens duplicates; browser defaults are not copied
-author values. Bundled design-system scales remain protected in `exceptions` even
-when key brand tokens (such as `--accent` or `--font-*`) are adapted for the brief;
-custom author tokens still undergo the ordinary checks. Preserve project/imported
-scales and report unresolved source-contract exceptions explicitly.
+For `state-tab-*` captures on long pages, 1:1 strips are automatically scoped
+to the switched tab region (`--strips-near-click`), while baseline `frame-*`
+and `frame-dark-*` captures keep full-page strips. Scoped contrast chapters
+(`.on-dark`, `.band-chromatic`, `.chapter-paper`, `.chapter-light`) are
+evaluated directly in place without requiring a `[data-theme="dark"]` header
+toggle. When a `[data-theme="dark"]` scope is declared without a visible
+`[data-theme-toggle]` control, dark mode is activated on `<html>`, so dynamic
+toggle-label scripts should observe `<html>` via `MutationObserver` or mark
+their toggle with `data-theme-toggle`.
 
-`node <skill>/scripts/inspect.mjs <file-or-url> --width 1440,390`
+`status` separates `passed`, `needs-review`, `failed` (confirmed technical
+findings) and `incomplete` (missing evidence or tool failure). A warning exit
+is a quality result, not a tool failure. Neither boolean proves taste or
+content accuracy. `coverage` records scope explicitly; when a full capture
+exceeds the image height limit, `capture-truncated` is `advisory` if 1:1
+`strips` exist (with `uncoveredIntervals` logged) and blocking `error` only
+without `strips`. Never delete content or switch to `--at` to claim full
+coverage; capture uncovered sections explicitly. Internal scroll regions are
+reported separately—capture their offscreen states explicitly.
 
-This uses shot.mjs's browser, viewport, clicks and capture. Each PNG has a JSON
-report with the input, frame/state, source hash (local files), rendered-HTML hash,
-PNG hash, findings and coverage limits. It does not modify the source. For local
-HTML files, `sourceSha256` (`computeSourceDigest`) includes both the entry file
-and its linked local relative CSS/JS assets (bounded by project root; remote
-URLs are excluded). Non-file URLs have no local source hash. Dynamic content may
-change during a capture; this is not an atomic export.
+## Theme checks (`tokens.mjs`)
 
-Use `--height`, `--out`, `--full`, `--at` and repeated `--click` as with shot.mjs.
-`--out` is a PNG filename, not a directory. `--mode auto` preserves the default:
-widths below 600 emulate a phone. Use `--mode desktop` for a narrow fixed artboard
-that must lay out at its exact CSS width without mobile scaling; use `--mode mobile`
-for phone behavior regardless of width. A phone webpage still needs its viewport
-meta tag. Record the actual mode; a desktop artboard is not a mobile-browser test.
-`--fit` applies only when the whole document must fit the viewport and no internal
-scrolling is allowed. Do not use it for normal long pages or legitimate scroll
-regions. Use a frame's own file or fragment/state, not a scaled presentation board.
+`tokens.mjs check FILE --width 1440,390 --strict --json` returns structured
+theme evidence for self-contained HTML themes (`/* tokens:start */ ... /*
+tokens:end */`) and linked **local project CSS** (`<link rel="stylesheet"
+href="...">`, distinct from untrusted external CSS CDNs flagged by
+`external-css`; only allowlisted font CDNs are permitted).
 
-`--strict` exits 1 on errors or a truncated report; review findings do not fail
-it. Exit 2 means bad arguments; exit 3 means no browser/runtime support. Without
-`--strict`, findings are reported without failing the capture. A missing report
-or failed capture is not a pass.
+- Achromatic translucent `rgba(0,0,0,α)` / `rgba(255,255,255,α)` /
+  `oklch(0|1 0 0 / α)` values are permitted directly inside `box-shadow`,
+  `text-shadow`, `filter`, and `linear-gradient` / `radial-gradient` (e.g.,
+  directional photographic scrims) without forcing `:root` bloat; borders and
+  hairline rules still use `var(--border)`.
+- Literal colors inside inline `<svg>` illustrations emit non-blocking
+  `advisory` (`svg-colors`) rather than blocking `tokenWarnings`.
+- Scoped alternate chapters (`.on-dark`, `.band-chromatic`, `.chapter-paper`,
+  `.chapter-light`) re-declare dependent tokens inside the theme block and are
+  verified cleanly alongside `:root` and `[data-theme="dark"]`.
+- Tokens inactive at one width but bound at another requested width, or bound
+  exclusively to dynamic pseudo-classes (`:hover`, `:focus-visible`, `:active`,
+  `:disabled`, `:invalid`) or inactive media blocks, are deferred rather than
+  flagged as `mutation-no-effect`; `border: 0` does not trigger
+  `possible-duplicate`.
+- Bundled design-system scales remain protected in `exceptions` even when key
+  brand tokens (`--accent`, `--font-*`) are adapted; custom author tokens still
+  undergo ordinary checks.
 
-## Explicit expectations
+## Direct inspection (`inspect.mjs`)
+
+```sh
+node <skill>/scripts/inspect.mjs <file-or-url> --width 1440,390
+```
+
+Uses `shot.mjs`'s browser, viewport, clicks and capture. Each PNG gets a JSON
+report with input, frame/state, source hash (local HTML plus linked local
+relative CSS/JS bounded by project root), rendered-HTML hash, PNG hash,
+`compositionProfile`, findings and coverage limits. Does not modify source.
+
+Use `--height`, `--out` (a PNG filename, not a directory), `--full`, `--at`
+and repeated `--click`. `--mode auto` emulates a phone below `600px`; use
+`--mode desktop` for narrow fixed artboards without mobile scaling, and
+`--mode mobile` for phone behavior at any width. `--fit` applies only when the
+entire document must fit the viewport with zero scrolling.
+
+`--strict` exits 1 on errors or truncated reports; review findings do not fail
+`inspect.mjs` directly (they block `verify.mjs`). Exit 2 = bad arguments;
+exit 3 = no browser/runtime support.
+
+## Explicit expectations (`--contract`)
 
 Geometry cannot distinguish a complete design from an empty or loading page.
-When readiness or required content is uncertain, pass `--contract expectations.json`.
-Derive a few observable checks from the brief before inspecting; do not weaken them
-to match an incomplete result. This is optional for simple static work, not another
-required planning document. For responsive frames with shared required facts,
-identify those facts per frame from the brief and check stable selectors/text with
-`--contract` at every required width. An intentionally shorter mobile overview
-need not repeat every desktop detail; an obligatory price or constraint must not
-silently disappear. This tool checks explicit expectations, not semantic equality
-between arbitrary page text. Reconcile the final images with the brief as well.
-Example for a three-card view:
+When readiness or required content is uncertain, pass `--contract
+expectations.json`. Derive a few observable checks from the brief before
+inspecting; do not weaken them to fit an incomplete build. Optional for simple
+static work. Example:
 
 ```json
 {
@@ -152,44 +195,29 @@ Example for a three-card view:
 }
 ```
 
-`ready` conditions are awaited after navigation and requested clicks, before capture;
-they and `checks` are checked again in the final state. Timeout is 0–15000 ms,
-default 5000; zero means one immediate probe without polling. A positive deadline
-includes evaluation time. A timeout remains a failure even if content appears later. Every check
-requires a CSS `selector`; `count` is exact, or use `min` (default 1) and `max`.
-By default only displayed elements count. `visible:false` counts all DOM matches
-(use it with `count:0` to require removal, rather than merely hiding an element).
-`textIncludes` compares normalized whitespace, case sensitively, on every matching
-element's displayed DOM text; transparent/hidden subtrees are excluded. With
-`visible:false` it uses all DOM text instead. CSS-generated/transformed text and
-form values are not checked. `box` compares rendered
-CSS dimensions, with default tolerance 1 px. Text/box conditions require a match
-even with `count:0`. These checks do not prove viewport visibility, lack of clipping
-or occlusion, semantic correctness or good composition.
+`ready` conditions are awaited after navigation and requested clicks before
+capture; `ready` and `checks` re-run in the final state. Timeout is `0–15000`
+ms (default `5000`; `0` = single immediate probe). Every check needs a CSS
+`selector`; `count` is exact, or use `min` (default `1`) and `max`. Only
+displayed elements count by default; `visible: false` counts all DOM matches.
+`textIncludes` compares case-sensitive normalized whitespace on displayed DOM
+text (or all DOM text with `visible: false`); CSS-generated text and form
+values are excluded. `box` compares CSS dimensions (default tolerance `1px`).
+Add `frame: "#artboard"` to target a unique same-origin iframe (unavailable or
+cross-origin frames fail explicitly; shadow roots and nested chains are not
+traversed).
 
-For a component/editor harness, add `frame:"#artboard"` to a check to address a
-unique same-origin iframe. Unavailable or cross-origin frame content fails explicitly;
-it is never silently accepted. This targeted check does not extend the geometric
-audit to the iframe. Shadow roots and nested frame chains are not traversed.
-Use the host's real renderer, dependencies and design-system bindings when available;
-assert its expected output, rather than accepting a substitute shell as equivalent.
+Uncaught JS exceptions and `console.error` / failed `console.assert` appear as
+review findings (`noRuntimeErrors: true` upgrades them to errors). Unknown
+fields, invalid schema or overwriting source/contract exit 2; failed checks
+exit 1 with `--strict`.
 
-Uncaught JavaScript exceptions and `console.error`/failed `console.assert` messages
-from navigation through inspection appear as review findings. `noRuntimeErrors:true`
-makes them errors. This is not exhaustive: caught exceptions, private framework
-error channels, workers and out-of-process frames need host-specific checks.
-Readiness, contract results and the contract file hash are recorded in the JSON.
-Unknown fields, invalid schema or output paths that overwrite the source/contract
-exit 2; failed checks exit 1 only with `--strict`.
+## Apply a design scenario (`--scenario`)
 
-## Apply a design scenario
-
-For an isolated prototype with variable data, `--scenario fixture.json` calls its
-own preview function with explicit JSON input before capture. It does not rewrite
-HTML, invent data, choose a design, or judge whether the result makes sense.
-Use an existing project preview adapter when available; do not create a parallel
-state system. This is for a known, authorized design harness, not a production
-payment, publication or account action.
+For an isolated prototype with variable data, `--scenario fixture.json` calls
+the artifact's preview adapter with explicit JSON before capture. Reuse an
+existing project preview adapter when available; do not invent a parallel state
+system.
 
 ```json
 {
@@ -200,30 +228,14 @@ payment, publication or account action.
 }
 ```
 
-The example artifact exposes `window.renderScenario(input)`. A dotted path such as
-`preview.render` is also supported; every segment must be an own data property,
-the final property an artifact-defined JavaScript function. Accessors, native or
-bound functions (including eval/Function) and prototype traversal are rejected.
-This is not a sandbox for hostile page code: an authored adapter remains responsible
-for how it uses its input and which services it calls.
-The function receives a fresh JSON value and its owning object as `this`. It may
-return a promise for its update. Application happens once in each fresh viewport,
-after page load and `--wait`, before `--click`, contract readiness, scrolling and
-capture. A function registered later must be made ready by the harness; a missing
-adapter fails explicitly. The timeout is 1–15000 ms, default 5000, and includes
-evaluation/transport time. Missing, throwing, rejected or timed-out application
-fails the command even without `--strict`; no default-state screenshot is accepted.
-
-Use `--contract` separately for expected displayed results and readiness after an
-asynchronous update. A fulfilled adapter promise is not evidence of correct data,
-action availability, completion of all network work or good composition. Both `inspect.mjs` and plain `shot.mjs --scenario` save a JSON sidecar. The latter
-is marked `kind: "capture-evidence", inspected: false` and contains no inspection
-verdict. The report records the scenario file hash, adapter and application result, not its
-entire input. Output paths cannot overwrite the source, contract or scenario file.
-The source files are unchanged; the called function can affect the live page and
-any services it invokes, so the harness must keep side effects isolated.
-
-For example:
+Supports `window.renderScenario(input)` or dotted own-data paths such as
+`preview.render` ending in an artifact-defined JS function (accessors, native
+or bound functions, `eval`/`Function` and prototype traversal are rejected).
+Applied once per fresh viewport after load and `--wait`, before `--click`,
+contract readiness, scrolling and capture (timeout `1–15000` ms, default
+`5000`). Missing, throwing, rejected or timed-out application fails even
+without `--strict`. Both `inspect.mjs` and `shot.mjs --scenario` write a JSON
+sidecar (`shot.mjs` marks `kind: "capture-evidence", inspected: false`).
 
 ```sh
 node <skill>/scripts/inspect.mjs design/export/index.html --width 390 --height 844 \
@@ -231,60 +243,53 @@ node <skill>/scripts/inspect.mjs design/export/index.html --width 390 --height 8
   --fit --strict --out design/export/over-limit.png
 ```
 
-## Geometric findings
+## Geometric & visual findings
 
-- **text-clipped:** text-range bounds exceed an ancestor that clips. Inspect the
-  named element and ancestor. Range rectangles include leading: small vertical
-  excess is tolerated, and transformed or unusual type may need judgment.
-- **possible-occlusion:** another hit target covers sampled points. Check the
-  screenshot and intended state; nested children alone are not occlusion.
-- **outside-frame / scroll-region / overflow:** compare against the brief before
-  changing layout. Never repair fit by hiding content or disabling useful scroll.
+- **text-clipped:** text-range bounds exceed a clipping ancestor. Small
+  vertical leading excess is tolerated; decorative **`aria-hidden="true"`
+  bleed typography** intentionally cropped by an overflow-clipping stage is
+  excluded from false clipping/overflow blocks.
+- **possible-occlusion:** another hit target covers sampled points; check the
+  PNG and intended state (nested children alone are not occlusion; decorative
+  `aria-hidden="true"` elements are excluded).
+- **outside-frame / scroll-region / overflow:** compare against the brief;
+  never fix fit by hiding required content or disabling useful scroll.
 - **broken-image:** a displayed image failed to decode.
-- **control-name:** no common accessible-name source was found; inspect real
-  semantics. This is not a complete accessibility-tree audit.
-- **control-clipped:** a clipping ancestor cuts off part of a control's box,
-  even when its label is readable. Fit the whole target; do not merely move its
-  text upward. Ordinary scroll regions remain governed by the brief and --fit.
-- **hidden-attribute-visible:** an element with the HTML `hidden` attribute
-  still has computed `display !== 'none'` and non-zero layout dimensions (e.g.
-  `svg { display: block }` without `[hidden] { display: none !important }`).
-- **fixed-bar-safe-area-clip:** a `position: fixed` bottom bar with interactive
-  controls leaves less than 44px of inner height after padding/borders, risking
-  clipped touch targets on mobile/safe-area layouts.
-- **tab-keyboard-navigation:** a `[role="tablist"]` with two or more visible
-  `[role="tab"]` buttons did not move focus or `aria-selected` on
-  `ArrowRight`/`ArrowLeft` in Chromium; also recorded in `stateCoverage.tabs.keyboard`.
-- **svg-label-collision:** an SVG `<text>` label crosses a visible structural
-  `<rect>` border or solid `<line>` (accounting for ancestor `<g opacity>`)
-  without an opaque `<rect>` pill or a `paint-order: stroke` halo
-  (`stroke-width >= 2` with opaque stroke).
-- **text-contrast / small-target:** review findings. Contrast uses computed solid
-  backgrounds; images, gradients, effects, interaction states and intended target
-  spacing need visual/platform review. `small-target` checks interactive controls
-  (`< 44×44px` on `<= 768px`) and excludes inline text links (`<a href>` with
-  `display: inline` inside flowing paragraphs/text blocks, matching the WCAG 2.5.8
-  Inline exception).
-- **advisory findings:** non-blocking compositional cues (such as surface
-  separation, card-grid repetition, SVG primitive density, or hierarchy heuristics)
-  recorded separately from blocking `errors` and `reviews`; inspect them visually
-  on the PNGs without chasing synthetic metrics.
-- **fonts:** requested CSS families and the actual Chromium font usage for up to
-  48 distinct family/weight/style/script samples. Compare these with the contract.
-  Family aliases and fallback glyphs are legitimate, so differing names alone
-  are not an error. Failed declared font loads are reported separately.
+- **control-name:** no common accessible-name source found; verify real
+  semantics.
+- **control-clipped:** a clipping ancestor cuts off part of a control's box;
+  fit the whole target.
+- **hidden-attribute-visible:** element with HTML `hidden` still computes
+  `display !== 'none'` with non-zero box (e.g., `svg { display: block }`
+  without `[hidden] { display: none !important }`).
+- **fixed-bar-safe-area-clip:** `position: fixed` bottom bar with interactive
+  controls leaves `< 44px` inner height after padding/borders.
+- **tab-keyboard-navigation:** `[role="tablist"]` with `>= 2` visible tabs did
+  not move focus/`aria-selected` on `ArrowRight`/`ArrowLeft` in Chromium.
+- **svg-label-collision:** SVG `<text>` crosses a visible `<rect>` border or
+  `<line>` without an opaque `<rect>` pill or `paint-order: stroke` halo
+  (`stroke-width >= 2`).
+- **text-contrast / small-target:** review findings. Contrast checks resolve
+  computed solid backgrounds and scoped chapters (`.on-dark`,
+  `.band-chromatic`, `.chapter-paper`), handle **photo-hero + optical gradient
+  scrim** overlays without blindly flagging real imagery against an underlying
+  page canvas, skip elements with ancestor/self `opacity < 1`, and exclude
+  decorative `aria-hidden="true"` text (also excluded from `text-clipped` and
+  `possible-occlusion`); overlaid text over photographs, gradients and
+  hover/focus states still require visual verification on 1:1 PNGs.
+  `small-target` checks interactive controls (`< 44×44px` on `<= 768px`) and
+  excludes flowing inline text links (WCAG 2.5.8).
+- **advisory findings:** non-blocking compositional and aesthetic cues
+  (`planned-chapter-missing`, `svg-colors`, `card-grid-monotony`,
+  `weak-surface-separation`, `primitive-svg`, `flat-hierarchy`, etc.) reported
+  separately from blocking `errors` and `reviews`; judge them visually on
+  `overview-1440.png` and 1:1 strips.
+- **fonts:** requested CSS families vs. actual Chromium font usage (up to 48
+  samples). Failed declared font loads are reported separately.
 
-Findings include viewport-relative bounds and stable `data-craft-id` where present;
-use them to inspect the affected area. Full-page captures still measure the
-original viewport, while long pages emit 1:1 viewport `strips` (`frame-*-s*.png`)
-for full-resolution visual review. Read the report's limitations: no claims about
-unexamined iframes, shadow roots, pseudo-elements, canvas, or SVG text
-semantics/contrast (geometric checks inspect SVG `<text>` label overlap and
-border/line collisions only). Pointer-transparent overlays and small glyph
-clipping can escape geometric checks. Content correctness, hierarchy, suitability
-and all relevant interaction states still need review.
-
-Do not announce "everything verified" from a clean JSON report. State what was
-measured, what was viewed, and what remains unverified. Fix evidence-backed issues,
-then recapture the changed states; do not chase a zero-warning score by deleting
-content, reducing all text or hiding overflow.
+Findings carry viewport-relative bounds and `data-craft-id` where present.
+Limitations: no claims about unexamined iframes, shadow roots, pseudo-elements,
+canvas or full SVG/ARIA semantics; pointer-transparent overlays and fine glyph
+clipping can escape geometric checks. Never claim "everything verified" from a
+clean JSON report—state what was measured, what PNGs were viewed, and what
+remains unverified.

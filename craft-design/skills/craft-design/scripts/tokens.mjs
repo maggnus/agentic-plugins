@@ -212,9 +212,56 @@ const COLOR_PROPERTY = /^(?:color|background(?:-.+)?|border(?:-.+)?|outline(?:-.
 const STYLE_PROPERTY = /^(?:font-family|font-size|border(?:-(?:top|bottom)-(?:left|right))?-radius|box-shadow)$/;
 const NON_COLOR_COMPOSITE_PROP = /^(?:box-shadow|text-shadow|filter|backdrop-filter|background-image)$/;
 const RADIUS_PROP = /^border(?:-(?:top|bottom)-(?:left|right))?-radius$/;
+const ACHROMATIC_PROP = /^(?:box-shadow|text-shadow|filter)$/;
+const GRADIENT_FN = /^(?:repeating-)?(?:linear|radial)-gradient$/i;
 
-function colorLiterals(value) {
+function parseCssAlpha(raw) {
+  const s = raw.trim();
+  if (s.endsWith('%')) {
+    const n = Number(s.slice(0, -1));
+    return Number.isFinite(n) ? n / 100 : NaN;
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function isAchromaticTranslucent(fnCall) {
+  const clean = fnCall.trim().replace(/\s+/g, ' ');
+  let m = clean.match(/^rgba?\(\s*(0|0%|255|100%)\s*,\s*(0|0%|255|100%)\s*,\s*(0|0%|255|100%)\s*,\s*([+]?(?:\d+(?:\.\d+)?|\.\d+)%?)\s*\)$/i);
+  if (m) {
+    const black = (m[1] === '0' || m[1] === '0%') && (m[2] === '0' || m[2] === '0%') && (m[3] === '0' || m[3] === '0%');
+    const white = (m[1] === '255' || m[1] === '100%') && (m[2] === '255' || m[2] === '100%') && (m[3] === '255' || m[3] === '100%');
+    if (!black && !white) return false;
+    const a = parseCssAlpha(m[4]);
+    return Number.isFinite(a) && a >= 0 && a < 1;
+  }
+  m = clean.match(/^rgba?\(\s*(0|0%|255|100%)\s+(0|0%|255|100%)\s+(0|0%|255|100%)\s*\/\s*([+]?(?:\d+(?:\.\d+)?|\.\d+)%?)\s*\)$/i);
+  if (m) {
+    const black = (m[1] === '0' || m[1] === '0%') && (m[2] === '0' || m[2] === '0%') && (m[3] === '0' || m[3] === '0%');
+    const white = (m[1] === '255' || m[1] === '100%') && (m[2] === '255' || m[2] === '100%') && (m[3] === '255' || m[3] === '100%');
+    if (!black && !white) return false;
+    const a = parseCssAlpha(m[4]);
+    return Number.isFinite(a) && a >= 0 && a < 1;
+  }
+  m = clean.match(/^oklch\(\s*(0(?:\.0+)?%?|1(?:\.0+)?|100(?:\.0+)?%)\s+0(?:\.0+)?%?\s+(?:0(?:\.0+)?(?:deg|rad|grad|turn)?|none)\s*\/\s*([+]?(?:\d+(?:\.\d+)?|\.\d+)%?)\s*\)$/i);
+  if (m) {
+    const a = parseCssAlpha(m[2]);
+    return Number.isFinite(a) && a >= 0 && a < 1;
+  }
+  return false;
+}
+
+function colorLiterals(value, prop = '') {
   const cleaned = uncomment(value).replace(/url\((?:[^()"']|"[^"]*"|'[^']*')*\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gi, ' ');
+  const gradientRanges = [];
+  for (const gm of cleaned.matchAll(/[-\w]+\s*\(/gi)) {
+    const fnName = gm[0].slice(0, -1).trim();
+    if (!GRADIENT_FN.test(fnName)) continue;
+    const open = cleaned.indexOf('(', gm.index);
+    let depth = 1, end = open + 1;
+    while (end < cleaned.length && depth) { if (cleaned[end] === '(') depth++; else if (cleaned[end] === ')') depth--; end++; }
+    gradientRanges.push([open, end]);
+  }
   const found = [];
   for (const m of cleaned.matchAll(/#[\da-f]{3,8}\b|[-\w]+/gi)) {
     const word = m[0].toLowerCase(), rest = cleaned.slice(m.index + word.length);
@@ -223,7 +270,9 @@ function colorLiterals(value) {
       const open = cleaned.indexOf('(', m.index);
       let depth = 1, end = open + 1;
       while (end < cleaned.length && depth) { if (cleaned[end] === '(') depth++; if (cleaned[end] === ')') depth--; end++; }
-      if (!refs(cleaned.slice(open, end)).length) found.push(word + '(…)');
+      const fullCall = cleaned.slice(m.index, end);
+      const allowAchromatic = ACHROMATIC_PROP.test(prop) || gradientRanges.some(([s, e]) => m.index > s && end <= e);
+      if (!refs(cleaned.slice(open, end)).length && !(allowAchromatic && isAchromaticTranslucent(fullCall))) found.push(word + '(…)');
     }
   }
   return found;
@@ -265,6 +314,7 @@ function isCompositeNonColorValue(rawValue) {
 // except structural pill/circle radii (50% / 9999px) and token-bound box-shadow geometry.
 function tokenExpression(value, prop = '') {
   const rawRefs = refs(value);
+  let hasAchromatic = false;
   let rest = uncomment(value).replace(/!important\s*$/i, '');
   for (let i = 0; i < rest.length;) {
     const m = rest.slice(i).match(/^[\w-]+\(/);
@@ -272,13 +322,25 @@ function tokenExpression(value, prop = '') {
     const from = i, open = i + m[0].length - 1;
     let depth = 1, end = open + 1;
     while (end < rest.length && depth) { if (rest[end] === '(') depth++; if (rest[end] === ')') depth--; end++; }
-    if (refs(rest.slice(from, end)).length) { rest = rest.slice(0, from) + ' '.repeat(end - from) + rest.slice(end); i = end; }
-    else i = end;
+    const slice = rest.slice(from, end);
+    if (refs(slice).length) {
+      rest = rest.slice(0, from) + ' '.repeat(end - from) + rest.slice(end);
+      i = end;
+    } else if (prop === 'box-shadow' && isAchromaticTranslucent(slice)) {
+      hasAchromatic = true;
+      rest = rest.slice(0, from) + ' '.repeat(end - from) + rest.slice(end);
+      i = end;
+    } else {
+      i = end;
+    }
   }
   if (RADIUS_PROP.test(prop)) {
     rest = rest.replace(/(?:^|(?<=[\s,/]))(?:50%|100%|9999?(?:px|rem))(?=$|[\s,/])/gi, ' ');
   }
-  if (prop === 'box-shadow' && rawRefs.length > 0) {
+  if (prop === 'font-size') {
+    rest = rest.replace(/(?:^|(?<=[\s,/]))(?:\d+(?:\.\d+)?|\.\d+)(?:em|%)(?=$|[\s,/])/gi, ' ');
+  }
+  if (prop === 'box-shadow' && (rawRefs.length > 0 || hasAchromatic)) {
     rest = rest.replace(/\binset\b|(?:^|(?<=[\s,/]))-?(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|%)?(?=$|[\s,/])/gi, ' ');
   }
   return !rest.replace(/\b(?:inherit|initial|unset|revert|revert-layer|none|normal|transparent|currentColor)\b|\b0(?:\.0+)?(?:px|rem|em|%)?\b|[\s,/]/gi, '').trim();
@@ -403,7 +465,7 @@ function pureReferences(value) {
 export function inspectHtml(html, options = {}) {
   const { sourceFile = null, baseDir = sourceFile ? dirname(resolve(sourceFile)) : null, projectCss = false } = options;
   const parts = htmlParts(html), warnings = [];
-  const warn = (code, message, start = 0, selector = '') => warnings.push({ code, message, line: lineAt(html, start), selector });
+  const warn = (code, message, start = 0, selector = '', severity = undefined) => warnings.push({ code, ...(severity ? { severity } : {}), message, line: lineAt(html, start), selector });
 
   // Discover local relative CSS files when inspecting a file on disk.
   const localCssFiles = [];
@@ -488,7 +550,7 @@ export function inspectHtml(html, options = {}) {
     if (d.ignored) continue;
     for (const name of new Set(refs(d.value))) if (!definitions.has(name)) warn('undefined-token', `${name} is not declared in this HTML`, d.start, d.selector);
     if (theme && d.start >= theme.start && d.start < theme.end) continue;
-    const colors = COLOR_PROPERTY.test(d.prop) || d.prop.startsWith('--') ? colorLiterals(d.value) : [];
+    const colors = COLOR_PROPERTY.test(d.prop) || d.prop.startsWith('--') ? colorLiterals(d.value, d.prop) : [];
     if (d.svg) svgCount += colors.length;
     else if (colors.length) warn('literal', `${d.prop}: literal color ${[...new Set(colors)].join(', ')}`, d.start, d.selector);
     if ((STYLE_PROPERTY.test(d.prop) || decorative.has(d.prop)) && !tokenExpression(d.value, d.prop) && !colors.length) {
@@ -537,7 +599,7 @@ export function inspectHtml(html, options = {}) {
   }
   const unused = [...htmlDefinitions].filter(([name]) => !used.has(name) && !preservedNames.has(name));
   if (unused.length) warn('unused-token', `${unused.length} token(s) declared but never referenced by var(): ${unused.slice(0, 40).map(([name]) => name).join(', ')}${unused.length > 40 ? `, … ${unused.length - 40} more` : ''}`, unused[0][1].start, unused[0][1].selector);
-  if (svgCount) warn('svg-colors', `${svgCount} literal color occurrence(s) in SVG illustrations; review as one group`, parts.svgColors[0]?.start ?? 0, 'svg');
+  if (svgCount) warn('svg-colors', `${svgCount} literal color occurrence(s) in SVG illustrations; review as one group`, parts.svgColors[0]?.start ?? 0, 'svg', 'advisory');
 
   const isAllowedFontStylesheet = href => {
     if (!href || typeof href !== 'string') return false;
@@ -662,12 +724,44 @@ export function inspectHtml(html, options = {}) {
     }
   }
   // A component variable with a copied literal is not a second semantic token.
-  // Only theme definitions and aliases whose every definition derives from them
-  // earn the same-value exemption. Literal shadowing outside the theme revokes it.
+  // Only theme definitions (including local contrast scopes inside tokens:start..end)
+  // and aliases whose every definition derives from them earn the same-value exemption.
+  // Literal shadowing outside the theme revokes it.
   const registryNames = new Set(registry.map(d => d.prop)), semantic = new Set();
   const inThemeDef = d => d.fromLocalCss
     ? (localThemeRange ? d.inLocalTheme : true)
     : Boolean(theme && d.start >= theme.start && d.start < theme.end);
+  const unwrapAtRuleSelector = sel => {
+    let s = String(sel ?? '').trim();
+    while (s.startsWith('@')) {
+      const idx = s.indexOf(' > ');
+      if (idx < 0) return '';
+      s = s.slice(idx + 3).trim();
+    }
+    return s;
+  };
+  const isGlobalThemeSelector = sel => {
+    const s = sel.trim().replace(/\s+/g, ' ');
+    return /^(?::root|:host|html)$/i.test(s)
+      || /^(?:(?::root|html)\s*)?\[data-theme(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\]]+))?\]$/i.test(s);
+  };
+  const localScopeMap = new Map();
+  const localScopeTokenNames = new Set();
+  for (const d of decls) {
+    if (d.ignored || !d.prop.startsWith('--') || !inThemeDef(d)) continue;
+    const rawSel = unwrapAtRuleSelector(d.selector);
+    if (!rawSel || rawSel === '(stylesheet)' || rawSel === '[style]') continue;
+    for (const part of splitCssList(rawSel)) {
+      const s = part.trim().replace(/\s+/g, ' ');
+      if (!s || isGlobalThemeSelector(s)) continue;
+      const set = localScopeMap.get(s) ?? new Set();
+      set.add(d.prop);
+      localScopeMap.set(s, set);
+      localScopeTokenNames.add(d.prop);
+    }
+  }
+  const localThemeScopes = [...localScopeMap.entries()].map(([selector, set]) => ({ selector, tokens: [...set] }));
+  const themeDeclaredNames = new Set([...registryNames, ...localScopeTokenNames]);
   for (let previous = -1; previous !== semantic.size;) {
     previous = semantic.size;
     for (const name of definitions.keys()) {
@@ -675,8 +769,8 @@ export function inspectHtml(html, options = {}) {
       if (ds.every(d => {
         const dependencies = refs(d.value);
         return dependencies.length
-          ? ((registryNames.has(name) && inThemeDef(d)) || pureReferences(d.value)) && dependencies.every(ref => semantic.has(ref))
-          : registryNames.has(name) && inThemeDef(d);
+          ? ((themeDeclaredNames.has(name) && inThemeDef(d)) || pureReferences(d.value)) && dependencies.every(ref => semantic.has(ref))
+          : themeDeclaredNames.has(name) && inThemeDef(d);
       })) semantic.add(name);
     }
   }
@@ -695,6 +789,7 @@ export function inspectHtml(html, options = {}) {
     tokenKinds,
     exceptions,
     semanticTokens: [...semantic],
+    localThemeScopes,
     localCssFiles: localCssFiles.map(f => f.relPath),
     localCssByUrl,
     projectCssTheme,
@@ -702,7 +797,7 @@ export function inspectHtml(html, options = {}) {
 }
 
 // Serialized into the page, so keep this function self-contained.
-async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = {}, localCssByUrl = {}) {
+async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = {}, localCssByUrl = {}, localThemeScopes = []) {
   const semantic = new Set(semanticTokens);
   const root = document.documentElement, original = root.getAttribute('style');
   const freeze = document.createElement('style');
@@ -712,6 +807,15 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
   probe.style.cssText = 'position:fixed;left:-10000px;visibility:hidden;pointer-events:none';
   root.append(probe);
   const elements = [...document.querySelectorAll('body,body *')].filter(el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+  const pseudoTargets = [];
+  for (const el of elements) {
+    for (const pseudo of ['::before', '::after']) {
+      const ps = getComputedStyle(el, pseudo);
+      if (ps.content && ps.content !== 'none' && ps.content !== 'normal' && ps.display !== 'none' && ps.visibility !== 'hidden') {
+        pseudoTargets.push({ el, pseudo });
+      }
+    }
+  }
   // Conservative applicability evidence, not a cascade engine. A matched rule
   // remains a consumer even when overridden: that is precisely a broken binding
   // mutation must detect. Unknown rules/selectors keep the warning, never waive it.
@@ -723,6 +827,7 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
   const hiddenByState = el => Boolean(el.closest('[hidden], dialog:not([open]), [aria-hidden="true"]'));
 
   const INTERACTIVE_PSEUDO = /:(?:hover|focus-visible|focus-within|focus|active|disabled|enabled|checked|indeterminate|user-invalid|user-valid|invalid|valid|visited|target|placeholder-shown|autofill|open|read-only|read-write|required|optional|in-range|out-of-range)(?![\w-])/i;
+  const DYNAMIC_STATE_SELECTOR = /\[\s*(?:aria-(?:selected|pressed|expanded|invalid|current|checked)|data-(?:state|active|open|selected|invalid|error|theme))(?:\s*[~|^$*]?=\s*(?:"[^"]*"|'[^']*'|[^\]]*))?(?:\s+[is])?\s*\]|\.(?:is|has)-(?:active|selected|open|closed|error|valid|invalid|success|loading|disabled|visible|focused|dragging)(?![\w-])/i;
   const DEFERRED_PSEUDO_EL = /::(?:placeholder|selection|backdrop|file-selector-button)(?![\w-])/i;
   const DEFERRED_MEDIA = /\b(?:print|prefers-reduced-motion|prefers-contrast|forced-colors|min-width|max-width|width|min-height|max-height|orientation|aspect-ratio)\b/i;
 
@@ -747,6 +852,68 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
     }
     if (cur.trim()) out.push(cur.trim());
     return out;
+  };
+
+  const cleanFunctionalPseudos = text => {
+    let out = '';
+    for (let i = 0; i < text.length; ) {
+      const rest = text.slice(i);
+      const m = rest.match(/^:(?:is|where|not|has)\(/i);
+      if (!m) {
+        out += text[i++];
+        continue;
+      }
+      const prefix = m[0];
+      let j = i + prefix.length;
+      let depth = 1, quote = '';
+      while (j < text.length && depth > 0) {
+        const c = text[j];
+        if (c === '\\' && j + 1 < text.length) { j += 2; continue; }
+        if (quote) { if (c === quote) quote = ''; j++; continue; }
+        if (c === '"' || c === "'") { quote = c; j++; continue; }
+        if (c === '(') depth++;
+        else if (c === ')') depth--;
+        j++;
+      }
+      if (depth !== 0) {
+        out += text.slice(i);
+        break;
+      }
+      const inner = text.slice(i + prefix.length, j - 1);
+      const cleanedInner = cleanFunctionalPseudos(inner);
+      const isHas = prefix.toLowerCase() === ':has(';
+      const items = splitSelectors(cleanedInner)
+        .map(item => {
+          let t = item.trim();
+          if (!t || /^[>+~\s]+$/.test(t)) return '';
+          if (!isHas) t = t.replace(/^\s*[>+~]\s*/, '');
+          t = t
+            .replace(/\s*([>+~])\s*$/, ' $1 *')
+            .replace(/\s*([>+~])\s*(?=[>+~])/g, ' $1 * ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          return /^[>+~\s]+$/.test(t) ? '' : t;
+        })
+        .filter(Boolean);
+      if (items.length) out += prefix + items.join(', ') + ')';
+      i = j;
+    }
+    return out;
+  };
+
+  const stripDynamicBase = part => {
+    let s = part
+      .replace(/::[a-z-]+/gi, '')
+      .replace(new RegExp(INTERACTIVE_PSEUDO.source, 'gi'), '')
+      .replace(new RegExp(DYNAMIC_STATE_SELECTOR.source, 'gi'), '');
+    s = cleanFunctionalPseudos(s);
+    s = s
+      .replace(/^\s*[>+~]\s*/, '')
+      .replace(/\s*([>+~])\s*$/, ' $1 *')
+      .replace(/\s*([>+~])\s*(?=[>+~])/g, ' $1 * ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return s || '*';
   };
 
   const collectDeferredStyle = style => {
@@ -813,8 +980,17 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
         const parts = splitSelectors(rule.selectorText);
         const activeParts = [], interactiveParts = [];
         for (const part of parts) {
-          if (INTERACTIVE_PSEUDO.test(part) || DEFERRED_PSEUDO_EL.test(part)) interactiveParts.push(part);
-          else activeParts.push(part);
+          if (INTERACTIVE_PSEUDO.test(part) || DEFERRED_PSEUDO_EL.test(part)) {
+            interactiveParts.push(part);
+          } else if (DYNAMIC_STATE_SELECTOR.test(part)) {
+            const cleanSel = part.replace(/(^|,)\s*(?=::(?:before|after|marker)\b)/g, '$1*').replace(/::(?:before|after|marker)\b/g, '');
+            let matchedNow = false;
+            try { matchedNow = Boolean(document.querySelector(cleanSel)); } catch {}
+            if (matchedNow) activeParts.push(part);
+            else interactiveParts.push(part);
+          } else {
+            activeParts.push(part);
+          }
         }
         if (activeParts.length) {
           try {
@@ -826,10 +1002,7 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
           let baseMatched = false;
           for (const part of interactiveParts) {
             if (/:target\b|::(?:selection|backdrop)\b/i.test(part)) { baseMatched = true; break; }
-            const stripped = part
-              .replace(/::[a-z-]+/gi, '')
-              .replace(new RegExp(INTERACTIVE_PSEUDO.source, 'gi'), '')
-              .trim() || '*';
+            const stripped = stripDynamicBase(part);
             try {
               if (document.querySelector(stripped)) { baseMatched = true; break; }
             } catch {
@@ -1024,13 +1197,41 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
       return !pureReferences(value) || !names.length || !names.every(name => semantic.has(name)) || depends(names, token);
     });
   });
+  const normalizedScopes = Array.isArray(localThemeScopes)
+    ? localThemeScopes
+      .filter(sc => sc && typeof sc.selector === 'string' && Array.isArray(sc.tokens) && sc.tokens.length)
+      .map(sc => ({ selector: sc.selector, tokenSet: new Set(sc.tokens), tokens: sc.tokens }))
+    : [];
+  const shadowedByElement = new WeakMap();
+  const getShadowedTokens = el => {
+    if (shadowedByElement.has(el)) return shadowedByElement.get(el);
+    const set = new Set();
+    for (const sc of normalizedScopes) {
+      try {
+        if (el.closest(sc.selector)) {
+          for (const t of sc.tokens) set.add(t);
+        }
+      } catch {}
+    }
+    shadowedByElement.set(el, set);
+    return set;
+  };
+  const isShadowedByLocalScope = (el, token) => {
+    const shadowed = getShadowedTokens(el);
+    if (!shadowed.size) return false;
+    if (shadowed.has(token)) return true;
+    for (const sTok of shadowed) {
+      if (depends([sTok], token)) return true;
+    }
+    return false;
+  };
   const results = [];
   const restore = () => original === null ? root.removeAttribute('style') : root.setAttribute('style', original);
   try {
     for (const token of tokens) {
       const kind = Object.prototype.hasOwnProperty.call(tokenKinds, token) ? tokenKinds[token] : null;
       if (!kind) {
-        results.push({ token, skipped: true, kind: null, changed: 0, examples: [], activeConsumers: null, boundToHiddenState: false, boundToInteractiveState: false, duplicates: [], duplicateCount: 0, restored: true });
+        results.push({ token, skipped: true, kind: null, changed: 0, examples: [], activeConsumers: null, boundToHiddenState: false, boundToInteractiveState: false, boundToLocalThemeScope: false, duplicates: [], duplicateCount: 0, restored: true });
         continue;
       }
       const properties = kind === 'font' ? ['font-family'] : kind === 'text' ? ['font-size', 'line-height']
@@ -1043,17 +1244,21 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
       const raw = getComputedStyle(root).getPropertyValue(token).trim();
       const sample = getComputedStyle(probe).getPropertyValue(sampleProperty);
       const snapshot = () => elements.map(el => { const style = getComputedStyle(el); return properties.map(p => style.getPropertyValue(p)); });
+      const pseudoSnapshot = () => pseudoTargets.map(({ el, pseudo }) => { const style = getComputedStyle(el, pseudo); return properties.map(p => style.getPropertyValue(p)); });
       const before = snapshot();
-      let control = kind === 'font' ? (sample === 'monospace' ? 'serif' : 'monospace')
-        : kind === 'color' ? (sample === 'rgb(17, 239, 113)' ? 'rgb(231, 19, 193)' : 'rgb(17, 239, 113)')
-        : kind === 'weight' ? ((sample === '900' || sample === 'bold') ? '300' : '900')
-        : kind === 'tracking' ? (raw === '0.47em' ? '0.67em' : '0.47em')
-        : kind === 'opacity' ? ((parseFloat(sample) > 0.5) ? '0.17' : '0.89')
-        : `${Math.max(1, parseFloat(sample) || 0) * 1.37 + 13}px`;
-      let after, restored, restoration;
+      const beforePseudo = pseudoSnapshot();
+      const pickControl = (sVal, rVal) => kind === 'font' ? (sVal === 'monospace' ? 'serif' : 'monospace')
+        : kind === 'color' ? (sVal === 'rgb(17, 239, 113)' ? 'rgb(231, 19, 193)' : 'rgb(17, 239, 113)')
+        : kind === 'weight' ? ((sVal === '900' || sVal === 'bold') ? '300' : '900')
+        : kind === 'tracking' ? (rVal === '0.47em' ? '0.67em' : '0.47em')
+        : kind === 'opacity' ? ((parseFloat(sVal) > 0.5) ? '0.17' : '0.89')
+        : `${Math.max(1, parseFloat(sVal) || 0) * 1.37 + 13}px`;
+      const control = pickControl(sample, raw);
+      let after, afterPseudo, restored, restoration;
       try {
         root.style.setProperty(token, control, 'important');
         after = snapshot();
+        afterPseudo = pseudoSnapshot();
       } finally {
         restore();
         restoration = { original, actual: root.getAttribute('style'), raw, computed: getComputedStyle(root).getPropertyValue(token).trim() };
@@ -1063,26 +1268,80 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
       const changed = [], duplicates = [];
       for (let i = 0; i < elements.length; i++) {
         if (before[i].some((v, j) => v !== after[i][j])) changed.push(label(elements[i]));
-        // Natural box dimensions can coincide with a spacing step by accident;
-        // they remain observable effects, but are not duplicate-value evidence.
-        const same = properties.filter((p, j) => (kind !== 'space' || /^(padding|margin|row-gap|column-gap)/.test(p))
-          && (kind !== 'text' || p === 'font-size')
+        // Spacing coincidences (e.g. padding: 16px next to --space-4: 16px) are normal grid geometry,
+        // not stolen brand tokens; keep duplicate checks strict for colors, fonts, text, radii, etc.
+        if (kind === 'space') continue;
+        if (isShadowedByLocalScope(elements[i], token)) continue;
+        const same = properties.filter((p, j) => (kind !== 'text' || p === 'font-size')
           && !isInvisibleBorderOrOutlineColor(elements[i], p)
           && before[i][j] === sample && after[i][j] === sample && suspectBinding(elements[i], p, token, kind));
         // A zero radius/space matches almost every default box; it is not useful
         // evidence of copying a literal. Other matches remain only candidates.
         if (same.length && raw && !/^(?:0|0px)$/.test(sample)) duplicates.push({ element: label(elements[i]), properties: same });
       }
+      for (let i = 0; i < pseudoTargets.length; i++) {
+        if (beforePseudo[i].some((v, j) => v !== afterPseudo[i][j])) {
+          changed.push(label(pseudoTargets[i].el) + pseudoTargets[i].pseudo);
+        }
+      }
+      let boundToLocalThemeScope = false;
+      if (changed.length === 0 && normalizedScopes.length) {
+        const directScopeEls = [];
+        const seenScopeEl = new Set();
+        for (const sc of normalizedScopes) {
+          if (!sc.tokenSet.has(token)) continue;
+          try {
+            for (const scEl of document.querySelectorAll(sc.selector)) {
+              if (!seenScopeEl.has(scEl) && visibleConsumer(scEl)) {
+                seenScopeEl.add(scEl);
+                directScopeEls.push(scEl);
+              }
+            }
+          } catch {}
+        }
+        if (directScopeEls.length) {
+          const saved = directScopeEls.map(el => ({ el, style: el.getAttribute('style') }));
+          let afterScope, afterScopePseudo;
+          try {
+            for (const { el } of saved) {
+              const localRaw = getComputedStyle(el).getPropertyValue(token).trim();
+              const scopeControl = pickControl(localRaw || sample, localRaw || raw);
+              el.style.setProperty(token, scopeControl, 'important');
+            }
+            afterScope = snapshot();
+            afterScopePseudo = pseudoSnapshot();
+          } finally {
+            for (const { el, style: origSt } of saved) {
+              if (origSt === null) el.removeAttribute('style');
+              else el.setAttribute('style', origSt);
+            }
+          }
+          for (let i = 0; i < elements.length; i++) {
+            if (before[i].some((v, j) => v !== afterScope[i][j])) changed.push(label(elements[i]));
+          }
+          for (let i = 0; i < pseudoTargets.length; i++) {
+            if (beforePseudo[i].some((v, j) => v !== afterScopePseudo[i][j])) {
+              changed.push(label(pseudoTargets[i].el) + pseudoTargets[i].pseudo);
+            }
+          }
+          if (changed.length > 0) boundToLocalThemeScope = true;
+        } else {
+          const matchingEls = elements.filter(el => (authored.get(el) ?? []).some(st => depends(uses(st.cssText), token)));
+          if (matchingEls.length > 0 && matchingEls.every(el => isShadowedByLocalScope(el, token))) {
+            boundToLocalThemeScope = true;
+          }
+        }
+      }
       const activeConsumers = applicabilityKnown ? consumers.filter(names => depends(names, token)).length : null;
       const boundToHiddenState = activeConsumers === 0 && hiddenStateConsumers.some(names => depends(names, token));
       const boundToInteractiveState = activeConsumers === 0 && interactiveConsumers.some(names => depends(names, token));
-      results.push({ token, changed: changed.length, examples: changed.slice(0, 5), activeConsumers, boundToHiddenState, boundToInteractiveState, duplicates: duplicates.slice(0, 8), duplicateCount: duplicates.length, restored, ...(!restored && { restoration }) });
+      results.push({ token, changed: changed.length, examples: changed.slice(0, 5), activeConsumers, boundToHiddenState, boundToInteractiveState, boundToLocalThemeScope, duplicates: duplicates.slice(0, 8), duplicateCount: duplicates.length, restored, ...(!restored && { restoration }) });
     }
     return { results, elements: elements.length, viewport: innerWidth, applicabilityLimits: [...applicabilityLimits] };
   } finally { restore(); probe.remove(); freeze.remove(); }
 }
 
-async function browserCheck(file, widths, tokens, semanticTokens, report, { mode = 'auto', suffix = '', theme = null, tokenKinds = {}, localCssByUrl = {} } = {}, sharedBrowser = null) {
+async function browserCheck(file, widths, tokens, semanticTokens, report, { mode = 'auto', suffix = '', theme = null, tokenKinds = {}, localCssByUrl = {}, localThemeScopes = [] } = {}, sharedBrowser = null) {
   let browser = sharedBrowser;
   let ownsBrowser = false;
   if (!browser) {
@@ -1122,7 +1381,7 @@ async function browserCheck(file, widths, tokens, semanticTokens, report, { mode
         await loaded;
         await s('Runtime.evaluate', { expression: 'Promise.race([document.fonts.ready,new Promise(r=>setTimeout(r,5000))]).then(()=>true)', awaitPromise: true });
         if (theme) await s('Runtime.evaluate', { expression: `document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)})` });
-        const result = await s('Runtime.evaluate', { expression: `(${mutateTheme.toString()})(${JSON.stringify(tokens)},${JSON.stringify(semanticTokens)},${pureReferences.toString()},${JSON.stringify(tokenKinds)},${JSON.stringify(effectiveLocalCssByUrl)})`, awaitPromise: true, returnByValue: true });
+        const result = await s('Runtime.evaluate', { expression: `(${mutateTheme.toString()})(${JSON.stringify(tokens)},${JSON.stringify(semanticTokens)},${pureReferences.toString()},${JSON.stringify(tokenKinds)},${JSON.stringify(effectiveLocalCssByUrl)},${JSON.stringify(localThemeScopes)})`, awaitPromise: true, returnByValue: true });
         if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
         report(width, result.result.value);
       } finally {
@@ -1152,7 +1411,7 @@ export async function runTokensCheck(rawOpts, sharedBrowser = null) {
   const suffix = opts.suffix || parsedSuffix;
   const html = readFileSync(file, 'utf8');
   const sourceDigest = computeSourceDigest(file, { projectCss: opts.projectCss });
-  const { warnings, tokens, tokenKinds, exceptions, semanticTokens, localCssFiles, localCssByUrl, projectCssTheme } = inspectHtml(html, {
+  const { warnings, tokens, tokenKinds, exceptions, semanticTokens, localThemeScopes, localCssFiles, localCssByUrl, projectCssTheme } = inspectHtml(html, {
     sourceFile: file,
     projectCss: opts.projectCss,
   });
@@ -1164,11 +1423,11 @@ export async function runTokensCheck(rawOpts, sharedBrowser = null) {
     if (opts.logger?.log) opts.logger.log(line);
     else if (!opts.json) console.log(line);
   };
-  const warning = (code, message, line, selector, phase = 'static') => {
-    findings.push({ code, message, line: line ?? null, selector: selector ?? null, phase });
-    emitLog(`warning ${code}: ${file}${line ? ':' + line : ''}${selector ? ' [' + selector + ']' : ''}: ${message}`);
+  const warning = (code, message, line, selector, phase = 'static', severity = 'warning') => {
+    findings.push({ code, severity, message, line: line ?? null, selector: selector ?? null, phase });
+    emitLog(`${severity === 'advisory' ? 'advisory' : 'warning'} ${code}: ${file}${line ? ':' + line : ''}${selector ? ' [' + selector + ']' : ''}: ${message}`);
   };
-  warnings.forEach(w => warning(w.code, w.message, w.line, w.selector, 'static'));
+  warnings.forEach(w => warning(w.code, w.message, w.line, w.selector, 'static', w.severity ?? 'warning'));
   for (const item of exceptions) {
     if (item.code === 'project-css-registry') {
       emitLog(`accepted ${item.code}: ${item.files.join(', ')}, ${item.tokens.length} shared project token(s) retained`);
@@ -1183,7 +1442,7 @@ export async function runTokensCheck(rawOpts, sharedBrowser = null) {
     tokens,
     semanticTokens,
     (width, result) => { frames.push({ width, ...result }); },
-    { mode: opts.mode, suffix, theme: opts.theme, tokenKinds, localCssByUrl },
+    { mode: opts.mode, suffix, theme: opts.theme, tokenKinds, localCssByUrl, localThemeScopes },
     sharedBrowser,
   );
 
@@ -1203,15 +1462,19 @@ export async function runTokensCheck(rawOpts, sharedBrowser = null) {
       row.inactiveInThisViewport = inactive;
       row.deferredToHiddenState = !row.changed && row.activeConsumers === 0 && Boolean(row.boundToHiddenState);
       row.deferredToInteractiveState = !row.changed && row.activeConsumers === 0 && Boolean(row.boundToInteractiveState);
+      row.deferredToLocalThemeScope = !row.changed && Boolean(row.boundToLocalThemeScope);
       if (inactive) emitLog(`  ${width}px ${row.token}: inactive here; binding observed at another requested width`);
       else if (row.deferredToHiddenState) emitLog(`  ${width}px ${row.token}: bound to hidden state ([hidden]/dialog/aria-hidden)`);
-      else if (row.deferredToInteractiveState) emitLog(`  ${width}px ${row.token}: deferred to interactive/conditional state (:hover/:focus/:active/:disabled/:checked/:invalid/@media)`);
+      else if (row.deferredToInteractiveState) emitLog(`  ${width}px ${row.token}: deferred to interactive/conditional state (:hover/:focus/:active/:disabled/:checked/:invalid/@media/aria/data/is-*)`);
+      else if (row.deferredToLocalThemeScope) emitLog(`  ${width}px ${row.token}: bound inside local theme scope`);
       else if (!row.changed) warning('mutation-no-effect', `${width}px ${row.token}: no visible effect; review overrides, hidden components or local themes`, null, null, 'runtime');
       if (row.duplicateCount) warning('possible-duplicate', `${width}px ${row.token}: ${row.duplicateCount} element(s) matched the old value but did not follow it: ${row.duplicates.map(d => d.element + ' (' + d.properties.join(', ') + ')').join('; ')}`, null, null, 'runtime');
     }
   }
   if (!available) emitLog('browser unavailable: static checks only (set CHROME_PATH; Node 22+ required)');
-  emitLog(`tokens: ${findings.length} warning(s); HTML unchanged`);
+  const blockingFindings = findings.filter(f => f.severity !== 'advisory');
+  const advisoryFindings = findings.filter(f => f.severity === 'advisory');
+  emitLog(`tokens: ${blockingFindings.length} warning(s)${advisoryFindings.length ? `, ${advisoryFindings.length} advisory` : ''}; HTML unchanged`);
 
   const report = {
     schemaVersion: 1,
@@ -1223,11 +1486,12 @@ export async function runTokensCheck(rawOpts, sharedBrowser = null) {
     widths: opts.widths,
     theme: opts.theme,
     findings,
+    advisories: advisoryFindings,
     exceptions,
-    summary: { warnings: findings.length },
+    summary: { warnings: blockingFindings.length, advisory: advisoryFindings.length },
     frames,
   };
-  const exitCode = opts.strict && findings.length ? 1 : available ? 0 : 3;
+  const exitCode = opts.strict && blockingFindings.length ? 1 : available ? 0 : 3;
   return { exitCode, report, logText: logLines.join('\n') + (logLines.length ? '\n' : '') };
 }
 

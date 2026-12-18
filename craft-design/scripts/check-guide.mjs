@@ -5,20 +5,32 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {curriculum,splitText,capabilities,requireReady,validatePlan,skillRoot,PAGE_BYTES,searchCatalog,libraryResource,parseCraftRequires} from '../skills/craft-design/scripts/craft-guide.mjs';
+import {curriculum,splitText,capabilities,requireReady,validatePlan,skillRoot,PAGE_BYTES,searchCatalog,libraryResource,parseCraftRequires,parseCoreSections,sectionsForEntry} from '../skills/craft-design/scripts/craft-guide.mjs';
 import {verify} from '../skills/craft-design/scripts/verify.mjs';
 import {issueInvocation,consumeInvocation} from '../skills/craft-design/scripts/guide-runtime.mjs';
 import {words} from '../hooks/guard.mjs';
 
 assert.deepEqual([...new Set(capabilities.flatMap(c=>c.commands))].sort(),readdirSync(join(skillRoot,'scripts')).filter(p=>p.endsWith('.mjs')).sort(),'every script has a capability-map home');
+assert.equal(PAGE_BYTES,36000,'PAGE_BYTES raised to 36000 to cut receipt churn');
+const capById=new Map(capabilities.map(c=>[c.id,c]));
+assert.deepEqual(capById.get('inspection').details,[],'inspection.md removed from default inspection.details');
+assert.ok(capById.get('scenarios').details.includes('references/inspection.md'),'inspection.md retained in scenarios.details');
+assert.deepEqual(capById.get('library').details,[],'conventions.md removed from default library.details');
+assert.ok(capById.get('components').details.includes('references/conventions.md'),'conventions.md retained in components.details');
+const capText=JSON.stringify(capabilities);
+assert.match(capText,/--stage sketch/,'capabilities.json mentions --stage sketch');
+assert.match(capText,/overview-1440\.png/,'capabilities.json mentions overview-1440.png');
+assert.match(capText,/read --path .*--pick|read --pick/,'capabilities.json mentions batch read --pick');
+
 const baseCurriculum=curriculum();
-assert.equal(baseCurriculum.pages.length,2,'base curriculum packs verbatim references into 2 base packets');
+assert.ok(baseCurriculum.pages.length>=1&&baseCurriculum.pages.length<=2,'base curriculum packs verbatim references into 1-2 base packets');
 assert.ok(baseCurriculum.pages.every(p=>Buffer.byteLength(p.body)<=PAGE_BYTES),'every base packet is <= PAGE_BYTES');
 const baseJoined=baseCurriculum.pages.map(p=>p.body.replace(/^=== [^\n]+ ===\n/gm,'')).join('');
-for(const ref of ['references/charter.md','references/charter-craft.md','references/visual-concepts.md']){
+for(const ref of ['references/charter.md','references/charter-craft.md']){
  assert.ok(baseJoined.includes(readFileSync(join(skillRoot,ref),'utf8')),`${ref} included 100% verbatim in base packets`);
 }
-assert.deepEqual([...new Set(['charter.md','charter-craft.md','visual-concepts.md',...capabilities.flatMap(c=>c.details).map(p=>p.slice('references/'.length))])].sort(),readdirSync(join(skillRoot,'references')).filter(p=>p.endsWith('.md')).sort(),'every reference is introduced before route selection');
+assert.ok(!baseJoined.includes(readFileSync(join(skillRoot,'references/visual-concepts.md'),'utf8')),'visual-concepts.md is omitted from unconditional base packets');
+assert.deepEqual([...new Set(['charter.md','charter-craft.md','visual-concepts.md',...capabilities.flatMap(c=>c.details).map(p=>p.slice('references/'.length))])].sort(),readdirSync(join(skillRoot,'references')).filter(p=>p.endsWith('.md')).sort(),'every reference is accounted for across base, conditional, and capability details');
 
 const dir=mkdtempSync(join(tmpdir(),'craft-guide-test-'));
 const script=join(skillRoot,'scripts/craft-guide.mjs');
@@ -66,15 +78,25 @@ assert.equal(run('begin','--state',state).status,2,'never overwrite an existing 
 assert.throws(()=>requireReady(state),/incomplete/);
 assert.equal(run('status','--state',state).status,0);
 assert.equal(run('next','--state',state,'--receipt','wrong').status,2,'wrong receipt rejected');
+const catalogRowsInit=readFileSync(join(skillRoot,'library/catalog.tsv'),'utf8').trim().split('\n').slice(1).map(l=>l.split('\t'));
+const allDirectionIds=catalogRowsInit.filter(c=>c[0]==='direction').map(c=>c[1]);
 const baseDone=finishPackets(state,r.stdout);
 assert.match(baseDone,/BASE COMPLETE/,'next loop reaches BASE COMPLETE');
 assert.match(baseDone,/saas-landing/,'begin --query surfaces catalog matches at BASE COMPLETE');
+assert.match(baseDone,/"regime":"editorial\|instrument\|publication"/,'choose prompt documents regime field');
+assert.match(baseDone,/"visualPath":"generated\|reference\|direct"/,'choose prompt does not blindly nudge direct first');
+for(const dId of allDirectionIds){
+ assert.ok(baseDone.includes(`direction ${dId} `),`choose with --query displays direction ${dId} before decide`);
+}
 assert.equal(JSON.parse(readFileSync(state)).phase,'choose','completed base packets land in choose');
 assert.ok(baseDone.includes(script+' read --path skills/ID/'),'selection names the absolute library reader');
 
 const quickState=join(dir,'quick-state.json');
 r=run('begin','--state',quickState);assert.equal(r.status,0,r.stderr);
-finishPackets(quickState,r.stdout);
+const noQueryChoose=finishPackets(quickState,r.stdout);
+for(const dId of allDirectionIds){
+ assert.ok(noQueryChoose.includes(`direction ${dId} `),`choose without --query also displays direction ${dId} before decide`);
+}
 const vc={source:'library-system',systemId:'stripe',adaptation:'Adapted crisp surfaces and palette for this test fixture'};
 const quickPlan={visualPath:'direct',reason:'Fast route test',tools:{generation:{status:'unavailable',evidence:'none'},viewing:{status:'available',evidence:'shot.mjs'}},visualContract:vc,entryId:'saas-landing',use:['library','tokens','inspection','preview']};
 r=run('decide','--state',quickState,'--json',JSON.stringify(quickPlan));
@@ -105,12 +127,29 @@ const unrelatedFile=join(dir,'unrelated-refine.json');
 writeFileSync(unrelatedFile,'{"unrelated":true}');
 assert.equal(run('begin','--state',unrelatedFile,'--mode','refine').status,2,'--mode refine rejects an unrelated existing file');
 
-// No duplicate delivery of visual-concepts.md when use includes "visual-concept".
-const vcUsePlan={visualPath:'direct',reason:'Check no duplicate base ref',tools:{generation:{status:'unavailable',evidence:'No image generator tool available'},viewing:{status:'available',evidence:'shot.mjs'}},visualContract:{source:'project-brand',brandSource:'app.css'},use:['visual-concept','tokens']};
+// Conditional delivery of visual-concepts.md: omitted on direct non-editorial, included on generated/reference or editorial+generation:available.
+const vcUsePlan={visualPath:'direct',reason:'Check conditional visual-concepts delivery',tools:{generation:{status:'unavailable',evidence:'No image generator tool available'},viewing:{status:'available',evidence:'shot.mjs'}},visualContract:{source:'project-brand',brandSource:'app.css'},use:['visual-concept','tokens']};
 const vcUseExtra=validatePlan(vcUsePlan);
-assert.ok(!vcUseExtra.includes('references/visual-concepts.md'),'use:[visual-concept] does not re-queue base visual-concepts.md');
-const vcUseGuide=curriculum(['references/visual-concepts.md',...vcUseExtra]);
-assert.ok(!vcUseGuide.pages.slice(vcUseGuide.baseCount).some(p=>p.source.includes('visual-concepts.md')),'curriculum excludes base visual-concepts.md from detail packets');
+assert.ok(!vcUseExtra.includes('references/visual-concepts.md'),'direct path without editorial+generation omits visual-concepts.md');
+const vcGenExtra=validatePlan({...vcUsePlan,visualPath:'generated',tools:{generation:{status:'available',evidence:'image-generator'},viewing:{status:'available',evidence:'read_file'}}});
+assert.ok(vcGenExtra.includes('references/visual-concepts.md'),'visualPath:generated delivers visual-concepts.md in extra');
+const vcRefExtra=validatePlan({...vcUsePlan,visualPath:'reference',tools:{generation:{status:'unavailable',evidence:'No generator available'},viewing:{status:'available',evidence:'read_file'}}});
+assert.ok(vcRefExtra.includes('references/visual-concepts.md'),'visualPath:reference delivers visual-concepts.md in extra');
+const vcEditorialGenExtra=validatePlan({...vcUsePlan,regime:'editorial',visualPath:'direct',tools:{generation:{status:'available',evidence:'image-generator'},viewing:{status:'available',evidence:'read_file'}}});
+assert.ok(vcEditorialGenExtra.includes('references/visual-concepts.md'),'regime:editorial + generation:available delivers visual-concepts.md even with visualPath:direct');
+const vcInstrumentGenExtra=validatePlan({...vcUsePlan,regime:'instrument',visualPath:'direct',tools:{generation:{status:'available',evidence:'image-generator'},viewing:{status:'available',evidence:'read_file'}}});
+assert.ok(!vcInstrumentGenExtra.includes('references/visual-concepts.md'),'regime:instrument + direct omits visual-concepts.md');
+const vcUseGuide=curriculum(vcGenExtra);
+assert.ok(vcUseGuide.pages.slice(vcUseGuide.baseCount).some(p=>p.source.includes('visual-concepts.md')),'curriculum places conditional visual-concepts.md in detail packets');
+
+// regime validation & backwards compatibility.
+for(const validRegime of ['editorial','instrument','publication']){
+ assert.doesNotThrow(()=>validatePlan({...vcUsePlan,regime:validRegime}),`regime:${validRegime} is accepted`);
+}
+for(const badRegime of ['banana','',123,true]){
+ assert.throws(()=>validatePlan({...vcUsePlan,regime:badRegime}),/regime/,`invalid regime ${JSON.stringify(badRegime)} is rejected`);
+}
+assert.doesNotThrow(()=>validatePlan({...vcUsePlan}),'omitting regime remains backwards compatible');
 
 // Short brandSource (e.g. app.css) accepted; < 3 chars rejected.
 assert.doesNotThrow(()=>validatePlan({...vcUsePlan,visualContract:{source:'project-brand',brandSource:'app.css'}}),'short brandSource like app.css is accepted');
@@ -188,13 +227,78 @@ r=run('catalog','--query','фотограф');assert.equal(r.status,2);assert.ma
 assert.deepEqual(searchCatalog('презентация слайды').unknown,['презентация','слайды'],'out-of-scope deck/slides words remain unmapped');
 assert.ok(!searchCatalog('browser automation').rows.some(row=>row.id==='agent-browser'),'non-design utilities excluded by default');
 assert.ok(!searchCatalog('palette').rows.some(row=>row.summary.startsWith('Templated palette')),'templated palette stubs excluded by default');
-// Library resources: complete pages and listings, never outside library/.
+// Library resources: complete pages, batch --pick, and listings, never outside library/.
 r=run('read','--path','skills/taste-skill/');assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/skills\/taste-skill\/sections\/05-4-design-engineering/);
-const sections='skills/taste-skill/sections/',long=readdirSync(join(skillRoot,'library',sections)).map(n=>sections+n).find(p=>libraryResource(p).pages.length>1);
-const resource=libraryResource(long);assert.equal(resource.pages.join(''),readFileSync(join(skillRoot,'library',long),'utf8'),'pages reassemble the whole file');
-r=run('read','--path','library/'+long,'--page','2');assert.equal(r.status,0,r.stderr);assert.ok(r.stdout.startsWith(`LIBRARY ${long} 2/${resource.pages.length}\n${resource.pages[1]}\nEND PAGE 2/`),'library/ prefix accepted; page body complete');
-assert.equal(run('read','--path',long,'--page',String(resource.pages.length+1)).status,2);
-r=run('entry','--id','taste-skill');assert.match(r.stdout,/decide delivers only this ENTRY\.md and its catalog craft files/);assert.match(r.stdout,/index; its content is in sections\//);assert.ok(r.stdout.includes(script+' read --path skills/taste-skill/'));
+const tasteSec05='skills/taste-skill/sections/05-4-design-engineering-directives-bias-correction.md';
+assert.equal(libraryResource(tasteSec05).pages.join(''),readFileSync(join(skillRoot,'library',tasteSec05),'utf8'),'taste-skill section 05 reassembles verbatim');
+assert.equal(libraryResource(tasteSec05).pages.length,1,'taste-skill section 05 fits in 1 page at PAGE_BYTES=36000');
+const multiPageTarget='design-systems/starbucks/DESIGN.md';
+const resource=libraryResource(multiPageTarget);
+assert.ok(resource.pages.length>1,'multi-page fixture spans > 1 page at PAGE_BYTES=36000');
+assert.equal(resource.pages.join(''),readFileSync(join(skillRoot,'library',multiPageTarget),'utf8'),'pages reassemble the whole file');
+r=run('read','--path','library/'+multiPageTarget,'--page','2');assert.equal(r.status,0,r.stderr);assert.ok(r.stdout.startsWith(`LIBRARY ${multiPageTarget} 2/${resource.pages.length}\n${resource.pages[1]}\nEND PAGE 2/`),'library/ prefix accepted; page body complete');
+assert.equal(run('read','--path',multiPageTarget,'--page',String(resource.pages.length+1)).status,2);
+
+// Batch read --pick on skills/<id>/sections/ and library/skills/<id>/sections/ in a single call.
+r=run('read','--path','skills/taste-skill/sections/','--pick','01,02');
+assert.equal(r.status,0,r.stderr);
+assert.ok(r.stdout.startsWith('LIBRARY skills/taste-skill/sections/ [pick=01,02] 1/1\n'),'read --pick 01,02 returns 1/1 in a single call');
+assert.match(r.stdout,/=== skills\/taste-skill\/sections\/01-/,'batch read includes section 01');
+assert.match(r.stdout,/=== skills\/taste-skill\/sections\/02-/,'batch read includes section 02');
+assert.ok(!r.stdout.includes('=== skills/taste-skill/sections/05-'),'batch read excludes unpicked section 05');
+r=run('read','--path','library/skills/taste-skill/sections/','--pick','01,02,05,15');
+assert.equal(r.status,0,r.stderr);
+assert.ok(r.stdout.startsWith('LIBRARY skills/taste-skill/sections/ [pick=01,02,05,15] 1/1\n'),'read --pick with library/ prefix returns 4 sections in 1 call');
+for(const pfx of ['01-','02-','05-','15-'])assert.ok(r.stdout.includes(`=== skills/taste-skill/sections/${pfx}`),`batch read includes ${pfx}`);
+assert.equal(run('read','--path','skills/taste-skill/sections/','--pick','99').status,2,'unknown section prefix rejected');
+assert.equal(run('read','--path','skills/taste-skill/sections/','--pick','../ENTRY.md').status,2,'path traversal in --pick rejected');
+assert.equal(run('read','--path','skills/taste-skill/ENTRY.md','--pick','01').status,2,'--pick on non-directory rejected');
+
+// emil-design-eng is whole (no sections/), taste-skill exposes core_sections + overlay.
+assert.equal(existsSync(join(skillRoot,'library/skills/emil-design-eng/sections')),false,'emil-design-eng sections/ removed after merge');
+const emilEntry=readFileSync(join(skillRoot,'library/skills/emil-design-eng/ENTRY.md'),'utf8');
+assert.ok(Buffer.byteLength(emilEntry)>25000&&emilEntry.includes('## Review Checklist'),'emil-design-eng ENTRY.md is complete and merged');
+r=run('entry','--id','emil-design-eng');assert.equal(r.status,0,r.stderr);assert.ok(!/split index/.test(r.stdout),'emil-design-eng is no longer a split index');
+assert.deepEqual(parseCoreSections(readFileSync(join(skillRoot,'library/skills/taste-skill/ENTRY.md'),'utf8')),['01','02','05','10'],'parseCoreSections reads taste-skill core_sections');
+r=run('entry','--id','taste-skill');assert.match(r.stdout,/Craft-Design Precedence & Overrides/,'taste-skill ENTRY.md includes precedence overlay');assert.match(r.stdout,/auto-delivers core sections \(01, 02, 05, 10\)/,'entry --id taste-skill describes auto-delivered core sections');assert.ok(r.stdout.includes(script+' read --path skills/taste-skill/'));
+
+// Synthetic small split skill (<= 32768 bytes) auto-delivers all sections.
+{
+ const synthRoot=join(dir,'synth-skill-root');
+ mkdirSync(join(synthRoot,'library/skills/mini-split/sections'),{recursive:true});
+ writeFileSync(join(synthRoot,'library/skills/mini-split/ENTRY.md'),'---\nname: mini-split\n---\n# Mini\n');
+ writeFileSync(join(synthRoot,'library/skills/mini-split/sections/01-one.md'),'## One\nAlpha\n');
+ writeFileSync(join(synthRoot,'library/skills/mini-split/sections/02-two.md'),'## Two\nBeta\n');
+ const autoAll=sectionsForEntry({id:'mini-split',path:'library/skills/mini-split/ENTRY.md'},undefined,{root:synthRoot});
+ assert.deepEqual(autoAll,['library/skills/mini-split/sections/01-one.md','library/skills/mini-split/sections/02-two.md'],'small split skill <=32KB auto-includes all sections');
+}
+// Reference docs via read --path references/<name>.md (guarded + --no-guard), strict containment & .md-only enforcement (B1).
+for(const refPath of ['references/inspection.md','references/conventions.md','references/visual-concepts.md','references/charter.md','references/charter-craft.md']){
+ const expectedRef=readFileSync(join(skillRoot,refPath),'utf8');
+ assert.equal(libraryResource(refPath).pages.join(''),expectedRef,`${refPath} reassembles verbatim via libraryResource`);
+}
+r=run('read','--path','references/inspection.md');
+assert.equal(r.status,0,r.stderr);
+assert.ok(r.stdout.startsWith('LIBRARY references/inspection.md 1/'),'guarded read --path references/inspection.md succeeds');
+assert.ok(r.stdout.includes(readFileSync(join(skillRoot,'references/inspection.md'),'utf8').slice(0,200)),'guarded read returns references/inspection.md body');
+const noGuardRef=spawnSync(process.execPath,[script,'--no-guard','read','--path','references/inspection.md'],{encoding:'utf8'});
+assert.equal(noGuardRef.status,0,noGuardRef.stderr);
+assert.ok(noGuardRef.stdout.startsWith('LIBRARY references/inspection.md 1/'),'--no-guard read --path references/inspection.md succeeds');
+assert.ok(noGuardRef.stdout.includes('--resolutions'),'--no-guard read returns references/inspection.md content');
+for(const badRef of ['references/../SKILL.md','references/../../README.md','references/capabilities.json','references/missing.md','references/','references']){
+ assert.throws(()=>libraryResource(badRef),Error,`libraryResource rejects ${badRef}`);
+ assert.equal(run('read','--path',badRef).status,2,`CLI read rejects ${badRef} with exit 2`);
+}
+assert.equal(run('read','--path','references/inspection.md','--pick','01').status,2,'--pick is rejected for references/');
+{
+ const fakeRefs=join(dir,'refs-sandbox');mkdirSync(fakeRefs,{recursive:true});
+ writeFileSync(join(fakeRefs,'ok.md'),'# OK\n');
+ writeFileSync(join(dir,'ref-secret.md'),'# Secret\n');
+ symlinkSync(join(dir,'ref-secret.md'),join(fakeRefs,'leak.md'));
+ assert.equal(libraryResource('references/ok.md',{referencesRoot:fakeRefs}).pages.join(''),'# OK\n');
+ assert.throws(()=>libraryResource('references/leak.md',{referencesRoot:fakeRefs}),/outside/,'symlinked reference file cannot escape references/');
+}
+
 for(const bad of ['../SKILL.md','skills/../../SKILL.md',join(skillRoot,'SKILL.md'),'catalog.tsv','.','library/','skills/chat-motion-overlay/assets/avatar-library/male-bear-mint.png','skills/missing/ENTRY.md'])assert.throws(()=>libraryResource(bad),Error,bad);
 const fake=join(dir,'library');mkdirSync(join(fake,'skills/x'),{recursive:true});writeFileSync(join(fake,'skills/x/ENTRY.md'),'inside');writeFileSync(join(dir,'outside.md'),'secret');
 symlinkSync(join(dir,'outside.md'),join(fake,'skills/x/leak.md'));symlinkSync(dir,join(fake,'skills/x/up'));symlinkSync(join(fake,'skills'),join(fake,'skills/x/loop'));
@@ -209,12 +313,18 @@ assert.ok(libExtra.includes('library/design-systems/stripe/DESIGN.md'),'library-
 assert.ok(libExtra.includes('library/design-systems/stripe/tokens.css'),'library-system auto-delivers tokens.css');
 assert.ok(!libExtra.some(p=>p.endsWith('USAGE.md')),'library-system omits absent USAGE.md');
 const customExtra=validatePlan({...plan,visualContract:{source:'custom-spec',palette:'oklch(0.98 0.005 90) canvas, oklch(0.2 0.01 90) ink, oklch(0.55 0.16 250) accent',tonalPlan:'All-light monochrome paper canvas with whitespace and typographic scale, single focal accent, no dark slabs',typography:'Golos Text + JetBrains Mono (Cyrillic + Latin)',inspiredBy:'directions.md#tech-utility'}});
-assert.ok(customExtra.includes('library/directions.md'),'custom-spec with directions.md reference delivers directions.md');
+assert.ok(customExtra.includes('library/directions.md#tech-utility'),'custom-spec with directions.md#id delivers targeted direction section');
+const targetedDirBody=curriculum(customExtra).pages.slice(curriculum(customExtra).baseCount).map(p=>p.body).join('');
+assert.match(targetedDirBody,/id:\s*tech-utility/,'targeted direction delivery includes requested section');
+assert.ok(!targetedDirBody.includes('(id: brutalist-experimental)'),'targeted direction delivery omits unchosen directions');
+const fullDirExtra=validatePlan({...plan,visualContract:{source:'custom-spec',palette:'oklch(0.98 0.005 90) canvas, oklch(0.2 0.01 90) ink, oklch(0.55 0.16 250) accent',tonalPlan:'All-light monochrome paper canvas with whitespace and typographic scale, single focal accent, no dark slabs',typography:'Golos Text + JetBrains Mono (Cyrillic + Latin)',inspiredBy:'directions.md'}});
+assert.ok(fullDirExtra.includes('library/directions.md'),'custom-spec with bare directions.md delivers full directions.md');
 const catRes=searchCatalog('fintech dashboard');
 assert.ok(Array.isArray(catRes.systems)&&catRes.systems.length>=3,'searchCatalog returns systems');
-assert.ok(Array.isArray(catRes.directions)&&catRes.directions.length>=1,'searchCatalog returns directions');
+assert.deepEqual(catRes.directions.map(d=>d.id).sort(),[...allDirectionIds].sort(),'searchCatalog returns ALL directions from catalog.tsv (not truncated to 2)');
 const catOut=run('catalog','--query','fintech dashboard');
 assert.match(catOut.stdout,/Design systems \(use in visualContract\.systemId\):/,'catalog --query prints Design systems section');
+for(const dId of allDirectionIds)assert.ok(catOut.stdout.includes(`direction ${dId} `),`catalog --query output includes direction ${dId}`);
 assert.throws(()=>validatePlan({...plan,capabilities:{}}),/every/);
 plan.capabilities.inspection.choice='use';
 plan.capabilities.library.choice='use';plan.entryId='dashboard';
@@ -240,16 +350,86 @@ for(const staticId of ['invoice','poster-hero']){
 const saasPlanExtra=validatePlan({...plan,entryId:'saas-landing'});
 assert.equal(saasPlanExtra[saasPlanExtra.indexOf('library/skills/saas-landing/ENTRY.md')+1],'library/craft/composition.md','saas-landing delivers composition.md first in coreCraft');
 assert.ok(saasPlanExtra.includes('library/craft/typography-hierarchy-editorial.md'),'saas-landing includes editorial hierarchy');
+assert.ok(!saasPlanExtra.includes('library/craft/typography-hierarchy.md'),'saas-landing deduplicates typography-hierarchy.md when editorial hierarchy is present');
+assert.ok(!saasPlanExtra.includes('references/conventions.md'),'adapted saas-landing omits legacy conventions.md');
+assert.ok(!saasPlanExtra.includes('references/inspection.md'),'normal inspection capability omits inspection.md');
+const blogPlanExtra=validatePlan({...plan,entryId:'blog-post'});
+assert.ok(blogPlanExtra.includes('references/conventions.md'),'legacy template referencing active DESIGN.md conditionally loads conventions.md');
+assert.ok(blogPlanExtra.includes('library/craft/typography-hierarchy-editorial.md')&&!blogPlanExtra.includes('library/craft/typography-hierarchy.md'),'blog-post deduplicates typography-hierarchy.md');
+
+// taste-skill auto-delivery of core_sections + entrySections overrides + full editorial packet budget (<= 4 packets).
+const tasteDefaultExtra=validatePlan({...plan,regime:'editorial',entryId:'taste-skill'});
+assert.ok(tasteDefaultExtra.includes('library/skills/taste-skill/ENTRY.md'));
+for(const pfx of ['01-','02-','05-','10-']){
+ assert.ok(tasteDefaultExtra.some(p=>p.startsWith(`library/skills/taste-skill/sections/${pfx}`)),`taste-skill without entrySections auto-delivers core section ${pfx}`);
+}
+assert.ok(!tasteDefaultExtra.some(p=>p.startsWith('library/skills/taste-skill/sections/12-')),'taste-skill default core_sections omits non-core section 12');
+assert.ok(!tasteDefaultExtra.includes('references/conventions.md'),'taste-skill omits legacy conventions.md');
+const tasteCustomSecs=validatePlan({...plan,regime:'editorial',entryId:'taste-skill',entrySections:['01','12']});
+assert.ok(tasteCustomSecs.some(p=>p.startsWith('library/skills/taste-skill/sections/01-')),'entrySections:[01,12] delivers section 01');
+assert.ok(tasteCustomSecs.some(p=>p.startsWith('library/skills/taste-skill/sections/12-')),'entrySections:[01,12] delivers section 12');
+assert.ok(!tasteCustomSecs.some(p=>p.startsWith('library/skills/taste-skill/sections/05-')),'entrySections:[01,12] omits section 05');
+assert.equal(validatePlan({...plan,entryId:'taste-skill',entrySections:'all'}).filter(p=>p.startsWith('library/skills/taste-skill/sections/')).length,18,'entrySections:all delivers all 18 taste-skill sections');
+assert.throws(()=>validatePlan({...plan,entryId:'taste-skill',entrySections:['99']}),/Unknown section/,'unknown entrySections prefix rejected');
+assert.throws(()=>validatePlan({...plan,entryId:'taste-skill',entrySections:[]}),/entrySections/,'empty entrySections array rejected');
+assert.throws(()=>validatePlan({...plan,entryId:'taste-skill',entrySections:'banana'}),/entrySections/,'invalid entrySections string rejected');
+
+// End-to-end editorial run with taste-skill: regime saved, overlay + core sections delivered, total packets <= 4!
+const edState=join(dir,'editorial-taste-state.json');
+r=run('begin','--state',edState,'--query','editorial landing');assert.equal(r.status,0,r.stderr);
+const edChoose=finishPackets(edState,r.stdout);
+for(const dId of allDirectionIds)assert.ok(edChoose.includes(`direction ${dId} `),`editorial choose shows all directions including ${dId}`);
+const edPlan={
+ regime:'editorial',
+ visualPath:'generated',
+ reason:'Editorial venue showcase with bespoke cohesive photo series',
+ tools:{generation:{status:'available',evidence:'image-generator tool available'},viewing:{status:'available',evidence:'read_file image viewer'}},
+ visualContract:{source:'custom-spec',palette:'Walnut #12100E, bottle-green baize #10221B, archival paper #EAE3D2, brushed brass #C69A52',tonalPlan:'Nocturnal dark hero and board chapter, warm paper photo-essay chapter, evening closing',typography:'Cormorant Garamond + Plus Jakarta Sans + JetBrains Mono (Latin + Cyrillic)',inspiredBy:'directions.md#dark-precision'},
+ entryId:'taste-skill',
+ use:['library','tokens','inspection','preview'],
+};
+r=run('decide','--state',edState,'--json',JSON.stringify(edPlan));assert.equal(r.status,0,r.stderr);
+let edCollected=r.stdout;
+const edDone=finishPackets(edState,r.stdout);
+edCollected+='\n'+edDone;
+// Also read full delivered text from curriculum to verify overlay & core sections verbatim.
+const edSaved=JSON.parse(readFileSync(edState,'utf8'));
+assert.equal(edSaved.plan.regime,'editorial','decide persists state.plan.regime');
+const edGuide=curriculum(edSaved.extra);
+assert.ok(edGuide.baseCount>=1&&edGuide.baseCount<=2,`begin base packets (${edGuide.baseCount}) stay in 1-2`);
+assert.ok(edGuide.pages.length<=4,`typical full editorial run with taste-skill fits in <= 4 packets (got ${edGuide.pages.length})`);
+assert.equal(edSaved.acknowledged,edGuide.pages.length,'editorial run acknowledged every packet');
+assert.match(edDone,/READY\./,'editorial taste-skill run reaches READY');
+assert.match(edDone,/sections: 01, 02, 05, 10/,'READY names auto-delivered taste-skill core sections');
+assert.match(edDone,/read --path skills\/taste-skill\/sections\/ --pick/,'READY shows batch --pick hint');
+const edDetailText=edGuide.pages.slice(edGuide.baseCount).map(p=>p.body).join('\n');
+assert.match(edDetailText,/Craft-Design Precedence & Overrides/,'delivered taste-skill ENTRY.md contains precedence overlay');
+assert.match(edDetailText,/0\. BRIEF INFERENCE/,'delivered taste-skill contains section 01');
+assert.match(edDetailText,/1\. THE THREE DIALS/,'delivered taste-skill contains section 02');
+assert.match(edDetailText,/4\. DESIGN ENGINEERING DIRECTIVES/,'delivered taste-skill contains section 05');
+assert.match(edDetailText,/9\. AI TELLS/,'delivered taste-skill contains section 10');
+assert.ok(!edSaved.extra.includes('references/inspection.md'),'editorial run excludes 18.6KB inspection.md noise');
+assert.ok(!edSaved.extra.includes('references/conventions.md'),'editorial run excludes legacy conventions.md');
+assert.ok(!edSaved.extra.includes('library/craft/typography-hierarchy.md'),'editorial run deduplicates typography-hierarchy.md');
+
+// Directions in catalog.tsv match directions.md dynamically (compatible with Stream 3 adding new directions).
 const catalogRows=readFileSync(join(skillRoot,'library/catalog.tsv'),'utf8').trim().split('\n').slice(1).map(l=>l.split('\t'));
 const directionIds=catalogRows.filter(c=>c[0]==='direction').map(c=>c[1]);
-assert.deepEqual([...directionIds].sort(),['atmospheric-spatial','brutalist-experimental','chromatic-swiss','dark-precision','editorial-monocle','human-approachable','modern-minimal','tactile-architectural','tech-utility'],'all 9 visual directions are indexed in catalog.tsv');
+const directionsDocIds=[...readFileSync(join(skillRoot,'library/directions.md'),'utf8').matchAll(/^### .+?`\(id:\s*([^)]+)\)`/gm)].map(m=>m[1].trim());
+assert.deepEqual([...directionIds].sort(),[...directionsDocIds].sort(),'catalog.tsv indexes every direction defined in directions.md');
+for(const baseDir of ['atmospheric-spatial','brutalist-experimental','chromatic-swiss','dark-precision','editorial-monocle','human-approachable','modern-minimal','tactile-architectural','tech-utility']){
+ assert.ok(directionIds.includes(baseDir),`baseline direction ${baseDir} is indexed in catalog.tsv`);
+}
 const allSkillIds=catalogRows.filter(c=>c[0]==='skill').map(c=>c[1]);
 const t0=Date.now();
 for(const id of allSkillIds){
  const out=validatePlan({...plan,entryId:id});
- assert.equal(out[out.indexOf(`library/skills/${id}/ENTRY.md`)+1],'library/craft/composition.md',`${id} delivers composition.md first in coreCraft`);
- assert.ok(out.includes('library/craft/typography-hierarchy.md'),`${id} includes typography-hierarchy.md`);
- if(id==='saas-landing')assert.ok(out.includes('library/craft/typography-hierarchy-editorial.md'),'saas-landing includes editorial hierarchy');
+ const craftOut=out.filter(p=>p.startsWith('library/craft/'));
+ assert.equal(craftOut[0],'library/craft/composition.md',`${id} delivers composition.md first in coreCraft`);
+ const hasStd=out.includes('library/craft/typography-hierarchy.md');
+ const hasEd=out.includes('library/craft/typography-hierarchy-editorial.md');
+ assert.ok(hasStd!==hasEd,`${id} includes exactly one of typography-hierarchy or typography-hierarchy-editorial (deduplicated)`);
+ if(id==='saas-landing')assert.ok(hasEd,'saas-landing includes editorial hierarchy');
 }
 assert.ok(Date.now()-t0<500,`validatePlan across all ${allSkillIds.length} skills completed in <500ms`);
 writeFileSync(planFile,JSON.stringify(plan));
