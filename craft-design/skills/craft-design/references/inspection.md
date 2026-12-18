@@ -286,6 +286,12 @@ node <skill>/scripts/inspect.mjs design/export/index.html --width 390 --height 8
   controls leaves `< 44px` inner height after padding/borders.
 - **tab-keyboard-navigation:** `[role="tablist"]` with `>= 2` visible tabs did
   not move focus/`aria-selected` on `ArrowRight`/`ArrowLeft` in Chromium.
+- **tab-layout-shift:** clicking a tab shifted `[role="tablist"]` or stretched/
+  moved an adjacent paired stage or region above the tab zone by `> 2px`
+  (fix with `align-items: start` instead of `stretch`, remove
+  `justify-content: space-between` inside paired stages, and reserve stable
+  `min-height` for variable-length panels/commentary; elements strictly below
+  the tab zone in normal vertical flow are excluded).
 - **svg-label-collision:** SVG `<text>` crosses a visible `<rect>` border or
   `<line>` without an opaque `<rect>` pill or `paint-order: stroke` halo
   (`stroke-width >= 2`).

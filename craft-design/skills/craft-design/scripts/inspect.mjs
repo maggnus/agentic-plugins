@@ -990,7 +990,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     try { scanSheetRules(sheet.cssRules); } catch {}
   }
   const hasThemeToggle = Boolean(document.querySelector('[data-theme-toggle], [data-set-theme], button[aria-label*="dark" i], button[aria-label*="theme" i], button[aria-label*="тема" i], button[aria-label*="темн" i], button[aria-label*="тёмн" i]'));
-  const tabSeen = new Set(), tabs = [];
+  const tabSeen = new Set(), tabNodes = [], tabs = [];
   for (const el of document.querySelectorAll('[role="tab"], [role="tablist"] button, .tabs button, [data-tabs] button, button[aria-controls], button[data-tab], button[data-view], a[role="tab"]')) {
     if (tabSeen.has(el)) continue;
     tabSeen.add(el);
@@ -1006,8 +1006,127 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
       if (!controlsTabpanel) continue;
     }
     const selected = el.getAttribute('aria-selected') === 'true' || el.classList.contains('active') || el.classList.contains('is-active') || el.getAttribute('data-state') === 'active' || el.getAttribute('aria-pressed') === 'true';
-    tabs.push({ index: tabs.length, text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 80), selector: selector(el), selected, visible: visible(el) });
+    const tabVis = visible(el);
+    tabNodes.push({ el, selector: selector(el), visible: tabVis });
+    tabs.push({ index: tabs.length, text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 80), selector: selector(el), selected, visible: tabVis });
   }
+  const round1 = n => Math.round(n * 10) / 10;
+  const tablistSet = new Set();
+  for (const tl of document.querySelectorAll('[role="tablist"]')) {
+    if (visible(tl)) tablistSet.add(tl);
+  }
+  for (const tn of tabNodes) {
+    if (!tn.visible) continue;
+    const container = tn.el.closest('[role="tablist"], .tabs, [data-tabs]');
+    if (container && visible(container)) tablistSet.add(container);
+  }
+  const tablistNodes = [...tablistSet];
+  const tabpanelSet = new Set([...document.querySelectorAll('[role="tabpanel"]')]);
+  const isTablistAncestor = node => tablistNodes.some(tl => node === tl || node.contains(tl));
+  for (const tn of tabNodes) {
+    const ctrlIds = (tn.el.getAttribute('aria-controls') || '').trim().split(/\s+/).filter(Boolean);
+    for (const id of ctrlIds) {
+      const target = document.getElementById(id);
+      if (target && !isTablistAncestor(target)) tabpanelSet.add(target);
+    }
+  }
+  const tabpanelNodes = [...tabpanelSet];
+  const regionTablists = [];
+  const pairedByNode = new Map();
+  for (const tl of tablistNodes) {
+    const r = tl.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const tlSel = selector(tl);
+    const tlTabs = tabNodes.filter(tn => tn.visible && tl.contains(tn.el));
+    const panelIds = [];
+    for (const tn of tlTabs) {
+      for (const id of (tn.el.getAttribute('aria-controls') || '').trim().split(/\s+/).filter(Boolean)) {
+        if (!panelIds.includes(id)) panelIds.push(id);
+      }
+    }
+    regionTablists.push({
+      selector: tlSel,
+      craftId: tl.getAttribute('data-craft-id') || tl.closest('[data-craft-id]')?.getAttribute('data-craft-id') || null,
+      x: round1(r.left + scrollX0),
+      y: round1(r.top + scrollY0),
+      width: round1(r.width),
+      height: round1(r.height),
+      fixedOrSticky: isFixedOrSticky(tl),
+      tabSelectors: tlTabs.map(tn => tn.selector),
+      panelIds,
+    });
+    for (let child = tl, parent = tl.parentElement, depth = 0; parent && parent !== document.body && parent !== document.documentElement && depth < 5; child = parent, parent = parent.parentElement, depth++) {
+      const ps = style(parent);
+      if (!/^(?:flex|inline-flex|grid|inline-grid)$/.test(ps.display)) continue;
+      const br = child.getBoundingClientRect();
+      if (br.width <= 0 || br.height <= 0) continue;
+      let foundPaired = false;
+      for (const sib of parent.children) {
+        if (sib === child || !visible(sib) || isSrOnly(sib)) continue;
+        if (tablistSet.has(sib) || tabpanelSet.has(sib) || tablistNodes.some(x => sib.contains(x)) || tabpanelNodes.some(x => sib.contains(x) || x.contains(sib))) continue;
+        const sr = sib.getBoundingClientRect();
+        if (sr.width < 24 || sr.height < 24) continue;
+        const overlapY = Math.min(sr.bottom, br.bottom) - Math.max(sr.top, br.top);
+        const overlapX = Math.min(sr.right, br.right) - Math.max(sr.left, br.left);
+        if (overlapY >= Math.min(20, sr.height * 0.5, br.height * 0.5) && overlapX < Math.min(sr.width, br.width) * 0.2) {
+          let list = pairedByNode.get(sib);
+          if (!list) { list = []; pairedByNode.set(sib, list); }
+          if (!list.includes(tlSel)) list.push(tlSel);
+          foundPaired = true;
+        }
+      }
+      if (foundPaired) break;
+    }
+  }
+  const regionTabpanels = [];
+  for (const tp of tabpanelNodes) {
+    if (!visible(tp)) continue;
+    const r = tp.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    regionTabpanels.push({
+      id: tp.id || null,
+      selector: selector(tp),
+      craftId: tp.getAttribute('data-craft-id') || null,
+      x: round1(r.left + scrollX0),
+      y: round1(r.top + scrollY0),
+      width: round1(r.width),
+      height: round1(r.height),
+    });
+  }
+  const regionAnchors = [];
+  const anchorSeen = new Set();
+  const pushAnchor = el => {
+    if (anchorSeen.has(el) || el === document.body || el === document.documentElement || !visible(el) || isSrOnly(el)) return;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+    anchorSeen.add(el);
+    regionAnchors.push({
+      selector: selector(el),
+      craftId: el.getAttribute('data-craft-id') || null,
+      x: round1(r.left + scrollX0),
+      y: round1(r.top + scrollY0),
+      width: round1(r.width),
+      height: round1(r.height),
+      fixedOrSticky: isFixedOrSticky(el),
+      isTabList: tablistSet.has(el),
+      isTabPanel: tabpanelSet.has(el),
+      insideTabPanel: Boolean(el.closest('[role="tabpanel"]')) || tabpanelNodes.some(p => p !== el && p.contains(el)),
+      containsTabList: tablistNodes.some(tl => tl !== el && el.contains(tl)),
+      containsTabPanel: tabpanelNodes.some(p => p !== el && el.contains(p)),
+      pairedWithTablists: pairedByNode.get(el) ?? [],
+    });
+  };
+  for (const el of pairedByNode.keys()) pushAnchor(el);
+  for (const el of document.querySelectorAll('[data-craft-id]')) {
+    if (regionAnchors.length >= 120) break;
+    pushAnchor(el);
+  }
+  const regionRects = {
+    scroll: { x: round1(scrollX0), y: round1(scrollY0) },
+    tablists: regionTablists,
+    tabpanels: regionTabpanels,
+    anchors: regionAnchors,
+  };
   // Non-blocking compositionProfile telemetry (< 3ms).
   const docH = Math.max(1, root.scrollHeight);
   const docW = Math.max(1, Math.min(width, root.clientWidth || width));
@@ -1234,6 +1353,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
   return { viewport: { width, height }, layoutViewport: { width: innerWidth, height: innerHeight }, document: { width: root.scrollWidth, height: root.scrollHeight },
     fit, findings, advisory, truncated, discoveredStates: { hasDarkTheme: hasDarkCss || hasThemeToggle, tabs }, coverage: { textNodes: textCount, complexBackgroundsSkipped: complexBackgrounds },
     compositionProfile,
+    regionRects,
     fontSamples: [...fontSamples.values()], fontFaces: [...document.fonts].map(f => ({ family: f.family, status: f.status, weight: f.weight })),
     fontFaceSources,
     limitations: ['Heuristic text/box checks, not a complete accessibility or visual-quality audit.',

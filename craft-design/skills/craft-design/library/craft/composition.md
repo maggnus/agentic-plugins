@@ -233,6 +233,13 @@ every band. Align varying column structures (`1` → `2` → asymmetric `5fr / 7
   inside `dark-precision` tools, avoid blinding full-width `#ffffff` slabs—use
   elevated dark slate (`oklch(21–28%)`) or archival warm paper
   (`oklch(88–92%)`) for deliberate editorial relief.
+- **Zero layout shift on interactive states (`tab-layout-shift`):** never let
+  switching tabs, stepping playback or varying commentary length shift
+  `[role="tablist"]` or stretch/jump an adjacent paired stage (board, preview,
+  diagram, configurator). Use `align-items: start` (not `stretch`) on paired
+  flex/grid spreads, avoid `justify-content: space-between` inside paired
+  stages, and reserve `min-height` matching the tallest panel/commentary state
+  so surrounding geometry stays locked.
 
 ---
 

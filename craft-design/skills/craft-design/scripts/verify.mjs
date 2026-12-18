@@ -47,6 +47,7 @@ const repairs = {
   'hidden-attribute-visible': 'Ensure elements with the HTML hidden attribute remain display: none (add [hidden] { display: none !important; } to CSS resets).',
   'fixed-bar-safe-area-clip': 'Give fixed bottom bars flexible or sufficient height alongside env(safe-area-inset-bottom) so interactive controls retain >= 44px inner height.',
   'tab-keyboard-navigation': 'Support ArrowLeft/ArrowRight keyboard navigation between visible [role="tab"] controls inside [role="tablist"] (updating focus and aria-selected).',
+  'tab-layout-shift': 'Keep [role="tablist"] and adjacent paired stages (boards, previews, diagrams, configurators) steady across tab switches: use align-items: start (not stretch) on paired flex/grid spreads, avoid justify-content: space-between inside paired stages, and reserve stable min-height on variable-length tabpanels or commentary.',
   'font-load-error': 'Verify the font URL/file or bundle local fonts/system fallbacks for offline environments.',
   'small-target': 'Increase interactive target size to at least 44x44px on viewports <= 768px (inline prose links are exempt).',
 };
@@ -730,6 +731,180 @@ function collectAdvisoriesFromReport(report, check, width, stateLabel, advisorie
   }
 }
 
+export function detectTabLayoutShifts(baseReport, tabReport, { tabSelector = null, stateLabel = 'tab', width = null } = {}) {
+  const bRects = baseReport?.regionRects;
+  const tRects = tabReport?.regionRects;
+  if (!bRects || !tRects) return [];
+  const SHIFT_TOLERANCE = 2;
+  const round1 = n => Math.round(n * 10) / 10;
+  const bTablists = Array.isArray(bRects.tablists) ? bRects.tablists : [];
+  const tTablists = Array.isArray(tRects.tablists) ? tRects.tablists : [];
+  const bPanels = Array.isArray(bRects.tabpanels) ? bRects.tabpanels : [];
+  const tPanels = Array.isArray(tRects.tabpanels) ? tRects.tabpanels : [];
+  const bAnchors = Array.isArray(bRects.anchors) ? bRects.anchors : [];
+  const tAnchors = Array.isArray(tRects.anchors) ? tRects.anchors : [];
+  const scrollChanged =
+    Math.abs((tRects.scroll?.y ?? 0) - (bRects.scroll?.y ?? 0)) > 1 ||
+    Math.abs((tRects.scroll?.x ?? 0) - (bRects.scroll?.x ?? 0)) > 1;
+
+  const tTablistBySel = new Map(tTablists.map(tl => [tl.selector, tl]));
+  const baseTablist =
+    (tabSelector ? bTablists.find(tl => Array.isArray(tl.tabSelectors) && tl.tabSelectors.includes(tabSelector)) : null) ??
+    (bTablists.length === 1 ? bTablists[0] : null);
+
+  let baseZoneTop = Infinity, baseZoneBottom = -Infinity;
+  let unionZoneTop = Infinity, unionZoneBottom = -Infinity;
+  let zoneLeft = Infinity, zoneRight = -Infinity;
+  const includeBaseBox = r => {
+    if (!r || !(r.width > 0) || !(r.height > 0)) return;
+    baseZoneTop = Math.min(baseZoneTop, r.y);
+    baseZoneBottom = Math.max(baseZoneBottom, r.y + r.height);
+    unionZoneTop = Math.min(unionZoneTop, r.y);
+    unionZoneBottom = Math.max(unionZoneBottom, r.y + r.height);
+    zoneLeft = Math.min(zoneLeft, r.x);
+    zoneRight = Math.max(zoneRight, r.x + r.width);
+  };
+  const includeAfterBox = r => {
+    if (!r || !(r.width > 0) || !(r.height > 0)) return;
+    unionZoneTop = Math.min(unionZoneTop, r.y);
+    unionZoneBottom = Math.max(unionZoneBottom, r.y + r.height);
+    zoneLeft = Math.min(zoneLeft, r.x);
+    zoneRight = Math.max(zoneRight, r.x + r.width);
+  };
+  if (baseTablist) {
+    includeBaseBox(baseTablist);
+    const afterTl = tTablistBySel.get(baseTablist.selector);
+    if (afterTl) includeAfterBox(afterTl);
+    const panelIdSet = new Set(Array.isArray(baseTablist.panelIds) ? baseTablist.panelIds : []);
+    if (panelIdSet.size > 0) {
+      for (const p of bPanels) if (p.id && panelIdSet.has(p.id)) includeBaseBox(p);
+      for (const p of tPanels) if (p.id && panelIdSet.has(p.id)) includeAfterBox(p);
+    } else if (bTablists.length === 1) {
+      for (const p of bPanels) includeBaseBox(p);
+      for (const p of tPanels) includeAfterBox(p);
+    }
+  }
+  const hasZone = Number.isFinite(baseZoneTop) && Number.isFinite(baseZoneBottom);
+  const zoneWidth = hasZone ? Math.max(1, zoneRight - zoneLeft) : 0;
+
+  const findings = [];
+  const seenSelectors = new Set();
+  const formatDeltas = (dx, dy, dw, dh) => {
+    const parts = [];
+    if (Math.abs(dx) > SHIFT_TOLERANCE) parts.push(`dx=${dx > 0 ? '+' : ''}${dx}px`);
+    if (Math.abs(dy) > SHIFT_TOLERANCE) parts.push(`dy=${dy > 0 ? '+' : ''}${dy}px`);
+    if (Math.abs(dw) > SHIFT_TOLERANCE) parts.push(`dWidth=${dw > 0 ? '+' : ''}${dw}px`);
+    if (Math.abs(dh) > SHIFT_TOLERANCE) parts.push(`dHeight=${dh > 0 ? '+' : ''}${dh}px`);
+    return parts.join(', ');
+  };
+
+  // 1. Check [role="tablist"] stability (the clicked tablist plus any tablist not strictly below the active tab zone).
+  for (const bTl of bTablists) {
+    const tTl = tTablistBySel.get(bTl.selector);
+    if (!tTl) continue;
+    const isClicked = baseTablist && bTl.selector === baseTablist.selector;
+    if (!isClicked && hasZone) {
+      const strictlyBelow = bTl.y >= baseZoneBottom - 2;
+      if (strictlyBelow) continue;
+    }
+    const dx = round1(tTl.x - bTl.x);
+    const dy = round1(tTl.y - bTl.y);
+    const dw = round1(tTl.width - bTl.width);
+    const dh = round1(tTl.height - bTl.height);
+    const posUnreliable = (bTl.fixedOrSticky || tTl.fixedOrSticky) && scrollChanged;
+    const shifted = posUnreliable
+      ? Math.abs(dh) > SHIFT_TOLERANCE
+      : (Math.abs(dx) > SHIFT_TOLERANCE || Math.abs(dy) > SHIFT_TOLERANCE || Math.abs(dh) > SHIFT_TOLERANCE);
+    if (shifted && !seenSelectors.has(bTl.selector)) {
+      seenSelectors.add(bTl.selector);
+      const deltaText = formatDeltas(posUnreliable ? 0 : dx, posUnreliable ? 0 : dy, 0, dh);
+      findings.push({
+        code: 'tab-layout-shift',
+        severity: 'review',
+        selector: bTl.selector,
+        craftId: bTl.craftId ?? null,
+        rect: { x: tTl.x, y: tTl.y, width: tTl.width, height: tTl.height },
+        message: `Tablist shifted on switching to ${tabSelector ?? stateLabel} (${deltaText}).`,
+        evidence: {
+          targetKind: 'tablist',
+          tabSelector,
+          state: stateLabel,
+          ...(width != null ? { width } : {}),
+          dx: posUnreliable ? 0 : dx,
+          dy: posUnreliable ? 0 : dy,
+          dWidth: dw,
+          dHeight: dh,
+          before: { x: bTl.x, y: bTl.y, width: bTl.width, height: bTl.height },
+          after: { x: tTl.x, y: tTl.y, width: tTl.width, height: tTl.height },
+        },
+      });
+    }
+  }
+
+  // 2. Check paired side-by-side stages and regions above the active tab zone (excluding elements strictly below in flow).
+  const tAnchorBySel = new Map(tAnchors.map(a => [a.selector, a]));
+  for (const bA of bAnchors) {
+    if (seenSelectors.has(bA.selector)) continue;
+    if (bA.isTabList || bA.isTabPanel || bA.insideTabPanel || bA.containsTabList || bA.containsTabPanel) continue;
+    const tA = tAnchorBySel.get(bA.selector);
+    if (!tA) continue;
+    if (tA.isTabList || tA.isTabPanel || tA.insideTabPanel || tA.containsTabList || tA.containsTabPanel) continue;
+
+    const isPairedSibling = Boolean(
+      baseTablist && (
+        (Array.isArray(bA.pairedWithTablists) && bA.pairedWithTablists.includes(baseTablist.selector)) ||
+        (Array.isArray(tA.pairedWithTablists) && tA.pairedWithTablists.includes(baseTablist.selector))
+      )
+    );
+    const isAboveZone = Boolean(hasZone && bA.y + bA.height <= baseZoneTop + 2);
+    let isSideBySideRegion = false;
+    if (hasZone && !isPairedSibling && !isAboveZone) {
+      const overlapY = Math.min(bA.y + bA.height, unionZoneBottom) - Math.max(bA.y, unionZoneTop);
+      const overlapX = Math.min(bA.x + bA.width, zoneRight) - Math.max(bA.x, zoneLeft);
+      if (overlapY >= Math.min(20, bA.height * 0.5) && overlapX < Math.min(bA.width, zoneWidth) * 0.25) {
+        isSideBySideRegion = true;
+      }
+    }
+    if (!isPairedSibling && !isAboveZone && !isSideBySideRegion) continue;
+
+    const dx = round1(tA.x - bA.x);
+    const dy = round1(tA.y - bA.y);
+    const dw = round1(tA.width - bA.width);
+    const dh = round1(tA.height - bA.height);
+    const posUnreliable = (bA.fixedOrSticky || tA.fixedOrSticky) && scrollChanged;
+    const shifted = posUnreliable
+      ? (Math.abs(dw) > SHIFT_TOLERANCE || Math.abs(dh) > SHIFT_TOLERANCE)
+      : (Math.abs(dx) > SHIFT_TOLERANCE || Math.abs(dy) > SHIFT_TOLERANCE || Math.abs(dw) > SHIFT_TOLERANCE || Math.abs(dh) > SHIFT_TOLERANCE);
+    if (shifted) {
+      seenSelectors.add(bA.selector);
+      const label = bA.craftId ? `${bA.craftId} (${bA.selector})` : bA.selector;
+      const targetKind = isPairedSibling || isSideBySideRegion ? 'paired-stage' : 'region-above';
+      const deltaText = formatDeltas(posUnreliable ? 0 : dx, posUnreliable ? 0 : dy, dw, dh);
+      findings.push({
+        code: 'tab-layout-shift',
+        severity: 'review',
+        selector: bA.selector,
+        craftId: bA.craftId ?? null,
+        rect: { x: tA.x, y: tA.y, width: tA.width, height: tA.height },
+        message: `Adjacent ${targetKind === 'paired-stage' ? 'paired stage' : 'region'} ${label} shifted or resized on switching to ${tabSelector ?? stateLabel} (${deltaText}).`,
+        evidence: {
+          targetKind,
+          tabSelector,
+          state: stateLabel,
+          ...(width != null ? { width } : {}),
+          dx: posUnreliable ? 0 : dx,
+          dy: posUnreliable ? 0 : dy,
+          dWidth: dw,
+          dHeight: dh,
+          before: { x: bA.x, y: bA.y, width: bA.width, height: bA.height },
+          after: { x: tA.x, y: tA.y, width: tA.width, height: tA.height },
+        },
+      });
+    }
+  }
+  return findings;
+}
+
 // In-process orchestration over a SINGLE reusable Chromium instance.
 export async function verifyInProcess(argv) {
   const ctx = parseVerifyContext(argv);
@@ -1088,8 +1263,10 @@ export async function verifyInProcess(argv) {
             try {
               const reportPath = tabPng.replace(/\.png$/, '.json');
               const report = validateInspectFrame(reportPath, tabPng, tabWidth, ctx.before);
-              const errCount = report.findings.filter(f => f.severity === 'error').length;
-              const revFindings = report.findings.filter(f => f.severity === 'review');
+              const shiftFindings = detectTabLayoutShifts(reportsByWidth.get(tabWidth), report, { tabSelector: tab.selector, stateLabel: `tab-${n}`, width: tabWidth });
+              const combinedFindings = [...report.findings, ...shiftFindings];
+              const errCount = combinedFindings.filter(f => f.severity === 'error').length;
+              const revFindings = combinedFindings.filter(f => f.severity === 'review');
               const advCount = (report.advisory ?? []).length;
               tabCheck.hasErrors = errCount > 0;
               stateFrames.push({
@@ -1103,7 +1280,7 @@ export async function verifyInProcess(argv) {
               stateCoverage.tabs.frames.push({ index: n, tabIndex: tab.index, selector: tab.selector, text: tab.text, width: tabWidth, screenshot: tabPng, report: reportPath, errors: errCount, review: revFindings.length });
               stateCoverage.tabs.checked++;
               widthStat.checked++;
-              for (const f of report.findings) {
+              for (const f of combinedFindings) {
                 diagnostics.push({ ...f, check: `inspect-tab-${n}-${tabWidth}`, state: `tab-${n}`, width: tabWidth, repair: repairs[f.code] ?? 'Inspect this finding in the tab state PNG and correct confirmed defects.' });
               }
               collectAdvisoriesFromReport(report, `inspect-tab-${n}-${tabWidth}`, tabWidth, `tab-${n}`, advisories);
@@ -1318,8 +1495,10 @@ function verifyWithRunner(argv, run) {
           results.push(tabCheck);
           try {
             const reportPath = tabPng.replace(/\.png$/, '.json'), report = validateInspectFrame(reportPath, tabPng, tabWidth, ctx.before);
-            const errCount = report.findings.filter(f => f.severity === 'error').length;
-            const revFindings = report.findings.filter(f => f.severity === 'review');
+            const shiftFindings = detectTabLayoutShifts(reportsByWidth.get(tabWidth), report, { tabSelector: tab.selector, stateLabel: `tab-${n}`, width: tabWidth });
+            const combinedFindings = [...report.findings, ...shiftFindings];
+            const errCount = combinedFindings.filter(f => f.severity === 'error').length;
+            const revFindings = combinedFindings.filter(f => f.severity === 'review');
             tabCheck.hasErrors = errCount > 0;
             stateFrames.push({
               state: `tab-${n}`, tabIndex: tab.index, selector: tab.selector, width: tabWidth,
@@ -1332,7 +1511,7 @@ function verifyWithRunner(argv, run) {
             stateCoverage.tabs.frames.push({ index: n, tabIndex: tab.index, selector: tab.selector, text: tab.text, width: tabWidth, screenshot: tabPng, report: reportPath, errors: errCount, review: revFindings.length });
             stateCoverage.tabs.checked++;
             widthStat.checked++;
-            for (const f of report.findings) diagnostics.push({ ...f, check: `inspect-tab-${n}-${tabWidth}`, state: `tab-${n}`, width: tabWidth, repair: repairs[f.code] ?? 'Inspect this finding in the tab state PNG and correct confirmed defects.' });
+            for (const f of combinedFindings) diagnostics.push({ ...f, check: `inspect-tab-${n}-${tabWidth}`, state: `tab-${n}`, width: tabWidth, repair: repairs[f.code] ?? 'Inspect this finding in the tab state PNG and correct confirmed defects.' });
             collectAdvisoriesFromReport(report, `inspect-tab-${n}-${tabWidth}`, tabWidth, `tab-${n}`, advisories);
           } catch (error) { tabCheck.evidenceError = error.message; }
         }

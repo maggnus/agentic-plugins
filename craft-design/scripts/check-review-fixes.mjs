@@ -14,7 +14,7 @@ import { inspectHtml, runTokensCheck, exportTokens, importTokens } from '../skil
 import { capabilities, validatePlan, curriculum } from '../skills/craft-design/scripts/craft-guide.mjs';
 import { findBrowser, launchBrowser, collectLocalAssets, resolveLocalAssetPath } from '../skills/craft-design/scripts/cdp.mjs';
 import { parseShotArgs, runShot } from '../skills/craft-design/scripts/shot.mjs';
-import { verify } from '../skills/craft-design/scripts/verify.mjs';
+import { verify, detectTabLayoutShifts } from '../skills/craft-design/scripts/verify.mjs';
 import { assertSafeUrl, fetchSafe, isBlockedIp, validateOpenverseId, MAX_IMAGE_BYTES } from '../skills/craft-design/scripts/images.mjs';
 import { waitForExpectations } from '../skills/craft-design/scripts/contract.mjs';
 import { guard, words } from '../hooks/guard.mjs';
@@ -1435,6 +1435,93 @@ try {
         assert.equal(tokOnlyFail.data.passed, false);
         assert.ok(tokOnlyFail.data.diagnostics.some(d => d.check === 'tokens-dark' && d.code === 'mutation-no-effect'));
       }
+
+      // v17.5: tab-layout-shift catches stretched/jumping paired stages (with & without data-craft-id),
+      // catches shifting [role="tablist"], ignores elements strictly below in flow, passes cleanly when fixed,
+      // and accepts a valid --resolutions entry.
+      {
+        const tabShiftBase = (spreadAlign, boardJustify, includeBoardCraftId = true, tablistBelow = false) => wrap(
+          ':root{--bg:#f5f2ea;--fg:#111412;--surface:#ffffff;--surface-2:#ece7dc;--border:#cfc8ba;--accent:#1f4f38;--accent-on:#ffffff;--font-body:system-ui,sans-serif;--text-hero:44px;--text-body:16px;--space-4:16px;--space-6:24px}',
+          `*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-body)}
+           main{padding:32px;max-width:1200px;margin:0 auto}h1{font-size:var(--text-hero);margin:0 0 16px}
+           .spread{display:grid;grid-template-columns:360px 1fr;gap:var(--space-6);align-items:${spreadAlign}}
+           @media (max-width:768px){.spread{grid-template-columns:1fr}}
+           .board{background:var(--surface);border:1px solid var(--border);padding:var(--space-4);display:flex;flex-direction:column;justify-content:${boardJustify};gap:var(--space-4)}
+           .board-square{height:240px;background:var(--surface-2);border:1px solid var(--border)}
+           .sheet{background:var(--surface);border:1px solid var(--border);padding:var(--space-4);display:flex;flex-direction:column;gap:var(--space-4)}
+           .tabs{display:flex;gap:8px}[role="tab"]{min-height:44px;min-width:96px;padding:8px 16px;border:1px solid var(--border);background:var(--surface-2);color:var(--fg)}
+           [role="tab"][aria-selected="true"]{background:var(--accent);color:var(--accent-on);border-color:var(--accent)}
+           .panel-tall{min-height:360px}.panel-short{min-height:140px}[hidden]{display:none !important}
+           footer{margin-top:48px;padding:24px;border-top:1px solid var(--border)}`,
+          `<main>
+             <section data-craft-id="hero-top"><h1>Endgame Study</h1><p>Interactive study layout stability probe.</p></section>
+             <section class="spread" data-craft-id="study-spread">
+               <div class="board"${includeBoardCraftId ? ' data-craft-id="study-board"' : ''}><div class="board-square">Board</div><p>White to move</p></div>
+               <div class="sheet" data-craft-id="study-sheet">
+                 ${tablistBelow ? '' : '<div role="tablist" class="tabs" data-craft-id="study-tabs"><button type="button" role="tab" id="ts-a" aria-selected="true" aria-controls="tp-a">Main Line</button><button type="button" role="tab" id="ts-b" aria-selected="false" aria-controls="tp-b">Capture Line</button></div>'}
+                 <div id="tp-a" role="tabpanel" class="panel-tall"><p>Main line moves spanning six pairs with extended commentary.</p></div>
+                 <div id="tp-b" role="tabpanel" class="panel-short" hidden><p>Short capture line.</p></div>
+                 ${tablistBelow ? '<div role="tablist" class="tabs" data-craft-id="study-tabs"><button type="button" role="tab" id="ts-a" aria-selected="true" aria-controls="tp-a">Main Line</button><button type="button" role="tab" id="ts-b" aria-selected="false" aria-controls="tp-b">Capture Line</button></div>' : ''}
+               </div>
+             </section>
+             <footer data-craft-id="below-footer"><p>Closing colophon strictly below the tab section.</p></footer>
+           </main>
+           <script>
+             const ts=[...document.querySelectorAll('[role=tab]')];
+             const act=b=>{ts.forEach(x=>{const on=x===b;x.setAttribute('aria-selected',String(on));document.getElementById(x.getAttribute('aria-controls')).hidden=!on;});};
+             ts.forEach((b,i)=>{b.onclick=()=>act(b);b.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const n=ts[(i+(e.key==='ArrowRight'?1:-1)+ts.length)%ts.length];n.focus();act(n);}};});
+           </script>`
+        );
+
+        // (a) Stretched paired board jumps/shrinks on desktop when switching tabs -> blocked as needs-review (tab-layout-shift), footer below NOT flagged.
+        writeFileSync(html, tabShiftBase('stretch', 'space-between', true, false));
+        const shiftFail = await runVerify();
+        assert.equal(shiftFail.status, 1, 'stretched paired board triggers tab-layout-shift: ' + shiftFail.stdout);
+        assert.equal(shiftFail.data.status, 'needs-review');
+        assert.equal(shiftFail.data.passed, false);
+        assert.ok(shiftFail.data.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.width === 1440 && r.state === 'tab-1' && r.craftId === 'study-board'), 'catches paired study-board height shift on 1440');
+        assert.ok(!shiftFail.data.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.craftId === 'below-footer'), 'does not falsely flag footer strictly below tab section');
+        assert.ok(!shiftFail.data.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.width === 390), 'stacked 390px layout with unchanged top board has no false positive');
+
+        // (a2) Valid --resolutions accepts tab-layout-shift cleanly.
+        const shiftItem = shiftFail.data.unresolvedReviews.find(r => r.code === 'tab-layout-shift');
+        const shiftResPath = join(work, 'tab-shift-resolutions.json');
+        writeFileSync(shiftResPath, JSON.stringify({
+          version: 1,
+          sourceSha256: shiftFail.data.sourceSha256,
+          items: [{
+            code: 'tab-layout-shift',
+            width: 1440,
+            state: 'tab-1',
+            selector: shiftItem.selector,
+            resolution: 'source-exception',
+            rationale: 'Intentional synchronized height test waiver for regression coverage.',
+            evidence: 'Verified in test fixture state-tab-1-1440.png.',
+          }],
+        }));
+        const shiftWaived = await runVerify(['--resolutions', shiftResPath]);
+        assert.equal(shiftWaived.status, 0, 'valid --resolutions accepts tab-layout-shift: ' + shiftWaived.stdout);
+        assert.ok(shiftWaived.data.acceptedReviews.some(r => r.code === 'tab-layout-shift' && r.width === 1440 && r.state === 'tab-1'));
+
+        // (b) Paired sibling WITHOUT data-craft-id is still caught via flex/grid sibling detection.
+        writeFileSync(html, tabShiftBase('stretch', 'space-between', false, false));
+        const noIdShift = await runVerify();
+        assert.equal(noIdShift.status, 1, 'paired sibling without data-craft-id still triggers tab-layout-shift');
+        assert.ok(noIdShift.data.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.width === 1440 && r.state === 'tab-1'), 'catches paired sibling without data-craft-id');
+
+        // (c) Fixed with align-items: start + justify-content: flex-start -> passes cleanly on both 1440 and 390 even though footer below shifts.
+        writeFileSync(html, tabShiftBase('start', 'flex-start', true, false));
+        const shiftFixed = await runVerify();
+        assert.equal(shiftFixed.status, 0, 'align-items: start clears tab-layout-shift on both widths: ' + shiftFixed.stdout);
+        assert.equal(shiftFixed.data.passed, true);
+        assert.equal(shiftFixed.data.counts.unresolvedReviews, 0);
+
+        // (d) Shifting [role="tablist"] itself (placed below resizing panel) -> caught as tab-layout-shift on tablist.
+        writeFileSync(html, tabShiftBase('start', 'flex-start', true, true));
+        const tablistJump = await runVerify();
+        assert.equal(tablistJump.status, 1, 'jumping [role="tablist"] triggers tab-layout-shift: ' + tablistJump.stdout);
+        assert.ok(tablistJump.data.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.craftId === 'study-tabs'), 'catches jumping tablist');
+      }
     } finally {
       await sharedBrowser.close();
     }
@@ -1511,6 +1598,94 @@ try {
     const afterKeep = readdirSync(verifyDir);
     assert.equal(afterKeep.filter(n => n.startsWith('index--')).length, 2, `--keep-history retains both index--* dirs (got ${JSON.stringify(afterKeep)})`);
     assert.match(fullKeep.data.repeatCommand, /--keep-history/, 'repeatCommand retains --keep-history');
+  }
+
+  // v17.5 (non-browser): detectTabLayoutShifts edge cases + verifyWithRunner parity.
+  {
+    const baseMock = {
+      regionRects: {
+        scroll: { x: 0, y: 0 },
+        tablists: [
+          { selector: '#tl-1', craftId: 'tabs-1', x: 500, y: 400, width: 400, height: 48, fixedOrSticky: false, tabSelectors: ['#t1', '#t2'], panelIds: ['p1', 'p2'] },
+          { selector: '#tl-2', craftId: 'tabs-2', x: 100, y: 1200, width: 400, height: 48, fixedOrSticky: false, tabSelectors: ['#t3', '#t4'], panelIds: ['p3', 'p4'] },
+        ],
+        tabpanels: [
+          { id: 'p1', selector: '#p1', craftId: null, x: 500, y: 460, width: 400, height: 300 },
+        ],
+        anchors: [
+          { selector: '#sticky-hdr', craftId: 'site-header', x: 0, y: 0, width: 1440, height: 64, fixedOrSticky: true, isTabList: false, isTabPanel: false, insideTabPanel: false, containsTabList: false, containsTabPanel: false, pairedWithTablists: [] },
+          { selector: '#board-col', craftId: 'study-board', x: 60, y: 400, width: 412, height: 360, fixedOrSticky: false, isTabList: false, isTabPanel: false, insideTabPanel: false, containsTabList: false, containsTabPanel: false, pairedWithTablists: ['#tl-1'] },
+          { selector: '#footer-below', craftId: 'site-footer', x: 0, y: 900, width: 1440, height: 180, fixedOrSticky: false, isTabList: false, isTabPanel: false, insideTabPanel: false, containsTabList: false, containsTabPanel: false, pairedWithTablists: [] },
+        ],
+      },
+    };
+    const afterMock = {
+      regionRects: {
+        scroll: { x: 0, y: 320 },
+        tablists: [
+          { selector: '#tl-1', craftId: 'tabs-1', x: 500, y: 400, width: 400, height: 48, fixedOrSticky: false, tabSelectors: ['#t1', '#t2'], panelIds: ['p1', 'p2'] },
+          { selector: '#tl-2', craftId: 'tabs-2', x: 100, y: 1120, width: 400, height: 48, fixedOrSticky: false, tabSelectors: ['#t3', '#t4'], panelIds: ['p3', 'p4'] },
+        ],
+        tabpanels: [
+          { id: 'p2', selector: '#p2', craftId: null, x: 500, y: 460, width: 400, height: 220 },
+        ],
+        anchors: [
+          { selector: '#sticky-hdr', craftId: 'site-header', x: 0, y: 320, width: 1440, height: 64, fixedOrSticky: true, isTabList: false, isTabPanel: false, insideTabPanel: false, containsTabList: false, containsTabPanel: false, pairedWithTablists: [] },
+          { selector: '#board-col', craftId: 'study-board', x: 60, y: 400, width: 412, height: 280, fixedOrSticky: false, isTabList: false, isTabPanel: false, insideTabPanel: false, containsTabList: false, containsTabPanel: false, pairedWithTablists: ['#tl-1'] },
+          { selector: '#footer-below', craftId: 'site-footer', x: 0, y: 820, width: 1440, height: 180, fixedOrSticky: false, isTabList: false, isTabPanel: false, insideTabPanel: false, containsTabList: false, containsTabPanel: false, pairedWithTablists: [] },
+        ],
+      },
+    };
+    const directShifts = detectTabLayoutShifts(baseMock, afterMock, { tabSelector: '#t2', stateLabel: 'tab-1', width: 1440 });
+    assert.equal(directShifts.length, 1, `only paired board flagged (got ${JSON.stringify(directShifts)})`);
+    assert.equal(directShifts[0].craftId, 'study-board');
+    assert.equal(directShifts[0].evidence.dHeight, -80);
+
+    // Verify verifyWithRunner parity on injected mock runner.
+    let runnerOut = null;
+    const origLog = console.log;
+    console.log = v => { runnerOut = JSON.parse(v); };
+    let runnerExit;
+    try {
+      const shiftRunner = (_cmd, args) => {
+        const rawSource = args[0].endsWith('/tokens.mjs') ? args[2] : args[1];
+        const src = rawSource.replace(/[?#].*$/, '');
+        const widths = args[args.indexOf('--width') + 1].split(',').map(Number);
+        const srcHash = sha(readFileSync(src));
+        if (args[0].endsWith('/tokens.mjs')) {
+          return { status: 0, stdout: JSON.stringify({ schemaVersion: 1, source: src, sourceSha256: srcHash, widths, browserAvailable: true, findings: [] }) };
+        }
+        const output = args[args.indexOf('--out') + 1];
+        const isClick = args.includes('--click');
+        for (const w of widths) {
+          const png = widths.length > 1 ? output.replace('.png', '-' + w + '.png') : output;
+          const bytes = Buffer.from(`shift-mock-${w}-${isClick}`);
+          writeFileSync(png, bytes);
+          writeFileSync(png.replace('.png', '.json'), JSON.stringify({
+            schemaVersion: 1, sourceSha256: srcHash,
+            viewport: { width: w, height: 900 },
+            capture: { width: w, height: 900, documentHeight: isClick ? 1200 : 1280, fullDocument: true, limited: false },
+            screenshot: png, strips: [], screenshotSha256: sha(bytes),
+            discoveredStates: {
+              hasDarkTheme: false,
+              tabs: [
+                { index: 0, text: 'Tab 1', selector: '#t1', selected: !isClick, visible: true },
+                { index: 1, text: 'Tab 2', selector: '#t2', selected: isClick, visible: true },
+              ],
+            },
+            regionRects: (isClick ? afterMock : baseMock).regionRects,
+            findings: [],
+          }));
+        }
+        return { status: 0, stdout: 'captured' };
+      };
+      runnerExit = verify([mockHtml, '--state', state, '--width', '1440'], shiftRunner);
+    } finally {
+      console.log = origLog;
+    }
+    assert.equal(runnerExit, 1, 'verifyWithRunner catches tab-layout-shift with exit 1');
+    assert.equal(runnerOut.status, 'needs-review');
+    assert.ok(runnerOut.unresolvedReviews.some(r => r.code === 'tab-layout-shift' && r.craftId === 'study-board' && r.state === 'tab-1'));
   }
 
   // Non-browser: validatePlan rejects tools.*.status='unavailable' when evidence only says "not needed" / "не нужна".
