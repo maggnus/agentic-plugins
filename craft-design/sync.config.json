@@ -88,6 +88,11 @@
     "directions.md",
     "skills/design-system"
   ],
+  "craftRequiresOverrides": {
+    "web-prototype": [
+      "animation-discipline"
+    ]
+  },
   "craftExclude": [
     "FUTURE_SECTIONS.md"
   ],

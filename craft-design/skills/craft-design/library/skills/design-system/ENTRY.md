@@ -23,7 +23,7 @@ craft:
   design_system:
     requires: false
   craft:
-    requires: [composition, color, typography, typography-hierarchy, state-coverage, accessibility-baseline, anti-ai-slop]
+    requires: [composition, color, typography, typography-hierarchy, state-coverage, animation-discipline, accessibility-baseline, anti-ai-slop]
 ---
 
 # Design System Skill

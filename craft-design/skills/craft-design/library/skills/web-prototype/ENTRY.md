@@ -22,6 +22,8 @@ craft:
   design_system:
     requires: true
     sections: [color, typography, layout, components]
+  craft:
+    requires: [animation-discipline]
 ---
 
 > **craft-design adaptation.** Reuse engineering primitives (reset, responsive tokens, accessible controls) from `assets/template.html` or `references/layouts.md` only as optional building blocks—never copy a canned section sequence or freeze global classes when designing a bespoke subject. Derive section types, rhythm, typography, and grid proportions from the subject's visual contract, apply an economical palette (neutral base + one restrained focal `--accent`, adding extra hues only for distinct data or real alerts), vary section structures (tables, interactive tools, asymmetric splits) instead of repeating uniform card grids, and bind every visual value to `:root` tokens.

@@ -23,11 +23,15 @@ Use a mathematical modular scale (`1.200` Minor Third for operational UI; `1.333
 
 ## Line height (leading)
 
-| Text size | Line height |
+Leading couples to **measure** (line length):
+
+| Context / measure | Line height |
 |---|---|
 | Display / H1 (≥32 px) | `1.0`–`1.2` (tight) |
-| Body (15–18 px) | `1.5`–`1.6` |
-| Small (≤14 px) | `1.5` |
+| Narrow columns / cards (`30–45ch`) | `1.25`–`1.40` |
+| Standard body (`45–60ch`, 15–18 px) | `1.45`–`1.60` |
+| Long-form reading (`50–65ch`) | `1.55`–`1.75` |
+| Small UI (≤14 px) | `1.4`–`1.5` |
 
 ### CJK overrides — these are not optional
 
@@ -61,29 +65,23 @@ parent rule.
 
 ## Letter-spacing — the rule that makes or breaks craft
 
-This is the single most-skipped rule in AI-generated design. **No
-exceptions.**
-
 | Context | Letter-spacing |
 |---|---|
 | Body text (14–18 px) | `0` (default) |
-| Small text (11–13 px) | `0.01em` to `0.02em` (positive) |
-| UI labels and button text | `0.02em` |
-| **ALL CAPS** | **`0.06em` to `0.1em` (required)** |
-| Headings 32 px+ | `-0.01em` to `-0.02em` |
-| Display 48 px+ | `-0.02em` to `-0.03em` |
+| Small text (11–13 px) | `0.01em` to `0.02em` |
+| UI labels and button text | `0` default (`+0.01–0.015em` only on small 13–14 px dark UI) |
+| **Proportional ALL CAPS** | **`0.06em`–`0.1em`** (exempt monospace caps & short technical acronyms: `API`, `MCP`, `VAT`, `ENG-893`) |
+| Headings 32 px+ (Latin) | `-0.01em` to `-0.02em` |
+| Display 48–64 px+ (Latin) | Wide neo-grotesks (`Geist`, `Inter`, `Sohne`): `-0.02em` to `-0.06em`; narrow/geometric (`Arcadia`, `Roobert`): `0` to `+0.015em` |
 
-ALL CAPS without positive tracking looks cramped and amateur. Display
-text without negative tracking looks loose and weak. These two failures
-are the most reliable AI-slop tells.
+Calibrate display tracking to the typeface's sidebearings instead of one fixed constant. The `0.06em` uppercase floor (Bringhurst §3.2.7: 5–10% of em) applies to proportional caps, not fixed-pitch mono (`Berkeley Mono`, `Geist Mono`) or short technical acronyms; for longer (`> 6` letters) `<= 14px` monospace `uppercase` labels at `letter-spacing: 0`, `inspect.mjs` may emit non-blocking `advisory/cramped-uppercase`.
 
-The `0.06em` floor is not arbitrary: it is the empirical lower bound
-that print and web typographers have converged on for uppercase
-tracking (cf. Bringhurst's *Elements of Typographic Style* §3.2.7,
-which recommends 5–10% of the em for caps; modern screen practice
-rounds the lower end to 0.06em). Anything tighter and the counters
-collide on screen; the upper bound `0.1em` keeps the word from
-disintegrating into letters.
+## Optical micro-typography & polarity
+
+- **Dark-mode irradiation (halation):** light glyphs on dark grounds bloom ~10–15% thicker. Compensate in dark themes via variable `GRAD`, a half-step lighter `wght`, or `+0.01em` tracking / `+0.04` leading.
+- **Anatomical pairing (Bringhurst) & `x-height`:** pair faces by skeletal kinship (axis, aperture, proportions) with contrast on one dimension; match `x-height` across mixed faces (`+4–7%` on inline serif italic or mono, or `font-size-adjust`).
+- **OpenType, wrapping & underlines:** use `text-wrap: pretty` broadly on paragraphs/cards and `text-wrap: balance` on short headings; set `font-optical-sizing: auto`; apply targeted OpenType features (`"cv01", "ss03"`, `"case"` on caps/nav, `"liga" 0` on large display when needed); style underlines with `text-decoration-thickness: 1px`, `text-underline-offset: 2.5–3px`, muted decoration color.
+- **Optical button centering:** offset high baselines with `+0.5–1px` extra `padding-bottom` or `text-box-trim`.
 
 ## Font pairing
 
@@ -95,21 +93,21 @@ disintegrating into letters.
 
 Limit body copy to **50–75 characters** per line (`max-width: 65ch` is a safe default; editorial long-form tightens to `60–70ch`).
 
-## Three-weight system (product UI vs. editorial)
+## Three-weight system & variable calibration
 
-Most product UIs use exactly 3 weights:
-- **Read** (400 / 450) — body copy
-- **Emphasize** (510 / 550) — UI text, labels, navigation
-- **Announce** (590 / 600) — product UI headlines, buttons
+Use 3 calibrated weights — variable fonts often land on fractional steps (`360/420/480`, `400/510/590`):
+- **Read** (`360–450`) — body copy
+- **Emphasize** (`480–550`) — UI text, labels, navigation, buttons
+- **Announce** (`560–600`) — product UI headlines
 
-*Editorial exception:* sustained editorial and magazine display headlines often stay light or regular (`300–400`), carrying hierarchy through scale and whitespace instead of weight (see `typography-hierarchy-editorial.md`).
+*Light/regular display (`300–400`):* valid across both editorial (`typography-hierarchy-editorial.md`) and modern software/fintech (Vercel, Stripe, Linear, Mercury) when scale and whitespace lead.
 
 Weight 700+ is rarely needed. For Cyrillic text, avoid shouting with `800/900` weights across headings, prices, and logos at once: prefer crisp `400–600` weights and add `+0.03–0.05` line-height over Latin baselines to open the dense vertical rhythm of Cyrillic stems.
 
 ## Common mistakes (check before finishing)
 
-- ALL CAPS without `letter-spacing` ≥ `0.06em`.
-- Display text (≥32 px) without negative tracking (Latin only — see the CJK overrides).
+- Proportional ALL CAPS without `letter-spacing` ≥ `0.06em` (exempt mono caps and short acronyms like `API`, `VAT`).
+- Wide neo-grotesk display text (≥32 px, Latin) left at `0` tracking (never apply negative tracking to CJK or narrow/geometric display faces).
 - CJK display text at Latin leading (`≤1.2`), which makes the lines overlap.
 - Multi-line CJK cover / hero titles (72–96 px+, e.g. split with `<br>`) below `1.3` line-height.
 - Negative tracking applied to CJK text.

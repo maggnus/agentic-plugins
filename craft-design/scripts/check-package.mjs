@@ -13,7 +13,8 @@ import { inflateSync } from 'node:zlib';
 import { exportTokens, importTokens, inspectHtml, runTokensCheck, themeRange } from '../skills/craft-design/scripts/tokens.mjs';
 import { findBrowser, launchBrowser } from '../skills/craft-design/scripts/cdp.mjs';
 import { parseShotArgs, runShot } from '../skills/craft-design/scripts/shot.mjs';
-import { rebrandTree } from './sync-library.mjs';
+import { parseCraftRequires } from '../skills/craft-design/scripts/craft-guide.mjs';
+import { applyCraftRequiresOverride, rebuildCatalog, rebrandTree } from './sync-library.mjs';
 
 const plugin = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repo = join(plugin, '..');
@@ -249,6 +250,81 @@ execFileSync(process.execPath, [join(plugin, 'scripts/sync-library.mjs'), '--che
     assert.equal(read(join(stage, 'skills/design-system/keep.md')), 'preserved\n', 'preserved skill stays untouched when skipped');
   } finally {
     rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+// Regression (B1): craftRequiresOverrides injects required craft rules into upstream entries and catalog.tsv idempotently.
+{
+  assert.ok(
+    Array.isArray(config.craftRequiresOverrides?.['web-prototype']) &&
+    config.craftRequiresOverrides['web-prototype'].includes('animation-discipline'),
+    'sync.config.json declares craftRequiresOverrides for web-prototype'
+  );
+  const upstreamWebProto = [
+    '---',
+    'name: web-prototype',
+    'description: |',
+    '  General-purpose desktop web prototype in a single self-contained HTML file.',
+    'triggers:',
+    '  - "prototype"',
+    'craft:',
+    '  mode: prototype',
+    '  platform: desktop',
+    '  scenario: design',
+    '  preview:',
+    '    type: html',
+    '    entry: index.html',
+    '  design_system:',
+    '    requires: true',
+    '    sections: [color, typography, layout, components]',
+    '---',
+    '',
+    '# Web Prototype Skill',
+    '',
+  ].join('\n');
+
+  const applied = applyCraftRequiresOverride(upstreamWebProto, ['animation-discipline']);
+  assert.deepEqual(parseCraftRequires(applied), ['animation-discipline'], 'applyCraftRequiresOverride injects animation-discipline into web-prototype frontmatter');
+  assert.match(applied, /  craft:\n    requires: \[animation-discipline\]\n---/, 'applyCraftRequiresOverride preserves YAML structure');
+  assert.equal(applyCraftRequiresOverride(applied, ['animation-discipline']), applied, 'applyCraftRequiresOverride is idempotent on repeat calls');
+
+  const rawOdWebProto = upstreamWebProto.replace('\ncraft:\n', '\nod:\n');
+  const appliedOd = applyCraftRequiresOverride(rawOdWebProto, ['animation-discipline']);
+  assert.match(appliedOd, /\nod:\n[\s\S]*  craft:\n    requires: \[animation-discipline\]\n---/, 'applyCraftRequiresOverride supports raw upstream od: block');
+  assert.equal(applyCraftRequiresOverride(appliedOd, ['animation-discipline']), appliedOd, 'applyCraftRequiresOverride is idempotent on od: block');
+
+  const inlineEntry = '---\nname: demo\ncraft:\n  craft:\n    requires: [typography, color]\n---\nBody\n';
+  const inlineUpdated = applyCraftRequiresOverride(inlineEntry, ['color', 'animation-discipline']);
+  assert.deepEqual(parseCraftRequires(inlineUpdated), ['typography', 'color', 'animation-discipline'], 'inline requires merges without duplicating existing items');
+  assert.equal(applyCraftRequiresOverride(inlineUpdated, ['animation-discipline']), inlineUpdated, 'inline requires override is idempotent');
+
+  const blockEntry = '---\nname: demo\ncraft:\n  craft:\n    requires:\n      - typography\n      - color\n---\nBody\n';
+  const blockUpdated = applyCraftRequiresOverride(blockEntry, ['color', 'animation-discipline']);
+  assert.deepEqual(parseCraftRequires(blockUpdated), ['typography', 'color', 'animation-discipline'], 'block list requires merges without duplicating existing items');
+  assert.equal(applyCraftRequiresOverride(blockUpdated, ['animation-discipline']), blockUpdated, 'block list requires override is idempotent');
+
+  const libStage = mkdtempSync(join(tmpdir(), 'craft-override-catalog-'));
+  try {
+    mkdirSync(join(libStage, 'skills/web-prototype'), { recursive: true });
+    mkdirSync(join(libStage, 'craft'), { recursive: true });
+    mkdirSync(join(libStage, 'design-systems'), { recursive: true });
+    mkdirSync(join(libStage, 'frames'), { recursive: true });
+    writeFileSync(join(libStage, 'skills/web-prototype/ENTRY.md'), upstreamWebProto);
+    writeFileSync(join(libStage, 'craft/animation-discipline.md'), '# Animation discipline craft rules\n');
+    writeFileSync(join(libStage, 'directions.md'), '# Directions\n');
+
+    rebuildCatalog(libStage);
+    const entryAfter1 = read(join(libStage, 'skills/web-prototype/ENTRY.md'));
+    const catalogAfter1 = read(join(libStage, 'catalog.tsv'));
+    assert.deepEqual(parseCraftRequires(entryAfter1), ['animation-discipline'], 'rebuildCatalog injects craftRequiresOverrides into ENTRY.md');
+    const webProtoRow = catalogAfter1.trimEnd().split('\n').slice(1).map(l => l.split('\t')).find(r => r[0] === 'skill' && r[1] === 'web-prototype');
+    assert.equal(webProtoRow?.[6], 'animation-discipline', 'rebuildCatalog writes craftRequiresOverrides into catalog.tsv craft column');
+
+    rebuildCatalog(libStage);
+    assert.equal(read(join(libStage, 'skills/web-prototype/ENTRY.md')), entryAfter1, 'rebuildCatalog is idempotent on ENTRY.md');
+    assert.equal(read(join(libStage, 'catalog.tsv')), catalogAfter1, 'rebuildCatalog is idempotent on catalog.tsv');
+  } finally {
+    rmSync(libStage, { recursive: true, force: true });
   }
 }
 

@@ -68,10 +68,12 @@ If everything important is bold, nothing is.
 
 ### 4. Display tracking
 
-Negative tracking at large sizes is mandatory for Latin display. At editorial display sizes
-(56 px+), tracking should be `-0.02em` to `-0.05em` (editorial override;
-see `typography.md` §letter-spacing for the default range). Light display
-weights may go tighter within this range.
+Display tracking at editorial sizes (56 px+) depends on the typeface's sidebearings
+(see `typography.md` §letter-spacing). For wide neo-grotesks and classical Latin
+serifs, negative tracking (`-0.02em` to `-0.05em`, tighter for light weights) is
+required so large letterforms hold together. Narrow or geometric faces (e.g.
+`Arcadia`, `Roobert`) naturally sit at `0` to `+0.015em` — never force negative
+tracking onto already-tight sidebearings.
 
 **Script-aware exception:** For Arabic, Persian, and Urdu (cursive-joining scripts),
 keep tracking at `0` — negative letter-spacing breaks cursive joining (see `rtl-and-bidi`).
@@ -125,7 +127,7 @@ between compression and expansion:
 
 | Element | Scale | Weight | Tracking | Leading | Spacing role |
 |---|---|---|---|---|---|
-| Display headline | 56–96 px | Light or regular | `-0.02em` to `-0.05em` | `1.0`–`1.1` | Event — generous above/below |
+| Display headline | 56–96 px | Light or regular | `-0.02em` to `-0.05em` (wide sans/serif; `0`–`+0.015em` narrow/geometric) | `1.0`–`1.1` | Event — generous above/below |
 | Deck / standfirst | 18–24 px | Regular | `0` | `1.4`–`1.5` | Transitional — moderate gap below |
 | Byline / dateline | 12–14 px | Regular or medium | `0.02em`–`0.04em` | `1.5` | Recedes — tight gap below |
 | Body | 16–18 px | Regular | `0` | `1.6`–`1.7` | Baseline — rhythm carrier |
@@ -137,7 +139,7 @@ between compression and expansion:
 
 ## Anti-patterns
 
-- **Heavy bold editorial display headline** — unlike product UI headlines (`590–600` in `typography.md`), editorial long-form display is usually light or regular (`300–400`) so scale and whitespace carry hierarchy. Heavy bold on an article title reads as billboard advertising unless the design system explicitly calls for it.
+- **Heavy bold editorial display headline** — unlike product UI headlines (`560–600` in `typography.md`), editorial long-form display is usually light or regular (`300–400`) so scale and whitespace carry hierarchy. Heavy bold on an article title reads as billboard advertising unless the design system explicitly calls for it.
 - **Uniform section padding** — every section has the same gap. No pacing.
   The page reads as a list of content blocks.
 - **Pull quote styled as a callout box** — border-left, background tint,
@@ -148,8 +150,9 @@ between compression and expansion:
 - **Heading for every section** — editorial long-form does not require
   a heading at every content shift. Space and pacing are allowed to do the
   work. (guidance)
-- **Positive tracking on display** — wide-tracked display headlines read as
-  a branding exercise. Tighten them.
+- **Positive tracking on wide display faces** — wide-tracked neo-grotesk or serif
+  display headlines read as a branding exercise; tighten them (`-0.02em` to `-0.05em`),
+  reserving `0` to `+0.015em` for naturally narrow/geometric faces (`Arcadia`, `Roobert`).
 - **UI chrome in the reading column** — buttons, tags, chip badges interrupting
   prose flow inside the body text column. Functional controls (inline code-copy,
   API anchors, callout toggles) may live inside code and API blocks, but decorative
@@ -161,8 +164,10 @@ between compression and expansion:
 
 - [ ] Display headline is light or regular weight unless the design system
       specifies otherwise.
-- [ ] Display tracking is within `-0.02em` to `-0.05em` at 56 px+ (Latin only;
-      0 for Arabic/Persian/Urdu joining scripts; see `rtl-and-bidi` for Hebrew). (guidance)
+- [ ] Display tracking matches typeface sidebearings at 56 px+: `-0.02em` to `-0.05em`
+      for wide neo-grotesks/classical serifs, or `0` to `+0.015em` for narrow/geometric
+      faces (Latin only; 0 for Arabic/Persian/Urdu joining scripts; see `rtl-and-bidi`
+      for Hebrew). (guidance)
 - [ ] Pull-quote tracking: `-0.01em` (Latin only; 0 for joining scripts). (guidance)
 - [ ] Gap between display and deck: display/deck ratio ≥ 1.5× or absolute px delta
       ≥ 24 px to read as a scale event. (guidance)

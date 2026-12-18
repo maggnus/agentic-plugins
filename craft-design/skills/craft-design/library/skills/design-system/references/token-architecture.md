@@ -125,10 +125,12 @@ an overridden value:
    - In **light mode**, obey `L_bg <= L_surface-2 <= L_surface` (`94.5% → 97.3% → 100%`,
      with `deltaL >= 0.026` between planes so containers pass without
      `sunken-inner-surface` or `weak-surface-separation`).
-   - In **dark mode**, keep `--bg` at or above `#0f0f0f` (`oklch(16%–17% ...)`)
-     and step lightness upward (`--bg` < `--surface` < `--surface-2`, e.g.,
-     `17% → 21% → 26%`) with translucent white hairlines rather than dark drop
-     shadows.
+   - In **dark mode**, `--bg` typically sits at or above `#0f0f0f`
+     (`oklch(16%–17% ...)`) — pure `#000000` is also valid when body text
+     contrast stays within `15–18:1` (`L <= 0.95`, e.g. `#ededed`, per
+     `color.md`) — stepping lightness upward (`--bg` < `--surface` <
+     `--surface-2`, e.g., `17% → 21% → 26%`) with translucent white hairlines
+     rather than dark drop shadows.
 3. **Tailwind v4 dark overrides:** `tokens.mjs export --format tailwind-v4`
    automatically maps unprefixed tokens (`--bg`) into `@theme inline { --color-bg: var(--bg); }`
    and dark-overridden already-prefixed tokens (`--color-brand`) into plain

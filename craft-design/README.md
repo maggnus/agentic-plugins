@@ -152,7 +152,9 @@ for image search.
 The bundled library is a curated, lightweight collection: 41 focused design skills and
 templates (including the dedicated `design-system` skill for multi-theme token systems,
 interactive monograph specimens, live product proof, and DTCG/Tailwind v4 export), 12 craft
-rule files (`library/craft/`, led by `composition.md` in the automatic core stack), 35
+rule files (`library/craft/`, led by `composition.md` in the automatic core stack, covering
+empirical optical and perceptual craft — color psychophysics, micro-typography, visual-field
+composition, and opt-in interaction physics), 35
 curated design systems (keeping only runtime `DESIGN.md` and `tokens.css`), 9 contrasting
 visual directions (`library/directions.md`, including `dark-precision`,
 `tactile-architectural`, `chromatic-swiss`, and `atmospheric-spatial`), and 5 device

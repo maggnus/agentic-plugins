@@ -229,7 +229,14 @@ assert.ok(dashPlanExtra.includes('library/craft/state-coverage.md'));
 const dsPlanExtra=validatePlan({...plan,entryId:'design-system'});
 assert.equal(dsPlanExtra[dsPlanExtra.indexOf('library/skills/design-system/ENTRY.md')+1],'library/craft/composition.md','design-system delivers composition.md first in coreCraft');
 assert.ok(dsPlanExtra.includes('library/craft/state-coverage.md'),'design-system includes state-coverage.md');
+assert.ok(dsPlanExtra.includes('library/craft/animation-discipline.md'),'design-system includes opt-in animation-discipline.md');
 assert.ok(dsPlanExtra.includes('library/craft/accessibility-baseline.md'),'design-system includes accessibility-baseline.md');
+for(const interactiveId of ['web-prototype','mobile-app']){
+ assert.ok(validatePlan({...plan,entryId:interactiveId}).includes('library/craft/animation-discipline.md'),`${interactiveId} includes opt-in animation-discipline.md`);
+}
+for(const staticId of ['invoice','poster-hero']){
+ assert.ok(!validatePlan({...plan,entryId:staticId}).includes('library/craft/animation-discipline.md'),`${staticId} keeps animation-discipline.md opt-in`);
+}
 const saasPlanExtra=validatePlan({...plan,entryId:'saas-landing'});
 assert.equal(saasPlanExtra[saasPlanExtra.indexOf('library/skills/saas-landing/ENTRY.md')+1],'library/craft/composition.md','saas-landing delivers composition.md first in coreCraft');
 assert.ok(saasPlanExtra.includes('library/craft/typography-hierarchy-editorial.md'),'saas-landing includes editorial hierarchy');

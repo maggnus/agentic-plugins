@@ -170,6 +170,151 @@ export function rebrandTree(dir, root = dir) {
   }
 }
 
+export function applyCraftRequiresOverride(entryText, extras) {
+  const additions = [...new Set(list(extras))];
+  if (!additions.length) return entryText;
+  const fmMatch = entryText.match(/^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/);
+  if (!fmMatch) return entryText;
+
+  const nl = entryText.includes('\r\n') ? '\r\n' : '\n';
+  const lines = fmMatch[1].split(/\r?\n/);
+  const body = entryText.slice(fmMatch[0].length);
+  const indentOf = line => line.match(/^ */)[0].length;
+  const isBlankOrComment = line => /^\s*(#.*)?$/.test(line);
+
+  let topStart = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^(?:craft|od):\s*(?:#.*)?$/.test(lines[i])) {
+      topStart = i;
+      break;
+    }
+  }
+
+  if (topStart === -1) {
+    const out = [
+      ...lines,
+      'craft:',
+      '  craft:',
+      `    requires: [${additions.join(', ')}]`,
+    ];
+    return `---${nl}${out.join(nl)}${nl}---${fmMatch[2]}${body}`;
+  }
+
+  let topEnd = lines.length;
+  for (let i = topStart + 1; i < lines.length; i++) {
+    if (isBlankOrComment(lines[i])) continue;
+    if (indentOf(lines[i]) === 0) {
+      topEnd = i;
+      break;
+    }
+  }
+
+  let topInsertAt = topEnd;
+  while (topInsertAt > topStart + 1 && lines[topInsertAt - 1].trim() === '') topInsertAt--;
+
+  let childIndent = 2;
+  for (let i = topStart + 1; i < topEnd; i++) {
+    if (!isBlankOrComment(lines[i])) {
+      childIndent = indentOf(lines[i]);
+      break;
+    }
+  }
+
+  let nestedStart = -1;
+  for (let i = topStart + 1; i < topEnd; i++) {
+    if (isBlankOrComment(lines[i])) continue;
+    if (indentOf(lines[i]) === childIndent && /^craft:\s*(?:#.*)?$/.test(lines[i].trim())) {
+      nestedStart = i;
+      break;
+    }
+  }
+
+  if (nestedStart === -1) {
+    const pad = ' '.repeat(childIndent);
+    lines.splice(topInsertAt, 0, `${pad}craft:`, `${pad}  requires: [${additions.join(', ')}]`);
+    return `---${nl}${lines.join(nl)}${nl}---${fmMatch[2]}${body}`;
+  }
+
+  let nestedEnd = topEnd;
+  for (let i = nestedStart + 1; i < topEnd; i++) {
+    if (isBlankOrComment(lines[i])) continue;
+    if (indentOf(lines[i]) <= childIndent) {
+      nestedEnd = i;
+      break;
+    }
+  }
+
+  let nestedInsertAt = nestedEnd;
+  while (nestedInsertAt > nestedStart + 1 && lines[nestedInsertAt - 1].trim() === '') nestedInsertAt--;
+
+  let reqIndent = childIndent + 2;
+  for (let i = nestedStart + 1; i < nestedEnd; i++) {
+    if (!isBlankOrComment(lines[i])) {
+      reqIndent = indentOf(lines[i]);
+      break;
+    }
+  }
+
+  let reqLine = -1;
+  for (let i = nestedStart + 1; i < nestedEnd; i++) {
+    if (isBlankOrComment(lines[i])) continue;
+    if (indentOf(lines[i]) === reqIndent && /^requires:\s*/.test(lines[i].trim())) {
+      reqLine = i;
+      break;
+    }
+  }
+
+  if (reqLine === -1) {
+    lines.splice(nestedInsertAt, 0, `${' '.repeat(reqIndent)}requires: [${additions.join(', ')}]`);
+    return `---${nl}${lines.join(nl)}${nl}---${fmMatch[2]}${body}`;
+  }
+
+  const afterKey = lines[reqLine].trim().slice('requires:'.length).trim();
+
+  const inlineMatch = afterKey.match(/^\[([\s\S]*)\](\s*#.*)?$/);
+  if (inlineMatch) {
+    const existing = inlineMatch[1]
+      .split(',')
+      .map(s => s.trim().replace(/^['"]|['"]$/g, ''))
+      .filter(Boolean);
+    const missing = additions.filter(item => !existing.includes(item));
+    if (!missing.length) return entryText;
+    const comment = inlineMatch[2] ?? '';
+    lines[reqLine] = `${' '.repeat(reqIndent)}requires: [${[...existing, ...missing].join(', ')}]${comment}`;
+    return `---${nl}${lines.join(nl)}${nl}---${fmMatch[2]}${body}`;
+  }
+
+  if (afterKey === '' || afterKey.startsWith('#')) {
+    const existing = [];
+    let itemIndent = reqIndent + 2;
+    let lastItemLine = reqLine;
+    for (let i = reqLine + 1; i < nestedEnd; i++) {
+      if (isBlankOrComment(lines[i])) continue;
+      const ind = indentOf(lines[i]);
+      if (ind <= reqIndent) break;
+      const trimmed = lines[i].trim();
+      if (trimmed.startsWith('-')) {
+        itemIndent = ind;
+        lastItemLine = i;
+        const val = trimmed.slice(1).trim().replace(/\s+#.*$/, '').replace(/^['"]|['"]$/g, '');
+        if (val) existing.push(val);
+      }
+    }
+    const missing = additions.filter(item => !existing.includes(item));
+    if (!missing.length) return entryText;
+    const pad = ' '.repeat(itemIndent);
+    lines.splice(lastItemLine + 1, 0, ...missing.map(item => `${pad}- ${item}`));
+    return `---${nl}${lines.join(nl)}${nl}---${fmMatch[2]}${body}`;
+  }
+
+  const existingVal = afterKey.replace(/\s+#.*$/, '').replace(/^['"]|['"]$/g, '');
+  const existing = existingVal ? [existingVal] : [];
+  const missing = additions.filter(item => !existing.includes(item));
+  if (!missing.length) return entryText;
+  lines[reqLine] = `${' '.repeat(reqIndent)}requires: [${[...existing, ...missing].join(', ')}]`;
+  return `---${nl}${lines.join(nl)}${nl}---${fmMatch[2]}${body}`;
+}
+
 // ---------------------------------------------------------------- post-checks
 
 export function assertRebranded(root) {
@@ -279,6 +424,29 @@ export function assertCleanLibrary(root) {
         }
       }
     }
+    const catalogSkillRows = new Map(rows.slice(1).filter(r => r[0] === 'skill').map(r => [r[1], r]));
+    for (const [skillId, rawExtras] of Object.entries(config.craftRequiresOverrides ?? {})) {
+      const extras = list(rawExtras);
+      for (const c of extras) {
+        if (!craftSlugs.has(c)) issues.push(`sync.config.json craftRequiresOverrides.${skillId}: unknown craft slug ${c}`);
+      }
+      const entryPath = join(root, 'skills', skillId, 'ENTRY.md');
+      if (!existsSync(entryPath)) {
+        issues.push(`sync.config.json craftRequiresOverrides.${skillId}: missing skills/${skillId}/ENTRY.md`);
+        continue;
+      }
+      const { meta } = splitFrontmatter(readFileSync(entryPath, 'utf8'));
+      const metaBlock = meta.craft ?? meta.od ?? {};
+      const entryReq = new Set(list(metaBlock.craft?.requires));
+      for (const c of extras) {
+        if (!entryReq.has(c)) issues.push(`skills/${skillId}/ENTRY.md missing required craft override: ${c}`);
+      }
+      const catRow = catalogSkillRows.get(skillId);
+      const catReq = new Set((catRow?.[6] ?? '').split(',').filter(Boolean));
+      for (const c of extras) {
+        if (!catReq.has(c)) issues.push(`catalog.tsv skill ${skillId} missing required craft override: ${c}`);
+      }
+    }
   }
 
   if (issues.length) {
@@ -350,7 +518,10 @@ function buildSkillCatalogRow(id, entryPath, craftDir, upstreamEntryRel = '') {
   const metaBlock = meta.craft ?? meta.od ?? {};
   const description = oneLine(meta.en_description || meta.description);
   const triggers = list(meta.triggers);
-  const craftReq = list(metaBlock.craft?.requires).filter(name => existsSync(join(craftDir, `${name}.md`))).join(',');
+  const overrides = list(config.craftRequiresOverrides?.[id]);
+  const craftReq = [...new Set([...list(metaBlock.craft?.requires), ...overrides])]
+    .filter(name => existsSync(join(craftDir, `${name}.md`)))
+    .join(',');
   return [
     'skill', id,
     oneLine(metaBlock.mode) || (upstreamEntryRel.startsWith('design-templates/') ? 'template' : 'utility'),
@@ -387,6 +558,12 @@ export function rebuildCatalog(root = libraryRoot) {
   for (const id of readdirSync(skillsDir).sort()) {
     const entryPath = join(skillsDir, id, 'ENTRY.md');
     if (!existsSync(entryPath)) continue;
+    const overrides = config.craftRequiresOverrides?.[id];
+    if (overrides?.length) {
+      const original = readFileSync(entryPath, 'utf8');
+      const updated = applyCraftRequiresOverride(original, overrides);
+      if (updated !== original) writeFileSync(entryPath, updated);
+    }
     rows.push(buildSkillCatalogRow(id, entryPath, craftDir, entryMap.get(id) ?? ''));
   }
   rows.push(...buildCraftCatalogRows(craftDir));
@@ -508,6 +685,7 @@ export function syncFromUpstream(upstreamRoot) {
         text = front + '\n' + readFileSync(overlay, 'utf8').trimEnd() + '\n\n' + body.replace(/^\n+/, '');
       }
       text = rebrandText(text, `skills/${id}/ENTRY.md`);
+      text = applyCraftRequiresOverride(text, config.craftRequiresOverrides?.[id]);
       if (Buffer.byteLength(text) > config.splitThresholdBytes) text = splitEntry(target, text);
       writeFileSync(entryPath, text);
       downscaleImages(target, warnings);

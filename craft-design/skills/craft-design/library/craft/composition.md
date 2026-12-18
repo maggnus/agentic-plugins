@@ -118,7 +118,7 @@ Prefer ratios with clear primary/secondary dominance over equal halves:
 
 | Track ratio | Spatial effect | Ideal pairing |
 |---|---|---|
-| `0.38fr / 0.62fr` (Golden split) | Editorial authority + generous proof canvas | Thesis / chapter index on left; schematic, specimen, or live workbench on right |
+| `0.38fr / 0.62fr` (Asymmetric editorial split, ~2:3) | Editorial authority + generous proof canvas (clean asymmetry, no `φ` mystique) | Thesis / chapter index on left; schematic, specimen, or live workbench on right |
 | `5fr / 7fr` | Balanced tension without starving the narrow track | Sticky specification column + scrolling case narrative or component showcase |
 | `1.15fr / 0.85fr` | Subtle forward lean for high-density views | Primary chart / main feed + secondary inspector or alert rail |
 | `280px / 1fr` (or `240px / 1fr`) | Fixed instrumental anchor + fluid canvas | Sidebar metadata, filter stack, or pinned TOC + elastic main workspace |
@@ -133,34 +133,21 @@ divider, headline start, and table left edge snap to the same vertical axis
 across three bands, the page reads as engineered architecture rather than
 stacked blocks.
 
-### Whitespace as structural material
+### Whitespace, visual field & perceptual rhythm
 
-Negative space is not leftover margin after placing components — it is a
-**load-bearing counterweight**:
-- **Architectural pause:** Give a monumental headline, centerpiece, or chapter
-  transition `96–160px` of open breathing room (`--space-10` to `--space-12`) so
-  mass has room to resonate.
-- **Compressed operational zones:** Pair airy headers with tight, information-
-  dense specs, tables, or control strips (`8–12px` gaps, compact `36–40px` rows).
-  Contrast between open air and crisp density creates pace.
-- **Asymmetric counter-weight:** Leaving 35–45% of a band deliberately open
-  (e.g., an empty left gutter beside an offset editorial thesis) signals
-  confidence far more strongly than filling every column with filler widgets.
+Negative space is **load-bearing material** governed by visual perception:
+- **Positive Space (Alexander) & *Ma* (Kenya Hara):** empty gaps must hold clean intentional shapes — never ragged leftover scraps. Pair `96–160px` architectural pauses (`--space-10`–`--space-12`) with tight operational zones (`8–12px` gaps, `36–40px` rows) and `35–45%` open counterweights.
+- **Local Symmetries, Echoes & Roughness (Alexander):** build asymmetric pages from locally symmetric modules, echo consistent radii/proportions across bands, and let real copy shape rhythm (*Roughness*) instead of identical stamped cells.
+- **Arnheim's field of forces & anisotropy:** balance *visual weight* (area × contrast × chroma × isolation), not mirror symmetry. Vertical gravity weights the top and demands bottom support — place the **optical center `3–5%` above geometric center**; in LTR, the **right edge feels heavier** than the left.
+- **Logarithmic spacing (Weber–Fechner):** use non-linear steps (`4, 8, 12, 16, 24, 32, 48, 64, 96`) so intra- and inter-group gaps remain perceptibly distinct.
+- **Information reduction (Tufte / *Refactoring UI*):** *Labels are a last resort* (let formatting and units speak); *Emphasize by de-emphasizing* neighbors first; use *Small Multiples* on one shared scale instead of an overcrowded multi-series chart.
 
 ### Optical alignment & typographic finish
 
-Mathematical alignment frequently looks off to the human eye. Correct it:
-- **Baseline / cap-height alignment:** When placing a large display numeral or
-  headline beside a small uppercase metadata label, align by baseline or match
-  cap-height optically (`padding-top: 0.25em` on the small label) rather than
-  naive vertical centering.
-- **Hanging punctuation & chapter numbers:** Outdent opening quotation marks,
-  section numerals (`01`, `02`), or small index markers into the left margin
-  (`text-indent` or dedicated narrow gutter track) so the text stem stays razor-
-  straight.
-- **Icon & play-glyph optical center:** Triangular play glyphs and right arrows
-  sit `1–2px` right of geometric center to look visually centered inside circles
-  or square buttons.
+Correct where Euclidean math disagrees with the eye:
+- **Baseline / cap-height alignment:** align display numerals beside small uppercase labels by baseline or optical cap-height (`padding-top: 0.25em`), not naive vertical centering.
+- **Hanging punctuation & chapter numbers:** outdent opening quotes or section numerals (`01`, `02`) into the left margin so the text stem stays straight.
+- **Optical area compensation & glyph center:** circles/diamonds fill less area than squares — scale them **`+8–12%` larger** beside square marks; outlined shapes read lighter than solid fills. Nudge triangular play/arrow glyphs `1–2px` right of geometric center.
 
 ---
 
@@ -199,6 +186,7 @@ to be uniformly black. Use **tonal shifts for narrative turns**:
   inside the alternate scope so contrast stays `>= 4.5:1` / `>= 3:1` everywhere.
 - Avoid random zebra-striping (`light / dark / light / dark` every section);
   one or two high-conviction tonal chapters carry far more weight than five.
+- **Tonal transition asymmetry:** dark chapters on light pages feel comfortable, whereas abrupt full-width `#ffffff` slabs inside `dark-precision` tools cause visual flash. On dark instruments, prefer elevated dark slate (`oklch(21–28%)`) or framed muted paper (`oklch(86–91%)`), reserving full-width `.chapter-light` for deliberate daylight editorial turns.
 
 ---
 
@@ -212,7 +200,7 @@ ornament. Distinguish **cheap AI gloss** from **authentic materiality**:
 | **Dividers & grids** | Heavy grey drop-shadows around every box; thick colored left borders on rounded cards | Crisp `1px` hairline rules (`var(--border)`), calibrated scale ticks, subtle drafting/dot grids strictly inside technical schematics |
 | **Depth & shadow** | Colored neon glows (`box-shadow: 0 0 32px purple`), foggy single-layer grey blurs | Monotonic `oklch()` lightness steps (`--bg` → `--surface` → `--surface-2`) + physical two-layer shadow (tight contact occlusion + soft ambient penumbra) |
 | **Surface light** | Arbitrary two-stop purple/cyan hero washes | Directional top-edge `1px inset` specular highlight on dark hardware panels (`oklch(1 0 0 / 0.08)`), tactile uncoated paper warmth, or crisp architectural stone |
-| **Corner radii** | Default `12px` on everything regardless of genre, mismatched inner/outer curves | Genre-matched radii from `0px` (Swiss print/editorial) and `2–4px` (precision tools) to `12–16px` (tactile consumer); nested corners obey `R_outer = R_inner + padding` |
+| **Corner radii & buttons** | Default `12px` everywhere, mismatched nested curves, off-center button labels | Genre radii `0px` (Swiss) / `4–6px` (modular) / `12–16px` (tactile); concentricity (`R_outer = R_inner + pad`) matters at `R >= 12px`, `pad <= 16px`, not small `4–6px` corners with `24–36px` padding; two radius classes (`6px` header + `pill` hero) are valid. Button heights — dense desktop (`>= 1024px`): `34–38px` compact chrome/header, `36–40px` standard CTA, `48px` flagship hero CTA; touch widths (`<= 768px`): strictly `>= 44×44px` (never trigger blocking `review/small-target`); `padX/padY = 1.5–1.9×` |
 | **Micro-interactions** | Bouncy `scale(1.08)` hover jumps, floating animations on static cards, greyed-out hover text | Honest mechanical response: `1px` active press travel, crisp border/surface lightness shift (`±0.06–0.12` in OKLch `L`), instant stateful feedback |
 | **Data & graphics** | Floating decorative blobs, generic wavy dividers, emoji icons (`✨🚀`) | Information-bearing geometry: monoline `1.5–1.75px` SVG marks, calibrated gauges, filled Tufte charts, real localized photography |
 
@@ -274,3 +262,11 @@ with an art director's eye:
    one targeted creative-elevation pass (sharper typography scale, stronger
    centerpiece, bolder tonal break, or tighter optical alignment) and re-run
    `verify.mjs`.
+7. **Squint / blur test & Positive Space *(visual judgment, not auto-check)*:**
+   Squint at the 1:1 PNG — do three hierarchy masses separate cleanly, do
+   circles/squares balance in optical area, and do gaps hold clean shapes
+   (*Positive Space*/*Ma*)?
+8. **Light, polarity & irradiation optics *(visual judgment, not auto-check)*:**
+   Do shadows share one light angle with tinted penumbras (or crisp top rims on
+   dark), avoid dark-mode halation bloom, and obey double-contrast without
+   `1 + 1 = 3`?

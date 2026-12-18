@@ -83,6 +83,18 @@ damped). Same word "default", opposite feel — React Spring's `wobbly`
 is the actual feel-equivalent of motion.dev's `default`. Pick
 consciously.
 
+## Interaction physics & micro-craft
+
+Principles from Emil Kowalski, Rauno Freiberg, and Apple Fluid Interfaces:
+
+- **Enter/exit asymmetry:** exits run **25–35% faster** than entrances (~65–75% of enter duration).
+- **Never `ease-in` for UI response:** slow starts feel sluggish; lead with decisive `ease-out` or a spring.
+- **Popovers/menus start at `scale(0.93–0.96)`, never `scale(0)`:** animate with `opacity: 0` and `transform-origin` anchored to the trigger.
+- **Interruptibility:** interactive motion must retarget mid-flight from current position/velocity (CSS transitions or springs, never uninterruptible `@keyframes`).
+- **Gestures:** project resting targets from release velocity (*momentum projection*) and answer edges with elastic *rubber-banding*.
+- **Tactile press & hit slop:** subtle `:active` `scale(0.97)` confirms press; expand small targets without bloating glyphs — on touch widths (`<= 768px`), expand the interactive element itself via `padding` and `min-width`/`min-height >= 44px` rather than only `::after` *hit slop* (pseudo-elements are excluded from `getBoundingClientRect()` and will trigger blocking `review/small-target`).
+- **Zero/instant motion on high-frequency commands:** `Cmd+K`, tab switches, and keyboard navigation run with **no animation or `<= 100 ms`**.
+
 ## Reduced motion
 
 Every animation that translates, scales, rotates, or parallaxes must

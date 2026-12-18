@@ -90,7 +90,7 @@ The following are explicitly allowed when the three core contracts are met:
 |---|---|
 | Body copy at display scale | It is the intended entry point and nothing else competes |
 | Heading rendered lighter than body | Intentional visual inversion with intact information flow |
-| Zero scale contrast between levels | Hierarchy is carried entirely by spacing or tracking |
+| Zero scale contrast between levels | Hierarchy is carried by weight, lightness, spacing, or inline style |
 | No heading-level element visible | Hierarchy is emergent from layout/spacing alone |
 | Primary-level spacing applied to secondary element | Creates deliberate tension while maintaining information flow |
 
@@ -99,6 +99,10 @@ The following are explicitly allowed when the three core contracts are met:
 - Proximity groups the inverted element with its parent/context
 - Only one primary exists in the visual region (no competing co-primaries)
 - A quick scan can identify entry point / support / incidental roles without rereading
+
+### Mono-scale (`1.0×`) craft archetype
+
+Craft-engineering essays and portfolios (Emil Kowalski, Paco Coursey) intentionally set `H1` and `body` at one size (`16px`). Hierarchy holds via weight (`500` vs `400`), lightness contrast (`ΔL >= 0.21`), inline serif italics (`+4–6%` for `x-height` parity), muted `1px` underlines (`2.5–3px` offset), a `640–692px` (`55–64ch`) column, `1.65–1.75` leading, `96–128px` section pauses, and `85–93%` whitespace. On an intentional `1.0×` page, `inspect.mjs` may emit non-blocking `advisory/flat-hierarchy` — disregard it consciously rather than breaking the chosen archetype.
 
 ---
 
