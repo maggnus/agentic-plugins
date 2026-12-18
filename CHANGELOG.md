@@ -1,3 +1,9 @@
+## [17.4.0](https://github.com/maggnus/agentic-plugins/compare/v17.3.0...v17.4.0) (2026-12-18)
+
+### Features
+
+* **craft-design:** packet-file delivery, universal dynamic tokens, mobile overview and material finish ([362503f](https://github.com/maggnus/agentic-plugins/commit/362503f5c72745c54b4ee96e26963356a1908af7))
+
 ## [17.3.0](https://github.com/maggnus/agentic-plugins/compare/v17.2.0...v17.3.0) (2026-12-18)
 
 ### Features
