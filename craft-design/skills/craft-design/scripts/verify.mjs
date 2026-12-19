@@ -922,23 +922,51 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
 
   const { compositionProfile, compositionSummary, desktopWidth } = buildCompositionProfile(reportsByWidth, frames, guideState);
   checkPlannedChapterDrift(guideState, compositionProfile, desktopWidth, advisories);
-  if (guideState?.plan?.regime !== 'publication' && compositionProfile?.mobile && compositionProfile.documentHeight >= 1600) {
+  if (guideState?.plan?.regime === 'publication') {
+    for (let i = advisories.length - 1; i >= 0; i--) {
+      if (advisories[i].code === 'mobile-scroll-bloat') advisories.splice(i, 1);
+    }
+    for (const fr of [...frames, ...stateFrames]) {
+      if (fr.width <= 480 && fr._inspectMeta?.advisory) {
+        const beforeLen = fr._inspectMeta.advisory.length;
+        fr._inspectMeta.advisory = fr._inspectMeta.advisory.filter(a => a.code !== 'mobile-scroll-bloat');
+        const removed = beforeLen - fr._inspectMeta.advisory.length;
+        if (removed > 0) fr.advisory = Math.max(0, (fr.advisory || 0) - removed);
+      }
+    }
+  } else if (compositionProfile?.mobile && compositionProfile.documentHeight >= 1600) {
     const mob = compositionProfile.mobile;
     const expansion = mob.documentHeight / Math.max(1, compositionProfile.documentHeight);
     if (mob.viewportRatio >= 8.2 && expansion >= 1.55) {
       const idx = advisories.findIndex(a => a.code === 'mobile-scroll-bloat');
       if (idx >= 0) advisories.splice(idx, 1);
-      renderReviews.push({
-        code: 'mobile-scroll-bloat',
-        severity: 'review',
-        width: mob.width,
-        selector: 'main',
-        craftId: null,
-        rect: null,
-        message: `Mobile page ballooned to ${mob.viewportRatio}x vh (${mob.documentHeight}px, ${expansion.toFixed(2)}x desktop height); compact <= 768px padding, crop tall mobile imagery to 4:3/16:10, and tighten stacked rows.`,
-        evidence: { mobileHeight: mob.documentHeight, desktopHeight: compositionProfile.documentHeight, viewportRatio: mob.viewportRatio, expansion: Number(expansion.toFixed(2)) },
-        repair: REMEDIATION['mobile-scroll-bloat'],
-      });
+      const mobFrame = frames.find(f => f.width === mob.width) || frames[frames.length - 1];
+      if (mobFrame) {
+        const bloatMsg = `Mobile page ballooned to ${mob.viewportRatio}x vh (${mob.documentHeight}px, ${expansion.toFixed(2)}x desktop height); compact <= 768px padding, crop tall mobile imagery to 4:3/16:10, and tighten stacked rows.`;
+        mobFrame.reviewFindings = mobFrame.reviewFindings ?? [];
+        mobFrame.reviewFindings.push({
+          code: 'mobile-scroll-bloat',
+          severity: 'review',
+          selector: 'main',
+          craftId: null,
+          rect: null,
+          message: bloatMsg,
+          evidence: { mobileHeight: mob.documentHeight, desktopHeight: compositionProfile.documentHeight, viewportRatio: mob.viewportRatio, expansion: Number(expansion.toFixed(2)) },
+          repair: repairs['mobile-scroll-bloat'],
+        });
+        diagnostics.push({
+          severity: 'review',
+          code: 'mobile-scroll-bloat',
+          check: 'inspect',
+          width: mob.width,
+          count: 1,
+          selector: 'main',
+          message: bloatMsg,
+          repair: repairs['mobile-scroll-bloat'],
+        });
+        mobFrame.review = (mobFrame.review || 0) + 1;
+        if (idx >= 0) mobFrame.advisory = Math.max(0, (mobFrame.advisory || 0) - 1);
+      }
     }
   }
 
@@ -1027,7 +1055,8 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
   const repeat = ['node', join(scriptRoot, 'verify.mjs'), targetSpec, '--state', statePath, ...extraVerifyFlags, ...args].map(quote).join(' ');
   const status = counts.checkFailures ? 'incomplete' : !technicalPassed ? 'failed' : !reviewResolved ? 'needs-review' : 'passed';
   const uncoveredIntervals = allFrames.flatMap(f => (f.uncoveredIntervals ?? []).map(u => ({ width: f.width, state: f.state ?? 'default', ...u })));
-  const inspectionReadHint = ` For troubleshooting, flags, and --resolutions schema, read references/inspection.md via: node ${quote(join(scriptRoot, 'craft-guide.mjs'))} read --path references/inspection.md`;
+  const noGuardFlag = guideState?.unguarded ? ' --no-guard' : '';
+  const inspectionReadHint = ` For troubleshooting, flags, and --resolutions schema, read references/inspection.md via: node ${quote(join(scriptRoot, 'craft-guide.mjs'))}${noGuardFlag} read --path references/inspection.md`;
 
   const desktopOverview = overview && overview !== overviewMobile ? overview : (overview && !overviewMobile ? overview : null);
   const overviewsMap = {

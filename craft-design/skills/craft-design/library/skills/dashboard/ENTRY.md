@@ -1,7 +1,7 @@
 ---
 name: dashboard
 description: |
-  Admin, operations, or analytics dashboard in a single self-contained HTML file.
+  Admin, operations, or analytics dashboard (modular sibling files or self-contained HTML).
   Adaptive topology (top bar, sidebar, or master-detail) with KPI summaries,
   Tufte-grade inline SVG charts, and structured data tables. Use when the brief
   asks for a "dashboard", "admin", "analytics", "monitoring", or "control panel" screen.
@@ -26,7 +26,7 @@ craft:
     requires: [state-coverage, accessibility-baseline, laws-of-ux]
 ---
 
-> **craft-design adaptation.** Write a normal self-contained HTML file (no wrapper tags). Choose the topology that fits the task (compact top bar when sections are few; split master-detail or ledger + inspector for operational consoles). Keep chart and summary regions transparent inside `--surface` containers with hairline `1px solid var(--border)` dividers, use compact horizontal action rows with at most one solid button (`--danger` stays outlined beside primary CTAs), apply an economical palette (neutral base + one restrained focal `--accent`, adding series or status colors only for distinct data series or real system incidents), and render Tufte-grade inline SVG charts (hairline reference grid, tolerance band, >= 12 data points, extremum callouts, inline sparklines in rows).
+> **craft-design adaptation.** Prefer modular sibling files (`tokens.css`, `styles.css`, `data.js`, `app.js`, `index.html`) for rich operational consoles — or a compact self-contained HTML file when concise — with zero wrapper tags. Choose the topology that fits the task (compact top bar when sections are few; split master-detail or ledger + inspector for operational consoles). Keep chart and summary regions transparent inside `--surface` containers with hairline `1px solid var(--border)` dividers, use compact horizontal action rows with at most one solid button (`--danger` stays outlined beside primary CTAs), apply an economical palette (neutral base + one restrained focal `--accent`, adding series or status colors only for distinct data series or real system incidents), and render Tufte-grade inline SVG charts (hairline reference grid, tolerance band, >= 12 data points, extremum callouts, inline sparklines in rows).
 
 # Dashboard Skill
 
@@ -45,8 +45,8 @@ Produce a self-contained admin, operations, or analytics dashboard as `index.htm
    - Draw hairline horizontal gridlines, target or tolerance bands where relevant, and >= 12 real data points with a subtle area fill and extremum callouts.
    - Pair comparison tables with inline SVG sparklines and tabular numerals (`font-variant-numeric: tabular-nums`).
    - Keep chart and summary regions transparent inside `--surface` containers with `1px solid var(--border)` dividers rather than stacked grey-on-grey boxes.
-5. **Write one self-contained HTML document**:
-   - `<!doctype html>` through `</html>`, inline `<style>` with `/* tokens:start */ ... /* tokens:end */`, plain JS for interactive filters, timeframe switches, sorting, or inspector selection.
+5. **Write clean modular HTML/CSS/JS (or one compact HTML file)**:
+   - Keep `/* tokens:start */ ... /* tokens:end */` at the top of `tokens.css` (or the first `<style>`), with plain JS for interactive filters, timeframe switches, sorting, or inspector selection.
    - Semantic landmarks (`<header>`, `<nav>`, `<main>`, `<section>`, `<aside>`) and `data-craft-id="slug"` on major regions, controls, and repeated panels.
    - Responsive behavior across `1440px` and `390px` (reflow tables into readable rows/cards on narrow widths; keep `>= 44×44px` touch targets on `<= 768px`).
 6. **Self-check**:
@@ -57,4 +57,4 @@ Produce a self-contained admin, operations, or analytics dashboard as `index.htm
 
 ## Output contract
 
-Write a standalone self-contained HTML file (normally `index.html`) directly to disk and verify it with `verify.mjs`.
+Write clean dashboard files (`tokens.css`, `styles.css`, `data.js`, `app.js`, `index.html`, or standalone `index.html`) directly to disk and verify with `verify.mjs`.

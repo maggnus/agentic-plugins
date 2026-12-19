@@ -1082,6 +1082,7 @@ export function main(argv) {
           phase: 'ready',
           pending: null,
           beginQuery: beginQuery?.trim() || existingReady?.beginQuery || null,
+          ...(unguarded ? { unguarded: true } : {}),
           plan,
         };
         save(path, state, !existingReady);
@@ -1102,12 +1103,13 @@ export function main(argv) {
         phase: 'reading',
         pending: randomUUID(),
         beginQuery: beginQuery?.trim() || existingReady?.beginQuery || null,
+        ...(unguarded ? { unguarded: true } : {}),
         plan,
       };
       save(path, state, !existingReady);
     } else {
       guide = curriculum();
-      state = { schema: 1, packetMode: effectiveMode, edition: guide.edition, extra: [], acknowledged: 0, phase: 'reading', pending: randomUUID(), beginQuery: beginQuery?.trim() || null, plan: null };
+      state = { schema: 1, packetMode: effectiveMode, edition: guide.edition, extra: [], acknowledged: 0, phase: 'reading', pending: randomUUID(), beginQuery: beginQuery?.trim() || null, ...(unguarded ? { unguarded: true } : {}), plan: null };
       save(path, state, true);
     }
   } else {

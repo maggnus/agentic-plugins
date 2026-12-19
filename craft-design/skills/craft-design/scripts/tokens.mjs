@@ -1150,8 +1150,11 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
     // Retain the serialized dependencies conservatively instead of mistaking
     // an overridden font/padding shorthand for an absent consumer.
     if (hasProperty) {
-      const rawDeps = uses(style.cssText);
-      if (isVisible) consumers.push(rawDeps);
+      // Strip custom-property declarations (--x: var(--y)) so theme blocks that also declare
+      // non-custom properties (e.g. `color-scheme: dark`) do not leak alias targets into active consumers.
+      const nonCustomCss = style.cssText.replace(/(?:^|;)\s*--[A-Za-z0-9_-]+\s*:[^;]*/g, '');
+      const rawDeps = uses(nonCustomCss);
+      if (isVisible && rawDeps.length) consumers.push(rawDeps);
       else if (matches.length > 0 && rawDeps.length) hiddenDeps.push(rawDeps);
     }
     if (!isVisible && hiddenDeps.length) {
@@ -2121,6 +2124,22 @@ function convertDsJsonToDtcg(json, warn) {
       }
       if (Object.keys(tGrp).length) out.typography = tGrp;
     }
+    if (Array.isArray(json.type.tokens)) {
+      const tGrp = out.typography ?? dict();
+      for (const item of json.type.tokens) {
+        if (!isObject(item) || typeof item.name !== 'string') continue;
+        const clean = cleanDsTokenName(item.name);
+        if (!clean || tGrp[clean]) continue;
+        const cssName = `--${clean}`;
+        const val = item.value;
+        if (val == null) continue;
+        const dtcgType = /^weight|^font-weight/i.test(clean) ? 'fontWeight'
+          : (/^leading|^line-height/i.test(clean) && typeof val === 'number') ? 'number'
+          : 'dimension';
+        tGrp[clean] = { $value: val, $type: dtcgType, $extensions: { 'craft-design': { name: cssName } } };
+      }
+      if (Object.keys(tGrp).length) out.typography = tGrp;
+    }
   }
 
   // Rewrite bare {tokenName} aliases into DTCG paths ({color.tokenName}) so render() resolves them cleanly.
@@ -2845,10 +2864,21 @@ export function exportTokens(source, { format = 'css', projectCss = false, sourc
         else if ((m = name.match(/^--(?:tracking|letter-spacing)-(.+)$/i))) ensureStyle(m[1]).letterSpacing = val;
       }
       const validStyles = [...stylesByKey.values()].filter(s => s.fontSize != null);
+      const validKeys = new Set(validStyles.map(s => s.name));
+      const standaloneTypeTokens = [];
+      for (const name of typeScaleNames) {
+        const val = normalizeCssValue(root.get(name) ?? '');
+        if (!val) continue;
+        const m = name.match(/^--(?:text|font-size|leading|line-height|weight|font-weight|tracking|letter-spacing)-(.+)$/i);
+        if (!m || !validKeys.has(m[1])) {
+          standaloneTypeTokens.push({ name: name.slice(2), value: NUMBER_RE.test(val) ? Number(val) : val });
+        }
+      }
       const defaultFamilyKey = families.body ? 'body' : families.sans ? 'sans' : Object.keys(families)[0] ?? 'sans';
       dsDoc.type = {
         families,
         ...(validStyles.length ? { groups: [{ name: 'Scale', family: defaultFamilyKey, styles: validStyles }] } : {}),
+        ...(standaloneTypeTokens.length ? { tokens: standaloneTypeTokens } : {}),
       };
     }
 

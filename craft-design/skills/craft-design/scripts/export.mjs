@@ -441,21 +441,26 @@ function copyToken(name) {
   }
 }
 
+function syncFrameTheme(iframe) {
+  if (!iframe) return;
+  try {
+    const d = iframe.contentDocument;
+    if (d && d.documentElement) {
+      if (activeTheme === DATA.themes[0]?.id) d.documentElement.removeAttribute('data-theme');
+      else d.documentElement.setAttribute('data-theme', activeTheme);
+    }
+  } catch {}
+  try {
+    iframe.contentWindow?.postMessage({ type: 'craft-ds-theme', theme: activeTheme, isDefault: activeTheme === DATA.themes[0]?.id }, '*');
+  } catch {}
+}
+
 function setTheme(id) {
   activeTheme = id;
   if (id === DATA.themes[0]?.id) document.documentElement.removeAttribute('data-theme');
   else document.documentElement.setAttribute('data-theme', id);
   for (const btn of themeBar.querySelectorAll('button')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.setTheme === id));
-  }
-  for (const iframe of document.querySelectorAll('iframe[data-ds-frame]')) {
-    try {
-      const d = iframe.contentDocument;
-      if (d && d.documentElement) {
-        if (id === DATA.themes[0]?.id) d.documentElement.removeAttribute('data-theme');
-        else d.documentElement.setAttribute('data-theme', id);
-      }
-    } catch {}
   }
   renderApp();
 }
@@ -579,6 +584,10 @@ function renderApp() {
   app.innerHTML = html;
   for (const sw of app.querySelectorAll('[data-copy]')) {
     sw.onclick = () => copyToken(sw.dataset.copy);
+  }
+  for (const iframe of app.querySelectorAll('iframe[data-ds-frame]')) {
+    iframe.addEventListener('load', () => syncFrameTheme(iframe));
+    syncFrameTheme(iframe);
   }
 }
 
@@ -756,7 +765,7 @@ async function renderOnePdfPage(browser, url, outPdfPath, opts) {
     const nav = await s('Page.navigate', { url });
     if (nav.errorText) throw new Error(`${nav.errorText} (${url})`);
     await loaded.catch(() => {});
-    await applyThemeAndSettle(page, { theme, wait, printMedia: false, grayscale: false });
+    await applyThemeAndSettle(page, { theme, wait, printMedia: true, grayscale: false });
     const diag = await collectExportDiagnostics(page, printMode === 'fixed' ? heightPx : null);
     const pdfRes = await s('Page.printToPDF', {
       landscape: Boolean(landscape),
@@ -778,7 +787,13 @@ async function renderOnePdfPage(browser, url, outPdfPath, opts) {
     let grayscalePng = null;
     if (grayscaleCheck) {
       await applyThemeAndSettle(page, { theme, wait: 0, printMedia: true, grayscale: true });
-      const shot = await s('Page.captureScreenshot', { format: 'png' });
+      const shotParams = { format: 'png' };
+      if (printMode === 'flow' && diag.docH > heightPx) {
+        const capH = Math.min(12000, Math.max(heightPx, Math.round(diag.docH)));
+        shotParams.clip = { x: 0, y: 0, width: Math.max(320, Math.round(widthPx)), height: capH, scale: 1 };
+        shotParams.captureBeyondViewport = true;
+      }
+      const shot = await s('Page.captureScreenshot', shotParams);
       grayscalePng = outPdfPath.replace(/\.pdf$/i, '') + '-grayscale.png';
       writeFileAtomic(grayscalePng, Buffer.from(shot.data, 'base64'));
     }

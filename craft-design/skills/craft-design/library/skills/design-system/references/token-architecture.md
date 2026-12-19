@@ -97,8 +97,9 @@ an overridden value:
   --fg:            oklch(16% 0.012 250);
   --fg-2:          oklch(32% 0.012 250);
   --muted:         oklch(46% 0.012 250);
-  --border:        oklch(16% 0.012 250 / 0.14);
-  --border-strong: oklch(16% 0.012 250 / 0.30);
+  --line:          oklch(16% 0.012 250 / 0.14); /* decorative hairline divider */
+  --border:        oklch(55% 0.012 250);        /* interactive control border >= 3:1 */
+  --border-strong: oklch(40% 0.012 250);
   --accent:        oklch(46% 0.15 258);
   --accent-on:     oklch(99% 0.002 258);
   --accent-hover:  oklch(40% 0.15 258);
@@ -112,8 +113,9 @@ an overridden value:
   --fg:            oklch(94% 0.006 250);
   --fg-2:          oklch(82% 0.008 250);
   --muted:         oklch(71% 0.010 250);
-  --border:        oklch(100% 0 0 / 0.11);
-  --border-strong: oklch(100% 0 0 / 0.24);
+  --line:          oklch(100% 0 0 / 0.11);      /* decorative hairline divider */
+  --border:        oklch(56% 0.010 250);        /* interactive control border >= 3:1 */
+  --border-strong: oklch(72% 0.010 250);
   --accent:        oklch(76% 0.12 258);
   --accent-on:     oklch(17% 0.012 258);
   --accent-hover:  oklch(82% 0.10 258);

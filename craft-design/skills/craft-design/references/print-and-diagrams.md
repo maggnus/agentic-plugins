@@ -23,8 +23,7 @@ its screen assumptions, the Diagrams rules add to them.
   lighter than `#767676` on white** so documents survive black-and-white laser
   printing and photocopying. Carry hierarchy by size, weight, and rules — never
   color alone.
-- **Type in points:** body `>= 12pt` (`16px`), captions/footnotes `>= 9pt`,
-  comfortable `60–75ch` reading measure.
+- **Type in points & unified print measure:** body `>= 12pt` (`16px`), captions/footnotes `>= 9pt`, comfortable `60–75ch` reading measure. In **Flow** PDFs (especially when desktop sidenote or split grids collapse to one print column), govern that `60–72ch` measure through generous `@page` left/right margins (`0.75–0.85in` / `19–22mm`) and set `max-width: none` on the collapsed prose column so paragraphs, section rules, tables, and figures share one aligned left and right page margin — never leave a `64ch` ragged paragraph stopping mid-page beside 100%-wide rules and tables. For long-form Latin/Cyrillic print prose (`<html lang>`), use `text-align: justify; hyphens: auto; hyphenate-limit-chars: 6 3 3;` on body paragraphs while keeping headings, captions, footnotes, code blocks, and tables `text-align: start` (never justify Arabic/RTL).
 - **Tables (print & rounded screen tables):** rules `>= 1px`, header row
   distinct without relying on fill color, numbers right-aligned with
   `tabular-nums`, rows and captioned figures kept intact (`break-inside: avoid`).

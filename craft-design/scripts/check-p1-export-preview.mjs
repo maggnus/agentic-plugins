@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findBrowser, launchBrowser } from '../skills/craft-design/scripts/cdp.mjs';
-import { auditTokenContrast, exportTokens, importTokens, inspectHtml, validateGoogleFontLinks } from '../skills/craft-design/scripts/tokens.mjs';
+import { auditTokenContrast, exportTokens, importTokens, inspectHtml, runTokensCheck, validateGoogleFontLinks } from '../skills/craft-design/scripts/tokens.mjs';
 import { exportHtmlBundle, exportPackage, exportPdf, exportPng, runExport } from '../skills/craft-design/scripts/export.mjs';
 import { inspectPage } from '../skills/craft-design/scripts/inspect.mjs';
 import { verify } from '../skills/craft-design/scripts/verify.mjs';
@@ -719,6 +719,103 @@ h1 { font-size: clamp(56px, 8vw, 132px); }
     } finally {
       await browser2.close();
     }
+  }
+
+  // 15. Regime stress-test bug fixes: ds-json standalone typography roundtrip, transitive dark deferred aliases,
+  //     verify.mjs mobile-scroll-bloat escalation (no crash) + publication suppression, and print-media PDF diagnostics.
+  {
+    // 15a. Standalone --leading-*/--tracking-*/--weight-* tokens survive export --format ds-json -> import losslessly.
+    const standaloneCss = `/* tokens:start */
+:root {
+  --bg: #ffffff;
+  --fg: #111111;
+  --font-body: "Inter", sans-serif;
+  --text-base: 16px;
+  --leading-tight: 1.15;
+  --leading-normal: 1.5;
+  --tracking-wide: 0.06em;
+  --weight-bold: 700;
+}
+/* tokens:end */`;
+    const standalonePath = join(work, 'standalone.css');
+    writeFileSync(standalonePath, standaloneCss);
+    const dsExp = exportTokens(standalonePath, { format: 'ds-json', label: 'standalone.css' });
+    assert.ok(Array.isArray(dsExp.json.type?.tokens) && dsExp.json.type.tokens.length === 4, 'ds-json preserves standalone typography tokens: ' + JSON.stringify(dsExp.json.type));
+    const reImp = importTokens({ sources: [{ file: 'tokens.json', json: dsExp.json }] });
+    for (const tok of ['--leading-tight', '--leading-normal', '--tracking-wide', '--weight-bold', '--text-base']) {
+      assert.ok(reImp.css.includes(tok), `ds-json roundtrip restores ${tok}`);
+    }
+  }
+
+  if (chrome2) {
+    const regDir = join(work, 'regime-bugfixes');
+    mkdirSync(regDir, { recursive: true });
+    // 15b. Dark theme with color-scheme: dark + --focus-ring: var(--accent-hover) must not leak --accent-hover into active consumers.
+    const darkAliasPath = join(regDir, 'dark-alias.html');
+    writeFileSync(darkAliasPath, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>/* tokens:start */
+:root { color-scheme: light; --bg: #ffffff; --fg: #111111; --font-body: system-ui, sans-serif; --accent: #1d4ed8; --accent-hover: #1e40af; --focus-ring: var(--accent); }
+[data-theme="dark"] { color-scheme: dark; --bg: #0b0f15; --fg: #edf2f8; --accent: #60a5fa; --accent-hover: #93c5fd; --focus-ring: var(--accent-hover); }
+/* tokens:end */
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); padding: 24px; }
+button { background: var(--accent); color: var(--bg); border: 0; padding: 12px 20px; }
+button:hover { background: var(--accent-hover); }
+button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+</style></head><body><h1>Instrument</h1><button type="button">Run</button></body></html>`);
+    const darkTokRes = await runTokensCheck({ file: darkAliasPath, widths: [1440], theme: 'dark', regime: 'instrument', strict: true, json: true });
+    const darkBlocking = darkTokRes.report.findings.filter(f => f.severity !== 'advisory');
+    assert.equal(darkBlocking.length, 0, 'color-scheme: dark + --focus-ring: var(--accent-hover) defers cleanly without mutation-no-effect: ' + JSON.stringify(darkBlocking));
+
+    // 15c. verify.mjs mobile-scroll-bloat escalation does NOT crash (ReferenceError) and cleanly escalates to review on non-publication while suppressing on publication.
+    const bloatPath = join(regDir, 'bloat.html');
+    writeFileSync(bloatPath, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>/* tokens:start */
+:root { --bg: #ffffff; --fg: #111111; --font-body: system-ui, sans-serif; }
+/* tokens:end */
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); }
+section { min-height: 500px; padding: 32px; }
+@media (max-width: 480px) { section { min-height: 1850px; } }
+</style></head><body><main><section><h1>Heading</h1><p>One</p></section><section><h2>Two</h2><p>Two</p></section><section><h2>Three</h2><p>Three</p></section><section><h2>Four</h2><p>Four</p></section></main></body></html>`);
+    const bloatState = makeReadyState(join(regDir, '.bloat-guide.json'));
+    const pubState = makeReadyState(join(regDir, '.pub-guide.json'));
+    const pubObj = JSON.parse(readFileSync(pubState, 'utf8'));
+    pubObj.plan = { ...(pubObj.plan || {}), regime: 'publication' };
+    writeFileSync(pubState, JSON.stringify(pubObj, null, 2));
+
+    let rawBloat = '', rawPub = '';
+    const origL = console.log;
+    console.log = v => { rawBloat = String(v); };
+    let bloatExit;
+    try {
+      bloatExit = await verify([bloatPath, '--state', bloatState, '--stage', 'full', '--width', '1440,390', '--wait', '0']);
+    } finally { console.log = origL; }
+    assert.equal(bloatExit, 1, 'extreme mobile-scroll-bloat exits 1 (needs-review), NOT crash exit 2: ' + rawBloat);
+    const bloatJson = JSON.parse(rawBloat);
+    assert.equal(bloatJson.status, 'needs-review');
+    assert.ok(bloatJson.topFindings.some(f => f.code === 'mobile-scroll-bloat'), 'escalated mobile-scroll-bloat appears in topFindings');
+    assert.ok(bloatJson.next.includes('--no-guard'), 'verify.mjs preserves --no-guard in references/inspection.md hint');
+
+    console.log = v => { rawPub = String(v); };
+    let pubExit;
+    try {
+      pubExit = await verify([bloatPath, '--state', pubState, '--stage', 'full', '--width', '1440,390', '--wait', '0']);
+    } finally { console.log = origL; }
+    const pubJson = JSON.parse(rawPub);
+    assert.equal(pubExit, 0, 'publication regime suppresses mobile-scroll-bloat: ' + rawPub);
+    assert.ok(!(pubJson.advisories || []).some(a => a.code === 'mobile-scroll-bloat'), 'publication has zero mobile-scroll-bloat advisories');
+
+    // 15d. Flow PDF diagnostics measure @media print layout & grayscale-check captures beyond Page 1.
+    const printOnlyPath = join(regDir, 'print-flow.html');
+    writeFileSync(printOnlyPath, `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>
+      body { margin: 0; font-family: system-ui; background: #fff; color: #111; }
+      .wide-screen { width: 1100px; height: 900px; }
+      .page2 { height: 900px; }
+      @media print { .wide-screen { width: 700px; } }
+    </style></head><body><div class="wide-screen"><h1>Page 1</h1></div><div class="page2"><h2>Page 2</h2></div></body></html>`);
+    const pdfRes = await exportPdf(printOnlyPath, { outPath: join(regDir, 'flow.pdf'), printMode: 'flow', paper: 'letter', grayscaleCheck: true });
+    assert.ok(pdfRes.diagnostics.docW <= 816, `PDF diagnostics measure @media print width (${pdfRes.diagnostics.docW} <= 816)`);
+    assert.ok(pdfRes.grayscalePng && existsSync(pdfRes.grayscalePng), 'Flow PDF emits grayscale PNG');
+    const gsBuf = readFileSync(pdfRes.grayscalePng);
+    const gsHeight = gsBuf.readUInt32BE(20);
+    assert.ok(gsHeight > 1200, `Flow PDF --grayscale-check captures beyond Page 1 (got ${gsHeight}px tall)`);
   }
 
   console.log('P1/P2 export, ds-json, CVD audit, Google Fonts validator, preview v2, and batch verify checks passed');
