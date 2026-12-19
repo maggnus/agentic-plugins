@@ -1,3 +1,9 @@
+## [17.6.1](https://github.com/maggnus/agentic-plugins/compare/v17.6.0...v17.6.1) (2026-12-19)
+
+### Bug Fixes
+
+* **craft-design:** resolve multi-regime verify, export, tokens bugs and refine print PDF typography ([33d85b9](https://github.com/maggnus/agentic-plugins/commit/33d85b9058f6fae4481ba8fef805b74a68933f5b))
+
 ## [17.6.0](https://github.com/maggnus/agentic-plugins/compare/v17.5.0...v17.6.0) (2026-12-19)
 
 ### Features
