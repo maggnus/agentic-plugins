@@ -1064,6 +1064,86 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
             addAdvisory('flat-materiality', document.querySelector('main, header') || document.body, 'Full page has zero photography, zero elevation shadows, zero gradients/patterns, and <= 1 corner radius — inspect visually to confirm intentional minimalism rather than flat wireframe.', { images: 0, shadows: 0, gradientsOrPatterns: 0, uniqueRadii: nonZeroRadii.size });
           }
         }
+        // Cramped multi-column prose strips (e.g. 4-col schedule trapped inside a narrow sub-column).
+        if (!fit) {
+          let crampedCount = 0;
+          for (const el of document.querySelectorAll('main div, main section, main ul, main ol, section div')) {
+            if (crampedCount >= 4 || !visible(el) || el.closest('nav, header, table, [role="tablist"], aside')) continue;
+            const es = style(el);
+            if (!es.display.includes('grid') && !es.display.includes('flex')) continue;
+            const cr = el.getBoundingClientRect();
+            if (cr.width < 300 || cr.height < 64) continue;
+            const kids = [...el.children].filter(c => visible(c) && !c.matches('script, style, template'));
+            if (kids.length < 3 || kids.length > 8) continue;
+            const kRects = kids.map(c => ({ el: c, r: c.getBoundingClientRect(), txt: (c.innerText || '').trim() }));
+            const firstTop = kRects[0].r.top;
+            const firstRow = kRects.filter(k => Math.abs(k.r.top - firstTop) <= 48 && k.r.width >= 40);
+            if (firstRow.length < 3) continue;
+            const proseCols = firstRow.filter(k => k.txt.length >= 42 && k.txt.split(/\s+/).length >= 6 && k.r.height >= 64);
+            if (proseCols.length < 3) continue;
+            const avgColW = firstRow.reduce((s, k) => s + k.r.width, 0) / firstRow.length;
+            const band = el.closest('section, main') || document.body;
+            const bandW = band ? Math.max(band.getBoundingClientRect().width, innerWidth * 0.7) : innerWidth;
+            const widthRatio = cr.width / bandW;
+            const trapped4Col = firstRow.length >= 4 && avgColW < 210 && widthRatio < 0.72;
+            const severelyNarrow = avgColW < 165;
+            if (trapped4Col || severelyNarrow) {
+              add('cramped-multi-column', 'review', el,
+                trapped4Col
+                  ? `${firstRow.length}-column prose strip (~${Math.round(avgColW)}px/col) is squeezed inside a narrow sub-column (${Math.round(cr.width)}px vs ${Math.round(bandW)}px section width); promote wide multi-column bands to full container width.`
+                  : `${firstRow.length}-column prose row is severely cramped (~${Math.round(avgColW)}px/col on ${innerWidth}px desktop); widen container or reduce column count.`,
+                { columns: firstRow.length, avgColWidth: Math.round(avgColW), containerWidth: Math.round(cr.width), sectionWidth: Math.round(bandW) }, cr);
+              crampedCount++;
+            }
+          }
+          // Lopsided 2-column content grids leaving a tall dead blank column beside stacked sibling blocks.
+          let voidCount = 0;
+          const paintedContentBottom = root => {
+            const rr = root.getBoundingClientRect();
+            let maxB = rr.top;
+            const nodes = [root, ...root.querySelectorAll('*')];
+            for (const n of nodes) {
+              if (!visible(n)) continue;
+              const nr = n.getBoundingClientRect();
+              if (nr.width < 12 || nr.height < 8) continue;
+              const isLeafVisual = n.matches('img, svg, canvas, video, figure, input, button, table, hr');
+              const hasOwnText = [...n.childNodes].some(ch => ch.nodeType === 3 && ch.textContent.trim().length > 0);
+              if (isLeafVisual || hasOwnText) {
+                if (nr.bottom > maxB) maxB = nr.bottom;
+              }
+            }
+            return Math.max(0, maxB - rr.top);
+          };
+          for (const el of document.querySelectorAll('main div, main section, section div')) {
+            if (voidCount >= 3 || !visible(el) || el.closest('header, nav, footer, aside')) continue;
+            const es = style(el);
+            if (!es.display.includes('grid')) continue;
+            if (/center|end/.test(es.alignItems || '')) continue;
+            const er = el.getBoundingClientRect();
+            if (er.top + scrollY < 320 || er.width < 760) continue;
+            const kids = [...el.children].filter(c => visible(c) && !c.matches('script, style, template, nav, aside'));
+            if (kids.length !== 2) continue;
+            const [c0, c1] = kids;
+            const r0 = c0.getBoundingClientRect(), r1 = c1.getBoundingClientRect();
+            if (Math.abs(r0.top - r1.top) > 60) continue;
+            const horizSeparated = r0.right <= r1.left + 8 || r1.right <= r0.left + 8;
+            if (!horizSeparated) continue;
+            if (style(c0).position === 'sticky' || style(c1).position === 'sticky') continue;
+            const h0 = paintedContentBottom(c0), h1 = paintedContentBottom(c1);
+            const shortCol = h0 <= h1 ? c0 : c1;
+            const tallCol = h0 <= h1 ? c1 : c0;
+            const shortH = Math.min(h0, h1), tallH = Math.max(h0, h1);
+            const voidH = tallH - shortH;
+            const tallKids = [...tallCol.children].filter(c => visible(c) && c.getBoundingClientRect().height >= 40);
+            if (shortH >= 48 && (shortCol.innerText || '').trim().length >= 40 && tallKids.length >= 2 && voidH >= 380 && tallH / shortH >= 2.0) {
+              const sev = (voidH >= 440 && tallH / shortH >= 2.15) ? 'review' : 'advisory';
+              const msg = `Asymmetric 2-column grid leaves a ~${Math.round(voidH)}px dead vertical void below the shorter column (${Math.round(shortH)}px vs ${Math.round(tallH)}px); move lower stacked blocks out to full width or balance rail height.`;
+              if (sev === 'review') add('lopsided-grid-void', 'review', el, msg, { shortHeight: Math.round(shortH), tallHeight: Math.round(tallH), voidHeight: Math.round(voidH) }, er);
+              else addAdvisory('lopsided-grid-void', el, msg, { shortHeight: Math.round(shortH), tallHeight: Math.round(tallH), voidHeight: Math.round(voidH) }, er);
+              voidCount++;
+            }
+          }
+        }
       }
       if (innerWidth <= 480) {
         const heroRegion = document.querySelector('main > section, header + main > section, header');
@@ -1936,6 +2016,190 @@ export async function checkTabKeyboard(send, report) {
   }
 }
 
+export async function checkFocusStates(send, report) {
+  try {
+    const setupRes = await send('Runtime.evaluate', {
+      expression: `(() => {
+        const isVis = el => {
+          if (!el.getClientRects().length) return false;
+          for (let p = el; p; p = p.parentElement) {
+            const s = getComputedStyle(p);
+            if (s.visibility === 'hidden' || s.visibility === 'collapse' || Number(s.opacity) === 0 || s.contentVisibility === 'hidden') return false;
+          }
+          const r = el.getBoundingClientRect();
+          return r.width >= 20 && r.height >= 16;
+        };
+        const sel = el => {
+          if (el.id) return '#' + CSS.escape(el.id);
+          const parts = [];
+          for (let p = el; p && p.nodeType === 1; p = p.parentElement) {
+            const tag = p.localName;
+            const sibs = p.parentElement ? [...p.parentElement.children].filter(e => e.localName === tag) : [p];
+            parts.unshift(tag + (sibs.length > 1 ? ':nth-of-type(' + (sibs.indexOf(p) + 1) + ')' : ''));
+            if (p === document.body) break;
+          }
+          return parts.join(' > ');
+        };
+        const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        const toRgba = v => {
+          ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = v; ctx.fillRect(0, 0, 1, 1);
+          return [...ctx.getImageData(0, 0, 1, 1).data].map((x, i) => i === 3 ? x / 255 : x);
+        };
+        const over = (fg, bg) => [...fg.slice(0, 3).map((v, i) => v * fg[3] + bg[i] * (1 - fg[3])), 1];
+        const resolveParentBg = el => {
+          const layers = [];
+          for (let p = el.parentElement; p; p = p.parentElement) {
+            const bg = toRgba(getComputedStyle(p).backgroundColor);
+            if (bg[3] > 0) layers.push(bg);
+            if (bg[3] >= 0.999) break;
+          }
+          let cur = [255, 255, 255, 1];
+          for (let i = layers.length - 1; i >= 0; i--) cur = over(layers[i], cur);
+          return cur;
+        };
+        const inputs = [...document.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([disabled]), textarea:not([disabled])')].filter(isVis);
+        const actions = [...document.querySelectorAll('button:not([disabled]), a[href]')].filter(isVis);
+        const picked = [];
+        const seenBg = new Set();
+        for (const el of inputs.slice(0, 6)) {
+          const s = getComputedStyle(el);
+          const bt = parseFloat(s.borderTopWidth) || 0, br = parseFloat(s.borderRightWidth) || 0, bb = parseFloat(s.borderBottomWidth) || 0, bl = parseFloat(s.borderLeftWidth) || 0;
+          const isUnderline = bb >= 0.5 && bt < 0.5 && br < 0.5 && bl < 0.5;
+          const r = el.getBoundingClientRect();
+          picked.push({
+            el, kind: 'input', isUnderline, selector: sel(el),
+            craftId: el.closest('[data-craft-id]')?.getAttribute('data-craft-id') ?? null,
+            rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
+            parentBg: resolveParentBg(el),
+          });
+        }
+        for (const el of actions) {
+          if (picked.length >= 12) break;
+          const pbg = resolveParentBg(el);
+          const key = pbg.slice(0, 3).map(v => Math.round(v / 16)).join(',');
+          if (seenBg.has(key) && picked.length >= 8) continue;
+          seenBg.add(key);
+          const r = el.getBoundingClientRect();
+          picked.push({
+            el, kind: 'action', isUnderline: false, selector: sel(el),
+            craftId: el.closest('[data-craft-id]')?.getAttribute('data-craft-id') ?? null,
+            rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
+            parentBg: pbg,
+          });
+        }
+        window.__craftFocusProbes = picked;
+        return picked.map((p, idx) => ({ idx, kind: p.kind, isUnderline: p.isUnderline, selector: p.selector, craftId: p.craftId, rect: p.rect, parentBg: p.parentBg }));
+      })()`,
+      returnByValue: true,
+    });
+    const probes = setupRes.result?.value ?? [];
+    if (!probes.length) return;
+    await send('DOM.enable');
+    await send('CSS.enable');
+    const { root } = await send('DOM.getDocument', { depth: 0 });
+    const parseColor = str => {
+      const m = String(str || '').match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!m) return null;
+      return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+    };
+    const lum = ([r, g, b]) => [r, g, b].map(v => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; })
+      .reduce((s, x, i) => s + x * [0.2126, 0.7152, 0.0722][i], 0);
+    const overRgb = (fg, bg) => [0, 1, 2].map(i => fg[i] * fg[3] + bg[i] * (1 - fg[3]));
+    const ratio = (a, b) => { const l1 = lum(a), l2 = lum(b); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
+    const toHex = ([r, g, b]) => '#' + [r, g, b].map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+    let underlineHits = 0, contrastHits = 0;
+
+    for (const p of probes) {
+      let nodeId = 0;
+      try {
+        const q = await send('DOM.querySelector', { nodeId: root.nodeId, selector: p.selector });
+        nodeId = q?.nodeId || 0;
+        if (!nodeId) continue;
+        await send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['focus', 'focus-visible'] });
+        const stRes = await send('Runtime.evaluate', {
+          expression: `(() => {
+            const item = window.__craftFocusProbes?.[${p.idx}];
+            if (!item) return null;
+            const s = getComputedStyle(item.el);
+            return {
+              outlineStyle: s.outlineStyle,
+              outlineWidth: parseFloat(s.outlineWidth) || 0,
+              outlineColor: s.outlineColor,
+              boxShadow: s.boxShadow,
+            };
+          })()`,
+          returnByValue: true,
+        });
+        const fs = stRes.result?.value;
+        if (!fs) continue;
+        // Parse outer non-inset box-shadow layers (Chromium serializes color first: "rgb(...) 0px 0px 0px 4px").
+        const outerRings = [];
+        if (fs.boxShadow && fs.boxShadow !== 'none') {
+          const parts = fs.boxShadow.split(/,(?![^(]*\))/);
+          for (const raw of parts) {
+            if (/\binset\b/i.test(raw)) continue;
+            const colMatch = raw.match(/rgba?\([^)]+\)/i);
+            const col = colMatch ? parseColor(colMatch[0]) : null;
+            const rest = raw.replace(/rgba?\([^)]+\)/ig, '').trim();
+            const px = [...rest.matchAll(/(-?[\d.]+)px/g)].map(m => Number(m[1]));
+            const blur = px[2] ?? 0;
+            const spread = px[3] ?? 0;
+            if (col && col[3] >= 0.25 && spread >= 1.5 && blur <= 3) {
+              outerRings.push({ col, spread, blur });
+            }
+          }
+        }
+        const outlineCol = parseColor(fs.outlineColor);
+        const explicitOutline = fs.outlineStyle && !['none', 'auto'].includes(fs.outlineStyle) && fs.outlineWidth >= 1.5 && outlineCol && outlineCol[3] >= 0.25;
+        if (p.isUnderline && underlineHits < 3 && (outerRings.length > 0 || explicitOutline)) {
+          report.findings.push({
+            code: 'underline-focus-box',
+            severity: 'review',
+            selector: p.selector,
+            craftId: p.craftId,
+            rect: p.rect,
+            message: 'Borderless underline input draws an outer focus rectangle box; style underline focus by thickening/brightening the bottom rule and subtle surface tint instead of wrapping an outer box.',
+            evidence: { outlineStyle: fs.outlineStyle, outlineWidth: fs.outlineWidth, boxShadow: fs.boxShadow },
+          });
+          underlineHits++;
+        }
+        // Check outermost visible ring contrast against painted section background (WCAG 1.4.11 >= 3:1).
+        let ringCol = null;
+        if (outerRings.length > 0) {
+          outerRings.sort((a, b) => b.spread - a.spread);
+          if (outerRings[0].col[3] >= 0.45) ringCol = outerRings[0].col;
+        } else if (explicitOutline && outlineCol[3] >= 0.45) {
+          ringCol = outlineCol;
+        }
+        if (ringCol && contrastHits < 4) {
+          const paintedRing = overRgb(ringCol, p.parentBg);
+          const cr = ratio(paintedRing, p.parentBg);
+          if (cr < 3.0) {
+            report.findings.push({
+              code: 'focus-ring-low-contrast',
+              severity: 'review',
+              selector: p.selector,
+              craftId: p.craftId,
+              rect: p.rect,
+              message: `Focus ring (${toHex(paintedRing)}) has only ${cr.toFixed(2)}:1 contrast (< 3:1) against its surrounding background (${toHex(p.parentBg)}); override :focus-visible in chromatic/dark sections to use high-contrast var(--fg).`,
+              evidence: { ring: toHex(paintedRing), background: toHex(p.parentBg), contrast: Number(cr.toFixed(2)) },
+            });
+            contrastHits++;
+          }
+        }
+      } finally {
+        if (nodeId) {
+          await send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] }).catch(() => {});
+        }
+      }
+    }
+    await send('Runtime.evaluate', { expression: 'delete window.__craftFocusProbes;' }).catch(() => {});
+  } catch (err) {
+    report.limitations.push('Focus state craft check unavailable: ' + err.message);
+  }
+}
+
 export async function checkReducedMotion(send, report, { restoreMediaFeatures = [] } = {}) {
   try {
     const beforeRes = await send('Runtime.evaluate', {
@@ -2148,6 +2412,9 @@ export async function inspectPage(send, options = {}) {
   report.discoveredStates.tabKeyboard = { applicable: false, tested: false, passed: null, tablists: [] };
   if (!skipTabKeyboard) {
     await checkTabKeyboard(send, report);
+  }
+  if (!layoutOpts.highContrast && !layoutOpts.reducedMotion && (report.viewport?.width ?? 1440) >= 1024) {
+    await checkFocusStates(send, report);
   }
   if (!skipReducedMotion && !layoutOpts.reducedMotion) {
     await checkReducedMotion(send, report, { restoreMediaFeatures });

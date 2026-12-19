@@ -23,10 +23,12 @@ Compose mobile's opening screen intentionally instead of passively stacking desk
 Architectural whitespace (`Ma`) frames a commanding anchor with tension; a dead void is leftover emptiness where composition stalled.
 
 - **Never pad empty space with junk:** open margins and intentional asymmetry are craft. Never stuff an empty quadrant with synthetic KPI bars, micro-stats, or filler cards.
-- **Fix accidental voids in layout:**
+- **Fix accidental voids & cramped columns in layout:**
+  - Never trap a 3–4 column horizontal strip (schedule, pricing, programme, specs) inside a narrow sub-column of an asymmetric split (`cramped-multi-column`): promote wide multi-column bands to full container width (`>= 220px/col` on desktop) and pin bottom metadata (`hours`, `price`, `CTA`) onto one shared horizontal baseline (`display: flex; flex-direction: column; justify-content: space-between`).
+  - Never leave a `380px+` dead blank column trailing under a short rail beside stacked multi-block content (`lopsided-grid-void`): move lower stacked bands out to full width or anchor compact structured metadata at the rail's base.
   - Do not stack `96–120px` padding on both sides of consecutive bands sharing one flat ground (`190–240px` blank seams); keep a collected rhythm (`48–72px`) on shared ground and save dramatic breath for genuine tonal or structural turns.
   - Avoid one-legged left headers leaving half the row awkwardly vacant without counterweight — pair a concise lead, aligned action/index, or deliberate visual anchor across the grid.
-  - Avoid short hero copy floating in `align-items: center` with empty canvas top and bottom beside a tall object; anchor copy to crisp top/bottom rails or stage on a unified visual ground.
+  - Avoid short hero copy floating in `align-items: center` with empty canvas top and bottom beside a tall object; anchor copy to crisp top/bottom rails or stage on a unified visual ground, and keep hero chrome disciplined (one primary CTA, grounded contact shadow rather than fuzzy colored glow, plain typographic status readouts instead of rival pill buttons, no translucent box behind body copy sitting on clean ground).
 
 ### Optical balance & alignment
 - **Arnheim visual weight:** balance perceptual mass (area × contrast × chroma × isolation), not mirror symmetry. Optical center sits **`3–5%` above geometric center**; right edges carry slightly heavier pull in LTR.

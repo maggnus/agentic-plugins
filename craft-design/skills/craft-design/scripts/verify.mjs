@@ -62,6 +62,10 @@ const repairs = {
   'border-box-soup': 'Replace nested uniform 4-sided borders in the opening frame with tonal surface contrast, whitespace, subtle elevation, or hairline dividers so it does not read as a flat wireframe.',
   'hero-visual-below-fold-mobile': 'Bring the primary hero visual or focal centerpiece partially or fully into the mobile 390x844 opening viewport instead of pushing it completely below the fold.',
   'flat-materiality': 'Add visual craft depth fitting the direction (art-directed imagery, bespoke SVG/illustration, subtle layered shadows, tonal gradients/patterns, or varied geometry) instead of flat single-radius boxes.',
+  'cramped-multi-column': 'Promote 3–4 column schedules, pricing strips, or structured bands out of narrow sub-columns to full container width so every column breathes cleanly (>= 220px/col) with baseline-aligned metadata.',
+  'lopsided-grid-void': 'Avoid leaving a tall empty void under one column of a 2-column split: move lower stacked blocks out to full width or balance the shorter rail with purposeful structured metadata.',
+  'underline-focus-box': 'Style focus on borderless bottom-underline inputs by thickening/brightening the bottom rule plus a subtle translucent fill instead of drawing an outer rectangular box-shadow or outline box.',
+  'focus-ring-low-contrast': 'Ensure :focus-visible rings reach >= 3:1 contrast against the actual local section background (override to crisp var(--fg) inside dark or saturated chromatic bands instead of dark-on-colored rings).',
 };
 
 function resolutionReason(item) {

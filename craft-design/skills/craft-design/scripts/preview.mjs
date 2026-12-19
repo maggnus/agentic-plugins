@@ -301,6 +301,8 @@ button{font:inherit;color:inherit;background:transparent;border:1px solid var(--
 button:hover{background:color-mix(in oklch,var(--fg) 8%,transparent)}
 button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 button[aria-pressed=true]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+button:disabled{opacity:.4;cursor:not-allowed}
+button:disabled:hover{background:transparent}
 .muted{color:var(--muted)}
 .badge{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);font-size:11px;font-weight:600;white-space:nowrap}
 .badge[data-status="passed"]{color:var(--ok);border-color:color-mix(in oklch,var(--ok) 45%,transparent)}
@@ -308,6 +310,107 @@ button[aria-pressed=true]{background:var(--fg);color:var(--bg);border-color:var(
 .badge[data-status="failed"],.badge[data-status="incomplete"]{color:var(--bad);border-color:color-mix(in oklch,var(--bad) 45%,transparent)}`;
 
 const OVERLAY_CSS = ':host{position:absolute;inset:0;pointer-events:none;overflow:hidden}.grid{position:absolute;inset:0;display:none;background-image:linear-gradient(to right,rgba(59,130,246,.20) 1px,transparent 1px),linear-gradient(to bottom,rgba(59,130,246,.20) 1px,transparent 1px),linear-gradient(to right,rgba(59,130,246,.08) 1px,transparent 1px),linear-gradient(to bottom,rgba(59,130,246,.08) 1px,transparent 1px);background-size:64px 64px,64px 64px,8px 8px,8px 8px}.guides{position:absolute;inset:0;display:none}.guide-col{position:absolute;top:0;bottom:0;background:rgba(239,68,68,.09);border-left:1px solid rgba(239,68,68,.28);border-right:1px solid rgba(239,68,68,.28)}.guide-row{position:absolute;left:0;right:0;background:rgba(59,130,246,.08);border-top:1px solid rgba(59,130,246,.25);border-bottom:1px solid rgba(59,130,246,.25)}.ids{position:absolute;inset:0;display:none}.id-tag{position:absolute;font:600 10px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:#fff;background:rgba(15,23,42,.78);border:1px solid rgba(59,130,246,.65);border-radius:4px;padding:2px 5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.inspect-box{position:absolute;display:none;border:2px solid #2563eb;background:rgba(37,99,235,.12);border-radius:2px;box-sizing:border-box}';
+
+const THEME_HELPER_JS = `
+function detectDocThemes(doc) {
+  const attrThemes = new Set();
+  const mediaCss = { dark: [], light: [], 'high-contrast': [] };
+  const themeRe = /\\[data-theme\\s*=\\s*(?:"([^"]+)"|'([^']+)'|([^\\]\\s]+))\\]/gi;
+  const walk = rules => {
+    if (!rules) return;
+    for (const rule of rules) {
+      if (rule.selectorText) {
+        let m;
+        themeRe.lastIndex = 0;
+        while ((m = themeRe.exec(rule.selectorText)) !== null) {
+          const id = (m[1] || m[2] || m[3] || '').trim().toLowerCase();
+          if (id) attrThemes.add(id);
+        }
+      }
+      if (rule.type === 4 && rule.conditionText) {
+        const cond = rule.conditionText.toLowerCase();
+        const inner = [...(rule.cssRules || [])].map(r => r.cssText).join('\\n');
+        if (inner) {
+          if (/prefers-color-scheme\\s*:\\s*dark/.test(cond)) mediaCss.dark.push(inner);
+          if (/prefers-color-scheme\\s*:\\s*light/.test(cond)) mediaCss.light.push(inner);
+          if (/prefers-contrast\\s*:\\s*more/.test(cond)) mediaCss['high-contrast'].push(inner);
+        }
+      }
+      if (rule.cssRules && rule.cssRules.length) walk(rule.cssRules);
+    }
+  };
+  for (const sheet of (doc.styleSheets || [])) {
+    try { walk(sheet.cssRules); } catch {}
+  }
+  const supported = new Set(attrThemes);
+  if (mediaCss.dark.length) supported.add('dark');
+  if (mediaCss.light.length) supported.add('light');
+  if (mediaCss['high-contrast'].length) supported.add('high-contrast');
+  const initAttr = (doc.documentElement && doc.documentElement.getAttribute('data-theme') || '').toLowerCase();
+  if ((supported.has('dark') || supported.has('high-contrast')) && initAttr !== 'dark') {
+    supported.add('light');
+  }
+  return {
+    attrThemes,
+    mediaCss: {
+      dark: mediaCss.dark.join('\\n'),
+      light: mediaCss.light.join('\\n'),
+      'high-contrast': mediaCss['high-contrast'].join('\\n'),
+    },
+    supported,
+  };
+}
+function applyDocThemeMode(doc, mode, initialTheme, info) {
+  const mediaId = '__craft-preview-media-theme';
+  const oldMedia = doc.getElementById(mediaId);
+  if (oldMedia) oldMedia.remove();
+  if (mode === 'auto') {
+    if (initialTheme !== null && initialTheme !== undefined) doc.documentElement.setAttribute('data-theme', initialTheme);
+    else doc.documentElement.removeAttribute('data-theme');
+    return;
+  }
+  doc.documentElement.setAttribute('data-theme', mode);
+  if (info && !info.attrThemes.has(mode) && info.mediaCss[mode] && doc.head) {
+    const st = doc.createElement('style');
+    st.id = mediaId;
+    st.textContent = info.mediaCss[mode];
+    doc.head.appendChild(st);
+  }
+}
+function syncThemeButtons(groupEl, supportedSet, activeMode, onPick) {
+  if (!groupEl) return activeMode;
+  groupEl.querySelectorAll('[data-theme-custom="1"]').forEach(el => el.remove());
+  const builtins = new Set(['auto', 'light', 'dark', 'high-contrast']);
+  for (const id of [...supportedSet].sort()) {
+    if (builtins.has(id)) continue;
+    const btn = document.createElement('button');
+    btn.dataset.themeMode = id;
+    btn.dataset.themeCustom = '1';
+    btn.setAttribute('aria-pressed', String(activeMode === id));
+    btn.textContent = id;
+    btn.title = 'Force data-theme=' + id + ' in memory';
+    btn.addEventListener('click', () => onPick(id));
+    groupEl.appendChild(btn);
+  }
+  let nextMode = activeMode;
+  if (nextMode !== 'auto' && !supportedSet.has(nextMode)) nextMode = 'auto';
+  for (const btn of groupEl.querySelectorAll('[data-theme-mode]')) {
+    const id = btn.dataset.themeMode;
+    if (id === 'auto') {
+      btn.disabled = false;
+      btn.title = supportedSet.size ? 'Document default theme' : 'Single-theme document (no alternate CSS themes declared)';
+    } else {
+      const ok = supportedSet.has(id);
+      btn.disabled = !ok;
+      btn.title = ok
+        ? 'Preview ' + id + ' theme in memory'
+        : 'Not declared in this page\\'s CSS (add [data-theme="' + id + '"]' + (id === 'dark' ? ' or prefers-color-scheme: dark' : id === 'high-contrast' ? ' or prefers-contrast: more' : '') + ')';
+    }
+    btn.setAttribute('aria-pressed', String(nextMode === id));
+  }
+  return nextMode;
+}
+`;
 
 function indexPage() {
   const initial = boardState();
@@ -969,6 +1072,28 @@ function updateOverlays() {
   for (const b of boards) if (b.overlayHost) ensureOverlay(b);
 }
 
+${THEME_HELPER_JS}
+
+function selectBoardThemeMode(mode) {
+  themeMode = mode;
+  for (const x of themeGroup.querySelectorAll('[data-theme-mode]')) {
+    x.setAttribute('aria-pressed', String(x.dataset.themeMode === themeMode));
+  }
+  for (const b of boards) applyThemeToBoard(b, true);
+  if (showTokensDrawer) renderTokensDrawer();
+}
+
+function refreshBoardThemesToolbar() {
+  const union = new Set();
+  for (const b of boards) {
+    if (b.themeInfo && b.themeInfo.supported) {
+      for (const id of b.themeInfo.supported) union.add(id);
+    }
+  }
+  const next = syncThemeButtons(themeGroup, union, themeMode, selectBoardThemeMode);
+  if (next !== themeMode) selectBoardThemeMode(next);
+}
+
 function applyThemeToBoard(board, force) {
   let doc;
   try { doc = board.iframe.contentDocument; } catch { return; }
@@ -976,13 +1101,9 @@ function applyThemeToBoard(board, force) {
   if (board.initialTheme === undefined) {
     board.initialTheme = doc.documentElement.getAttribute('data-theme');
   }
-  if (themeMode === 'auto') {
-    if (force) {
-      if (board.initialTheme !== null) doc.documentElement.setAttribute('data-theme', board.initialTheme);
-      else doc.documentElement.removeAttribute('data-theme');
-    }
-  } else {
-    doc.documentElement.setAttribute('data-theme', themeMode);
+  board.themeInfo = detectDocThemes(doc);
+  if (themeMode !== 'auto' || force) {
+    applyDocThemeMode(doc, themeMode, board.initialTheme, board.themeInfo);
   }
   const rmId = '__craft-preview-reduced-motion';
   const existing = doc.getElementById(rmId);
@@ -1080,6 +1201,7 @@ function attachIframe(board) {
     try { win = frame.contentWindow; doc = frame.contentDocument; } catch { return; }
     if (!win || !doc) return;
     applyThemeToBoard(board, false);
+    refreshBoardThemesToolbar();
     applyTweakOverridesToBoard(board);
     if (board === boards[0]) {
       if (showTokensDrawer) renderTokensDrawer();
@@ -1298,12 +1420,8 @@ for (const btn of layoutGroup.querySelectorAll('[data-layout]')) {
 
 for (const btn of themeGroup.querySelectorAll('[data-theme-mode]')) {
   btn.addEventListener('click', () => {
-    themeMode = btn.dataset.themeMode;
-    for (const x of themeGroup.querySelectorAll('[data-theme-mode]')) {
-      x.setAttribute('aria-pressed', String(x === btn));
-    }
-    for (const b of boards) applyThemeToBoard(b, true);
-    if (showTokensDrawer) renderTokensDrawer();
+    if (btn.disabled) return;
+    selectBoardThemeMode(btn.dataset.themeMode);
   });
 }
 
@@ -1478,18 +1596,32 @@ function applyOverlays() {
   }
 }
 
+${THEME_HELPER_JS}
+
+const viewThemeGroup = document.getElementById('theme-group');
+let viewThemeInfo = null;
+
+function selectViewThemeMode(mode) {
+  themeMode = mode;
+  for (const x of viewThemeGroup.querySelectorAll('[data-theme-mode]')) {
+    x.setAttribute('aria-pressed', String(x.dataset.themeMode === themeMode));
+  }
+  applyTheme(true);
+}
+
 function applyTheme(force) {
   let doc;
   try { doc = frame.contentDocument; } catch { return; }
   if (!doc || !doc.documentElement) return;
   if (initialTheme === undefined) initialTheme = doc.documentElement.getAttribute('data-theme');
-  if (themeMode === 'auto') {
-    if (force) {
-      if (initialTheme !== null) doc.documentElement.setAttribute('data-theme', initialTheme);
-      else doc.documentElement.removeAttribute('data-theme');
-    }
-  } else {
-    doc.documentElement.setAttribute('data-theme', themeMode);
+  viewThemeInfo = detectDocThemes(doc);
+  const next = syncThemeButtons(viewThemeGroup, viewThemeInfo.supported, themeMode, selectViewThemeMode);
+  if (next !== themeMode) {
+    themeMode = next;
+    force = true;
+  }
+  if (themeMode !== 'auto' || force) {
+    applyDocThemeMode(doc, themeMode, initialTheme, viewThemeInfo);
   }
   const rmId = '__craft-preview-reduced-motion';
   const existing = doc.getElementById(rmId);
@@ -1523,13 +1655,10 @@ idsBtn.onclick = () => {
   localStorage.setItem('craft-board-ids', showIds ? '1' : '0');
   applyOverlays();
 };
-for (const btn of document.querySelectorAll('[data-theme-mode]')) {
+for (const btn of viewThemeGroup.querySelectorAll('[data-theme-mode]')) {
   btn.onclick = () => {
-    themeMode = btn.dataset.themeMode;
-    for (const x of document.querySelectorAll('[data-theme-mode]')) {
-      x.setAttribute('aria-pressed', String(x === btn));
-    }
-    applyTheme(true);
+    if (btn.disabled) return;
+    selectViewThemeMode(btn.dataset.themeMode);
   };
 }
 applyOverlays();

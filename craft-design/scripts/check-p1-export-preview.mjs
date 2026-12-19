@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findBrowser, launchBrowser } from '../skills/craft-design/scripts/cdp.mjs';
 import { auditTokenContrast, exportTokens, importTokens, inspectHtml, validateGoogleFontLinks } from '../skills/craft-design/scripts/tokens.mjs';
 import { exportHtmlBundle, exportPackage, exportPdf, exportPng, runExport } from '../skills/craft-design/scripts/export.mjs';
+import { inspectPage } from '../skills/craft-design/scripts/inspect.mjs';
 import { verify } from '../skills/craft-design/scripts/verify.mjs';
 
 const plugin = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -499,6 +500,184 @@ h1 { font-size: clamp(56px, 8vw, 132px); }
     const inlineBundle = exportHtmlBundle(join(modDir, 'index.html'), { outDir: join(work, 'out-inline-bundle'), inline: true });
     const inlinedHtml = readFileSync(join(work, 'out-inline-bundle/index.html'), 'utf8');
     assert.ok(inlineBundle.inline === true && inlinedHtml.includes('data-inlined="tokens.css"') && inlinedHtml.includes('data-inlined="app.js"'), 'html-bundle --inline embeds linked local CSS and JS cleanly');
+  }
+
+  // 14. Focus craft, cramped-column / lopsided-void detectors in inspect.mjs & honest theme toolbar in preview.mjs.
+  const chrome2 = findBrowser();
+  if (chrome2) {
+    const craftDir = join(work, 'craft-detectors');
+    mkdirSync(craftDir, { recursive: true });
+    writeFileSync(join(craftDir, 'single.html'), `<!doctype html><html><head><style>
+      body { margin: 0; background: #ffffff; color: #111111; font-family: system-ui; padding: 32px; }
+    </style></head><body><h1>Single Theme</h1></body></html>`);
+    writeFileSync(join(craftDir, 'media-dark.html'), `<!doctype html><html><head><style>
+      body { margin: 0; background: #ffffff; color: #111111; font-family: system-ui; padding: 32px; }
+      @media (prefers-color-scheme: dark) {
+        body { background: #101318; color: #f5f5f5; }
+      }
+    </style></head><body><h1>Media Dark Only</h1></body></html>`);
+    writeFileSync(join(craftDir, 'bad-craft.html'), `<!doctype html><html><head><style>
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
+      header { height: 360px; padding: 48px; background: #eceef0; }
+      .split { max-width: 1200px; margin: 0 auto; padding: 48px 0; display: grid; grid-template-columns: 0.36fr 0.64fr; gap: 48px; align-items: start; }
+      .right-col { display: grid; gap: 36px; }
+      .hero-box { height: 420px; background: #dfe3e8; padding: 24px; }
+      .ribbon { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+      .slot { padding: 12px 8px; }
+      .red-band { background: #9b2008; color: #ffffff; padding: 64px 48px; }
+      .red-band input { background: transparent; border: 0; border-bottom: 2px solid #ffffff; color: #ffffff; min-height: 44px; padding: 8px 2px; }
+      .red-band input:focus-visible, .red-band button:focus-visible { outline: 2px solid transparent; box-shadow: 0 0 0 2px #9b2008, 0 0 0 4px #0d1014; }
+      .red-band button { background: #0d1014; color: #ffffff; border: 0; min-height: 44px; padding: 0 24px; border-radius: 999px; }
+    </style></head><body>
+      <header><h1>Studio Header</h1></header>
+      <main>
+        <section class="split">
+          <div class="rail"><h2>Short rail heading</h2><p>Two short sentences of narrative copy sitting beside a tall multi-block right column.</p></div>
+          <div class="right-col">
+            <div class="hero-box"><p>Tall photographic feature block occupying the top of the right column.</p></div>
+            <div class="ribbon">
+              <article class="slot"><h3>Tuesday</h3><p>Three matched rapid games with post-game board analysis at the bar.</p></article>
+              <article class="slot"><h3>Thursday</h3><p>Five-round open Swiss ladder with walk-in pairings for all levels.</p></article>
+              <article class="slot"><h3>Saturday</h3><p>Long-form rated afternoon rounds on weighted sets under skylight.</p></article>
+              <article class="slot"><h3>Sunday</h3><p>Unpaired drop-in tables, endgame clinics, and casual boards all day.</p></article>
+            </div>
+          </div>
+        </section>
+        <section class="red-band">
+          <label for="u">Your name</label>
+          <input id="u" type="text" placeholder="Nadia">
+          <button type="button">Claim a board</button>
+        </section>
+      </main>
+    </body></html>`);
+    writeFileSync(join(craftDir, 'good-craft.html'), `<!doctype html><html><head><style>
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
+      header { height: 360px; padding: 48px; background: #eceef0; }
+      .wrap { max-width: 1200px; margin: 0 auto; padding: 48px 0; }
+      .split { display: grid; grid-template-columns: 0.4fr 0.6fr; gap: 48px; align-items: stretch; }
+      .rail { display: flex; flex-direction: column; justify-content: space-between; }
+      .hero-box { height: 360px; background: #dfe3e8; padding: 24px; }
+      .ribbon { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; margin-top: 48px; }
+      .slot { padding: 16px 0; }
+      .red-band { background: #b8270a; color: #ffffff; padding: 64px 48px; }
+      .red-band input { background: transparent; border: 0; border-bottom: 2px solid rgba(255,255,255,0.65); color: #ffffff; min-height: 44px; padding: 8px 6px; }
+      .red-band input:focus, .red-band input:focus-visible { outline: 2px solid transparent; border-bottom-color: #ffffff; box-shadow: inset 0 -2px 0 #ffffff; background: rgba(255,255,255,0.14); }
+      .red-band button { background: #0d1014; color: #ffffff; border: 0; min-height: 44px; padding: 0 24px; border-radius: 999px; }
+      .red-band button:focus-visible { outline: 2px solid transparent; box-shadow: 0 0 0 2px #b8270a, 0 0 0 4px #ffffff; }
+    </style></head><body>
+      <header><h1>Studio Header</h1></header>
+      <main>
+        <section class="wrap">
+          <div class="split">
+            <div class="rail"><div><h2>Balanced rail heading</h2><p>Two short sentences of narrative copy anchored cleanly.</p></div><p>28 boards · DGT clocks · Walk-in pairings</p></div>
+            <div class="hero-box"><p>Photographic feature block balanced cleanly against the rail.</p></div>
+          </div>
+          <div class="ribbon">
+            <article class="slot"><h3>Tuesday</h3><p>Three matched rapid games with post-game board analysis at the bar.</p></article>
+            <article class="slot"><h3>Thursday</h3><p>Five-round open Swiss ladder with walk-in pairings for all levels.</p></article>
+            <article class="slot"><h3>Saturday</h3><p>Long-form rated afternoon rounds on weighted sets under skylight.</p></article>
+            <article class="slot"><h3>Sunday</h3><p>Unpaired drop-in tables, endgame clinics, and casual boards all day.</p></article>
+          </div>
+        </section>
+        <section class="red-band">
+          <label for="u">Your name</label>
+          <input id="u" type="text" placeholder="Nadia">
+          <button type="button">Claim a board</button>
+        </section>
+      </main>
+    </body></html>`);
+
+    const browser2 = await launchBrowser(chrome2);
+    try {
+      const inspectOne = async filePath => {
+        const p = await browser2.openPage();
+        try {
+          await p.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+          await p.send('Page.enable');
+          const loaded = p.once('Page.loadEventFired', 15000);
+          await p.send('Page.navigate', { url: pathToFileURL(filePath).href });
+          await loaded.catch(() => {});
+          return await inspectPage(p.send, { width: 1440, height: 900, skipTabKeyboard: true, skipReducedMotion: true });
+        } finally {
+          await p.close();
+        }
+      };
+      const badRep = await inspectOne(join(craftDir, 'bad-craft.html'));
+      const badCodes = new Set(badRep.findings.map(f => f.code));
+      assert.ok(badCodes.has('cramped-multi-column'), 'inspect.mjs catches cramped 4-column schedule inside narrow sub-column: ' + JSON.stringify([...badCodes]));
+      assert.ok(badCodes.has('lopsided-grid-void'), 'inspect.mjs catches lopsided 2-column grid dead vertical void: ' + JSON.stringify([...badCodes]));
+      assert.ok(badCodes.has('underline-focus-box'), 'inspect.mjs catches outer box-shadow rectangle on borderless underline input: ' + JSON.stringify([...badCodes]));
+      assert.ok(badCodes.has('focus-ring-low-contrast'), 'inspect.mjs catches dark focus ring (< 3:1) on saturated red band: ' + JSON.stringify([...badCodes]));
+
+      const goodRep = await inspectOne(join(craftDir, 'good-craft.html'));
+      const goodCodes = new Set([...goodRep.findings, ...goodRep.advisory].map(f => f.code));
+      for (const code of ['cramped-multi-column', 'lopsided-grid-void', 'underline-focus-box', 'focus-ring-low-contrast']) {
+        assert.ok(!goodCodes.has(code), `clean layout & focus craft avoids ${code}`);
+      }
+
+      // Verify preview.mjs disables undeclared themes and emulates @media (prefers-color-scheme: dark).
+      const prevProc2 = spawn(process.execPath, [join(scriptsDir, 'preview.mjs'), craftDir, '--port', '4292'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let prevUrl2 = null;
+      await new Promise((ok, fail) => {
+        const timer = setTimeout(() => fail(new Error('preview.mjs #2 failed to start')), 8000);
+        prevProc2.stdout.on('data', chunk => {
+          const m = chunk.toString().match(/http:\/\/127\.0\.0\.1:\d+\//);
+          if (m) { prevUrl2 = m[0]; clearTimeout(timer); ok(); }
+        });
+        prevProc2.on('exit', code => { clearTimeout(timer); fail(new Error('preview.mjs #2 exited early: ' + code)); });
+      });
+      try {
+        const tp = await browser2.openPage();
+        try {
+          await tp.send('Page.enable');
+          const l1 = tp.once('Page.loadEventFired', 15000);
+          await tp.send('Page.navigate', { url: prevUrl2 + 'view/single.html' });
+          await l1.catch(() => {});
+          await new Promise(ok => setTimeout(ok, 350));
+          const singleRes = await tp.send('Runtime.evaluate', {
+            expression: `({
+              darkDisabled: document.querySelector('[data-theme-mode="dark"]').disabled,
+              hcDisabled: document.querySelector('[data-theme-mode="high-contrast"]').disabled,
+              darkTitle: document.querySelector('[data-theme-mode="dark"]').title,
+            })`,
+            returnByValue: true,
+          });
+          assert.equal(singleRes.result.value.darkDisabled, true, 'single-theme page disables unsupported Dark button');
+          assert.equal(singleRes.result.value.hcDisabled, true, 'single-theme page disables unsupported High Contrast button');
+          assert.ok(/Not declared/i.test(singleRes.result.value.darkTitle), 'disabled button explains missing CSS theme');
+
+          const l2 = tp.once('Page.loadEventFired', 15000);
+          await tp.send('Page.navigate', { url: prevUrl2 + 'view/media-dark.html' });
+          await l2.catch(() => {});
+          await new Promise(ok => setTimeout(ok, 350));
+          const mediaRes = await tp.send('Runtime.evaluate', {
+            expression: `(() => {
+              const btn = document.querySelector('[data-theme-mode="dark"]');
+              const beforeDisabled = btn.disabled;
+              btn.click();
+              const doc = document.getElementById('frame').contentDocument;
+              return {
+                beforeDisabled,
+                bgAfter: getComputedStyle(doc.body).backgroundColor,
+                hasMediaStyle: Boolean(doc.getElementById('__craft-preview-media-theme')),
+              };
+            })()`,
+            returnByValue: true,
+          });
+          assert.equal(mediaRes.result.value.beforeDisabled, false, '@media (prefers-color-scheme: dark) enables Dark button');
+          assert.equal(mediaRes.result.value.hasMediaStyle, true, 'preview.mjs injects media dark rules on Dark click');
+          assert.equal(mediaRes.result.value.bgAfter, 'rgb(16, 19, 24)', 'clicking Dark switches @media-only dark theme live');
+        } finally {
+          await tp.close();
+        }
+      } finally {
+        prevProc2.kill('SIGTERM');
+      }
+    } finally {
+      await browser2.close();
+    }
   }
 
   console.log('P1/P2 export, ds-json, CVD audit, Google Fonts validator, preview v2, and batch verify checks passed');
