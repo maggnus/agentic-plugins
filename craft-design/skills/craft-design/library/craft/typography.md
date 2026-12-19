@@ -6,7 +6,7 @@ Universal typography, webfont hygiene, pairing, and visual-hierarchy rules appli
 
 ## 1. Restraint: families, reused scale & measure
 
-- **1–2 distinct families max:** pair an expressive display face with a quiet body face, or use one strong variable family across calibrated weights. Add tabular mono (`font-variant-numeric: tabular-nums`) only for code, IDs, coordinates, or numeric tables. Never mix two similar sans faces or clash serif and slab without clear roles.
+- **1–2 distinct families max:** pair an expressive display face with a quiet body face, or use one strong variable family across calibrated weights. Add tabular mono (`font-variant-numeric: tabular-nums`) only for code, IDs, coordinates, clocks, or numeric tables — **never set `tabular-nums` clocks, scores, prices, or schedule times in ultra-wide/eccentric display faces** (`Syne`, `Fraunces`, high-contrast display serifs); bind numeric readouts cleanly to `--font-body` or `--font-mono`. Never mix two similar sans faces or clash serif and slab without clear roles.
 - **4–5 reused scale steps (Bringhurst):** pick 4–5 distinct sizes (Display, H2, Subhead, Body, Small) and reuse them strictly. Differentiate secondary levels through **weight, italic, color, and spacing** rather than inventing new sizes. Keep `<= 3` type levels competing above the fold.
 - **Measure `< 80ch`:** hold body copy at **`50–75ch`** (`60–68ch` sustained reading; serifs slightly wider with taller leading). Never use `text-align: justify` on web.
 - **Wrapping & real punctuation:** `text-wrap: balance` on headings, `text-wrap: pretty` on body/cards, `font-optical-sizing: auto`, and real typographic quotes/dashes (`“ ”`, `‘ ’`, `« »`, `’`, `—`).

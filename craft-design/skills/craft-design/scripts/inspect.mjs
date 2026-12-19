@@ -73,7 +73,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     codeCounts[code] = count + 1;
     findings.push({ code, severity, selector: sel,
       craftId: el.closest('[data-craft-id]')?.getAttribute('data-craft-id') ?? null,
-      message, rect: box(rect), evidence });
+      message, rect: rect ? box(rect) : null, evidence });
   };
   const addAdvisory = (code, el, message, evidence = {}, rect = el.getBoundingClientRect()) => {
     const sel = selector(el), key = code + '|' + sel;
@@ -81,7 +81,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
     seenAdvisory.add(key);
     advisory.push({ code, severity: 'advisory', selector: sel,
       craftId: el.closest('[data-craft-id]')?.getAttribute('data-craft-id') ?? null,
-      message, rect: box(rect), evidence });
+      message, rect: rect ? box(rect) : null, evidence });
   };
   const outside = r => r.left < -1 || r.right > width + 1 || r.top < -1 || r.bottom > height + 1;
   const inViewport = r => r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
@@ -1064,6 +1064,37 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
             addAdvisory('flat-materiality', document.querySelector('main, header') || document.body, 'Full page has zero photography, zero elevation shadows, zero gradients/patterns, and <= 1 corner radius — inspect visually to confirm intentional minimalism rather than flat wireframe.', { images: 0, shadows: 0, gradientsOrPatterns: 0, uniqueRadii: nonZeroRadii.size });
           }
         }
+        // Duplicate button-styled CTA labels inside the opening viewport (e.g. same "Reserve a board" button in header + hero).
+        if (!fit) {
+          const seenCtaLabels = new Map();
+          for (const el of document.querySelectorAll('button, a[href]')) {
+            if (!visible(el) || el.matches('[role="tab"]')) continue;
+            const r = el.getBoundingClientRect();
+            if (r.top + scrollY >= height || r.bottom + scrollY > height + 36 || r.width < 56 || r.height < 34) continue;
+            const es = style(el);
+            const hasFill = colour(es.backgroundColor)[3] >= 0.2;
+            const hasFourBorders = ['Top', 'Right', 'Bottom', 'Left'].every(side => {
+              const bw = parseFloat(es['border' + side + 'Width']) || 0;
+              return bw >= 1 && es['border' + side + 'Style'] !== 'none' && colour(es['border' + side + 'Color'])[3] >= 0.25;
+            });
+            if (el.localName === 'a' && !hasFill && !hasFourBorders) continue;
+            const rawLabel = (el.innerText || '').trim().replace(/\s+/g, ' ');
+            const norm = rawLabel.toLowerCase();
+            if (norm.length < 4 || norm.length > 48) continue;
+            const list = seenCtaLabels.get(norm) ?? [];
+            list.push({ el, r, rawLabel, inHeader: Boolean(el.closest('header, nav')) });
+            seenCtaLabels.set(norm, list);
+          }
+          for (const [, items] of seenCtaLabels) {
+            if (items.length < 2) continue;
+            const distinctParents = new Set(items.map(i => i.el.parentElement));
+            if (distinctParents.size < 2) continue;
+            addAdvisory('duplicate-viewport-cta', items[0].el,
+              `Opening viewport repeats the same button CTA ("${items[0].rawLabel}") ${items.length} times; keep the primary CTA once in the hero and leave top navigation as quiet links.`,
+              { label: items[0].rawLabel, count: items.length }, items[0].r);
+            break;
+          }
+        }
         // Cramped multi-column prose strips (e.g. 4-col schedule trapped inside a narrow sub-column).
         if (!fit) {
           let crampedCount = 0;
@@ -1824,6 +1855,22 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
       emptyMarginShare,
     },
   };
+  if (!fit && !highContrast) {
+    if (innerWidth >= 1024 && profileSections.length >= 2) {
+      const interiorGaps = largeVerticalGaps.filter(g => g.between.includes(' -> ') && !g.between.startsWith('top-edge') && !g.between.endsWith('bottom-edge'));
+      const worstGap = interiorGaps.reduce((best, g) => (!best || g.gapPx > best.gapPx ? g : best), null);
+      if (worstGap && worstGap.gapPx > 175) {
+        addAdvisory('excessive-section-gap', document.querySelector('main') || document.body,
+          `Wide ${worstGap.gapPx}px blank vertical seam (${worstGap.between}); tighten adjacent section padding unless an intentional dramatic pause.`,
+          worstGap, null);
+      }
+    }
+    if (Math.min(innerWidth, width) <= 480 && compositionProfile.viewportRatio > 6.5) {
+      addAdvisory('mobile-scroll-bloat', document.querySelector('main') || document.body,
+        `Mobile page scrolls ${compositionProfile.viewportRatio}x viewport height (${docH}px at ${width}px wide, > 6.5x target); tighten <= 768px section padding (40–56px), crop portrait photos to 4:3/16:10 on mobile, and compact stacked ledger rows.`,
+        { documentHeight: docH, viewportRatio: compositionProfile.viewportRatio, width }, null);
+    }
+  }
 
   const mergeIntervals = list => {
     const clean = list.filter(iv => Array.isArray(iv) && iv.length === 2 && Number.isFinite(iv[0]) && Number.isFinite(iv[1]) && iv[1] > iv[0])

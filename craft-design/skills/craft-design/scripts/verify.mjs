@@ -66,6 +66,9 @@ const repairs = {
   'lopsided-grid-void': 'Avoid leaving a tall empty void under one column of a 2-column split: move lower stacked blocks out to full width or balance the shorter rail with purposeful structured metadata.',
   'underline-focus-box': 'Style focus on borderless bottom-underline inputs by thickening/brightening the bottom rule plus a subtle translucent fill instead of drawing an outer rectangular box-shadow or outline box.',
   'focus-ring-low-contrast': 'Ensure :focus-visible rings reach >= 3:1 contrast against the actual local section background (override to crisp var(--fg) inside dark or saturated chromatic bands instead of dark-on-colored rings).',
+  'excessive-section-gap': 'Cut doubled top/bottom padding between consecutive bands sharing a similar light/dark ground so vertical seams stay collected (<= 160px).',
+  'mobile-scroll-bloat': 'Compact <= 768px mobile pacing (40–56px section padding, 4:3 or 16:10 mobile image aspect ratios, denser ledger/schedule rows) so landing pages stay comfortably <= 6.5x vh instead of 8–9x phone screens.',
+  'duplicate-viewport-cta': 'Avoid repeating the exact same button CTA label in both the header and opening hero on the same screen; keep the primary CTA once in the hero and keep header nav quiet text links.',
 };
 
 function resolutionReason(item) {
@@ -436,6 +439,7 @@ export function computeFlaggedStrips(allFrames) {
       pushRect(f.rect ?? f.box, f.code || f.severity || 'finding', f.code === 'tab-layout-shift');
     }
     for (const a of meta.advisory ?? []) {
+      if (isStateFrame && (a.code === 'excessive-section-gap' || a.code === 'duplicate-viewport-cta' || a.code === 'mobile-scroll-bloat')) continue;
       pushRect(a.rect ?? a.box, a.code || 'advisory', false);
     }
     // State captures (dark-theme / tab-*) already have dedicated overview sheets (overview-dark-*.png,
@@ -918,6 +922,25 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
 
   const { compositionProfile, compositionSummary, desktopWidth } = buildCompositionProfile(reportsByWidth, frames, guideState);
   checkPlannedChapterDrift(guideState, compositionProfile, desktopWidth, advisories);
+  if (guideState?.plan?.regime !== 'publication' && compositionProfile?.mobile && compositionProfile.documentHeight >= 1600) {
+    const mob = compositionProfile.mobile;
+    const expansion = mob.documentHeight / Math.max(1, compositionProfile.documentHeight);
+    if (mob.viewportRatio >= 8.2 && expansion >= 1.55) {
+      const idx = advisories.findIndex(a => a.code === 'mobile-scroll-bloat');
+      if (idx >= 0) advisories.splice(idx, 1);
+      renderReviews.push({
+        code: 'mobile-scroll-bloat',
+        severity: 'review',
+        width: mob.width,
+        selector: 'main',
+        craftId: null,
+        rect: null,
+        message: `Mobile page ballooned to ${mob.viewportRatio}x vh (${mob.documentHeight}px, ${expansion.toFixed(2)}x desktop height); compact <= 768px padding, crop tall mobile imagery to 4:3/16:10, and tighten stacked rows.`,
+        evidence: { mobileHeight: mob.documentHeight, desktopHeight: compositionProfile.documentHeight, viewportRatio: mob.viewportRatio, expansion: Number(expansion.toFixed(2)) },
+        repair: REMEDIATION['mobile-scroll-bloat'],
+      });
+    }
+  }
 
   const allFrames = [...frames, ...stateFrames];
   const { flaggedStrips, flaggedStripDetails } = computeFlaggedStrips(allFrames);

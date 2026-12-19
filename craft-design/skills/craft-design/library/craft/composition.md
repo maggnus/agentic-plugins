@@ -14,7 +14,8 @@ Lock **one unambiguous focal anchor** immediately, opening with the subject's ch
 
 ### Deliberate mobile framing (`390×844`)
 Compose mobile's opening screen intentionally instead of passively stacking desktop columns:
-- Single compact top row (`<= 56px`); primary headline, atmosphere, and focal visual/control visible above the fold.
+- Single compact top row (`<= 56px`); primary headline, atmosphere, primary visual/control, AND any opening metadata rail stay cleanly inside `y <= 844px` without splitting a bottom strip across the fold.
+- **Mobile vertical pacing (`<= 6.5× vh` on landing pages):** tighten `<= 768px` section padding (`40–56px` vertical instead of `96–112px` desktop padding), switch tall portrait photographs (`3/4`, `2/3`) to `4/3` or `16/10` crops on mobile, and keep stacked ledger/schedule rows compact so mobile does not balloon `>= 1.55×` taller than desktop (`mobile-scroll-bloat`).
 - When a page genuinely carries a compact 4-item stat/fact strip, collapse it into a **`2×2` grid** (not a tall `1×4` stack) so `overview-390.png` stays collected — never invent a `2×2` fact box just to fill space!
 - Expand side-by-side actions cleanly, reflow wide tables without clipping, and remove desktop rotations or negative-margin overlaps below `768px`.
 

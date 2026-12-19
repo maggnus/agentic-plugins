@@ -529,10 +529,13 @@ h1 { font-size: clamp(56px, 8vw, 132px); }
       .red-band input { background: transparent; border: 0; border-bottom: 2px solid #ffffff; color: #ffffff; min-height: 44px; padding: 8px 2px; }
       .red-band input:focus-visible, .red-band button:focus-visible { outline: 2px solid transparent; box-shadow: 0 0 0 2px #9b2008, 0 0 0 4px #0d1014; }
       .red-band button { background: #0d1014; color: #ffffff; border: 0; min-height: 44px; padding: 0 24px; border-radius: 999px; }
+      .nav-cta, .hero-cta { display: inline-flex; align-items: center; min-height: 40px; padding: 0 18px; background: #0e4a35; color: #ffffff; text-decoration: none; border-radius: 4px; }
+      .gap-after { margin-bottom: 140px; }
+      .gap-before { margin-top: 140px; }
     </style></head><body>
-      <header><h1>Studio Header</h1></header>
+      <header><nav><a class="nav-cta" href="#claim">Reserve a board</a></nav><h1>Studio Header</h1><div><a class="hero-cta" href="#claim">Reserve a board</a></div></header>
       <main>
-        <section class="split">
+        <section class="split gap-after">
           <div class="rail"><h2>Short rail heading</h2><p>Two short sentences of narrative copy sitting beside a tall multi-block right column.</p></div>
           <div class="right-col">
             <div class="hero-box"><p>Tall photographic feature block occupying the top of the right column.</p></div>
@@ -544,7 +547,7 @@ h1 { font-size: clamp(56px, 8vw, 132px); }
             </div>
           </div>
         </section>
-        <section class="red-band">
+        <section class="red-band gap-before" id="claim">
           <label for="u">Your name</label>
           <input id="u" type="text" placeholder="Nadia">
           <button type="button">Claim a board</button>
@@ -554,7 +557,7 @@ h1 { font-size: clamp(56px, 8vw, 132px); }
     writeFileSync(join(craftDir, 'good-craft.html'), `<!doctype html><html><head><style>
       * { box-sizing: border-box; }
       body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; }
-      header { height: 360px; padding: 48px; background: #eceef0; }
+      header { padding: 48px; background: #eceef0; }
       .wrap { max-width: 1200px; margin: 0 auto; padding: 48px 0; }
       .split { display: grid; grid-template-columns: 0.4fr 0.6fr; gap: 48px; align-items: stretch; }
       .rail { display: flex; flex-direction: column; justify-content: space-between; }
@@ -581,7 +584,7 @@ h1 { font-size: clamp(56px, 8vw, 132px); }
             <article class="slot"><h3>Sunday</h3><p>Unpaired drop-in tables, endgame clinics, and casual boards all day.</p></article>
           </div>
         </section>
-        <section class="red-band">
+        <section class="red-band gap-before" id="claim">
           <label for="u">Your name</label>
           <input id="u" type="text" placeholder="Nadia">
           <button type="button">Claim a board</button>
@@ -606,14 +609,32 @@ h1 { font-size: clamp(56px, 8vw, 132px); }
       };
       const badRep = await inspectOne(join(craftDir, 'bad-craft.html'));
       const badCodes = new Set(badRep.findings.map(f => f.code));
+      const badAdvCodes = new Set(badRep.advisory.map(f => f.code));
       assert.ok(badCodes.has('cramped-multi-column'), 'inspect.mjs catches cramped 4-column schedule inside narrow sub-column: ' + JSON.stringify([...badCodes]));
       assert.ok(badCodes.has('lopsided-grid-void'), 'inspect.mjs catches lopsided 2-column grid dead vertical void: ' + JSON.stringify([...badCodes]));
       assert.ok(badCodes.has('underline-focus-box'), 'inspect.mjs catches outer box-shadow rectangle on borderless underline input: ' + JSON.stringify([...badCodes]));
       assert.ok(badCodes.has('focus-ring-low-contrast'), 'inspect.mjs catches dark focus ring (< 3:1) on saturated red band: ' + JSON.stringify([...badCodes]));
+      assert.ok(badAdvCodes.has('excessive-section-gap'), 'inspect.mjs flags wide > 175px blank vertical section seam as advisory: ' + JSON.stringify([...badAdvCodes]));
+      assert.ok(badAdvCodes.has('duplicate-viewport-cta'), 'inspect.mjs catches duplicate opening-screen CTA label in header + hero: ' + JSON.stringify([...badAdvCodes]));
+
+      // Mobile scroll bloat detector on 390x844.
+      writeFileSync(join(craftDir, 'tall-mobile.html'), `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}main section{height:1600px;padding:48px}</style></head><body><main><section><h1>One</h1></section><section><h2>Two</h2></section><section><h2>Three</h2></section><section><h2>Four</h2></section></main></body></html>`);
+      const mp = await browser2.openPage();
+      try {
+        await mp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+        await mp.send('Page.enable');
+        const mLoaded = mp.once('Page.loadEventFired', 15000);
+        await mp.send('Page.navigate', { url: pathToFileURL(join(craftDir, 'tall-mobile.html')).href });
+        await mLoaded.catch(() => {});
+        const mRep = await inspectPage(mp.send, { width: 390, height: 844, skipTabKeyboard: true, skipReducedMotion: true });
+        assert.ok(mRep.advisory.some(a => a.code === 'mobile-scroll-bloat'), 'inspect.mjs emits mobile-scroll-bloat advisory when 390px page exceeds 6.5x vh');
+      } finally {
+        await mp.close();
+      }
 
       const goodRep = await inspectOne(join(craftDir, 'good-craft.html'));
       const goodCodes = new Set([...goodRep.findings, ...goodRep.advisory].map(f => f.code));
-      for (const code of ['cramped-multi-column', 'lopsided-grid-void', 'underline-focus-box', 'focus-ring-low-contrast']) {
+      for (const code of ['cramped-multi-column', 'lopsided-grid-void', 'underline-focus-box', 'focus-ring-low-contrast', 'excessive-section-gap', 'duplicate-viewport-cta']) {
         assert.ok(!goodCodes.has(code), `clean layout & focus craft avoids ${code}`);
       }
 
