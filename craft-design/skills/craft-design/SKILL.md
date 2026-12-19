@@ -9,7 +9,7 @@ Design and verify an editable visual artifact as a studio lead: ground every dec
 
 ## 1. Brief & guide start
 
-Study the brief and workspace brand files (tokens, components, references). On interactive open briefs with no aesthetic direction, ask at most **one round** (`<= 4` choices, `references/brief.md`) OR sketch **2–4 genuinely orthogonal low-fi directions** (`directions.html` / `design.json`) before full build; otherwise commit boldly, state your concrete audience/angle assumption in one line, and start `craft-guide.mjs begin`. Between `begin` and `READY`, an active host guard blocks arbitrary shell edits (safe single-file read inspection is allowed).
+Study the brief and workspace brand files (tokens, components, references). On **interactive** open briefs with no aesthetic direction, audience, or brand, prefer asking **one crisp round** (`<= 4` orthogonal aesthetic worlds, `references/brief.md`) OR sketching **2–3 orthogonal low-fi directions** (`directions.html` / `design.json`) before full build so the result never collapses into a single generic cliché; commit directly in one shot when autonomous or when the brief already specifies audience, brand, or mood, stating your angle in one line before `craft-guide.mjs begin`. Between `begin` and `READY`, an active host guard blocks arbitrary shell edits (safe single-file read inspection is allowed).
 
 **New artifact or full redesign** (1 lean base packet: capability map + `charter.md` + `charter-craft.md`):
 ```sh

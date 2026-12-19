@@ -5,7 +5,7 @@ Optional starting worlds when a brief has no existing brand or design system. **
 ## Expressive & brand poles (`regime: "editorial"`)
 
 ### Nocturnal Tactile `(id: nocturnal-tactile)`
-- **Mood:** Intimate low-light physicality built on deep shadows, directional lighting, and unhurried pacing for evening venues, hospitality, acoustics, and cultural spaces.
+- **Mood:** Intimate low-light physicality built on deep shadows, directional lighting, and unhurried pacing for evening venues, social clubs, hospitality, acoustics, and cultural spaces.
 - **Spatial geometry:** Full-bleed atmospheric opening plate with quiet shadow type zone → staggered diptych or edge-bleeding focal artifact → quiet recessed closing note.
 - **Surface depth:** Deep tonal light falloff, subtle film grain, matched photo black-points, tactile edge highlights; avoid flat black boxes with bright neon borders.
 
@@ -15,7 +15,7 @@ Optional starting worlds when a brief has no existing brand or design system. **
 - **Surface depth:** Dramatic scale jumps (`5–8×`), controlled visual overlap (never obscuring text), unboxed imagery; never collapse into a polite 3-card brochure.
 
 ### Chromatic Swiss `(id: chromatic-swiss)`
-- **Mood:** Bold modernist poster architecture using saturated flat color mass, strict grid alignment, sharp corners, and commanding display typography for events, launches, sports, and civic culture.
+- **Mood:** Bold modernist poster architecture using saturated flat color mass, strict grid alignment, sharp corners, and commanding display typography for clubs, events, launches, sports, civic culture, and contemporary brands.
 - **Spatial geometry:** Unequal edge-bleeding color slabs + clipped oversized display numeral/type + exposed vertical grid rails; zero nested rounded card wrappers.
 - **Surface depth:** High-contrast chromatic planes, crisp geometric SVG patterns or modular tile rhythm, `0–2px` geometry, zero muddy grey borders or yellow pill badges on rounded boxes.
 
@@ -25,12 +25,12 @@ Optional starting worlds when a brief has no existing brand or design system. **
 - **Surface depth:** Soft volumetric radial light behind focal objects, restrained optical glass strictly over live imagery, crisp specular top rims; never generic glowing neon mesh blobs.
 
 ### Architectural Craft `(id: tactile-architectural)`
-- **Mood:** Quiet physical permanence built on disciplined grid proportions, crisp geometry, and honest materials for architecture practices, industrial design, studios, and physical craft.
+- **Mood:** Quiet physical permanence built on disciplined grid proportions, daylight materiality, crisp geometry, and honest craft for architecture practices, modern studios, member spaces, industrial design, and physical venues.
 - **Spatial geometry:** Tall anchor column + staggered visual satellites, generous intentional negative space, single shared structural dividers (no doubled box outlines).
 - **Surface depth:** Real material photography or crisp architectural line SVG drawings, exact proportions, zero decorative shadows or stock card grids.
 
 ### Brutalist / Experimental `(id: brutalist-experimental)`
-- **Mood:** Raw graphic conviction — extreme display scale, stark contrast, deliberate asymmetry, and unvarnished structure for independent art spaces, archives, zines, and manifestos.
+- **Mood:** Raw graphic conviction — extreme display scale, stark contrast, deliberate asymmetry, and unvarnished structure for urban collectives, clubs, art spaces, archives, zines, and manifestos.
 - **Spatial geometry:** Giant edge-to-edge display typography (`100–180px+`), broken/asymmetric `70/30` splits, raw exposed grid cells or collage overlaps (never obstructing legibility).
 - **Surface depth:** Stark ink-on-ground contrast, bold geometric graphics or halftone/duotone plates, crisp raw edges; never unreadable chaos or timid grey wireframes.
 

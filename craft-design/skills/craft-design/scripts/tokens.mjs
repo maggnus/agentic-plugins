@@ -676,6 +676,23 @@ export function inspectHtml(html, options = {}) {
     }
     if (/^font$/.test(d.prop) && !tokenExpression(d.value, d.prop)) warn('literal', 'font shorthand contains values outside the theme', d.start, d.selector, creativeRegime ? 'advisory' : undefined);
   }
+  if (!projectCss && localCssDecls.length) {
+    const cssContentByRel = new Map(localCssFiles.map(f => [f.relPath, f.content]));
+    for (const d of localCssDecls) {
+      if (d.ignored) continue;
+      for (const name of new Set(refs(d.value))) {
+        if (!definitions.has(name)) {
+          const cssSrc = cssContentByRel.get(d.cssFile) ?? '';
+          warnings.push({
+            code: 'undefined-token',
+            message: `${name} is not declared in this artifact (${d.cssFile})`,
+            line: cssSrc ? lineAt(cssSrc, d.start) : null,
+            selector: `${d.cssFile} ${d.selector}`.trim(),
+          });
+        }
+      }
+    }
+  }
   // Alias cycles make every token in the chain invalid at computed-value time.
   const state = new Map();
   const visit = (name, trail) => {

@@ -500,6 +500,16 @@ h1 { font-size: clamp(56px, 8vw, 132px); }
     const inlineBundle = exportHtmlBundle(join(modDir, 'index.html'), { outDir: join(work, 'out-inline-bundle'), inline: true });
     const inlinedHtml = readFileSync(join(work, 'out-inline-bundle/index.html'), 'utf8');
     assert.ok(inlineBundle.inline === true && inlinedHtml.includes('data-inlined="tokens.css"') && inlinedHtml.includes('data-inlined="app.js"'), 'html-bundle --inline embeds linked local CSS and JS cleanly');
+
+    // Linked modular styles.css must catch broken undefined-token references even in editorial mode.
+    const badModDir = join(work, 'modular-bad-token');
+    mkdirSync(badModDir, { recursive: true });
+    writeFileSync(join(badModDir, 'tokens.css'), '/* tokens:start */\n:root { --bg: #ffffff; --fg: #111111; }\n/* tokens:end */\n');
+    writeFileSync(join(badModDir, 'styles.css'), 'body { background: var(--bg); color: var(--typo-missing-ink); }\n');
+    const badModHtml = '<!doctype html><html><head><link rel="stylesheet" href="./tokens.css"><link rel="stylesheet" href="./styles.css"></head><body><h1>Broken</h1></body></html>';
+    writeFileSync(join(badModDir, 'index.html'), badModHtml);
+    const badModCheck = inspectHtml(badModHtml, { sourceFile: join(badModDir, 'index.html'), regime: 'editorial' });
+    assert.ok(badModCheck.warnings.some(w => w.code === 'undefined-token' && w.severity !== 'advisory' && w.message.includes('--typo-missing-ink')), 'modular linked styles.css blocks undefined-token references');
   }
 
   // 14. Focus craft, cramped-column / lopsided-void detectors in inspect.mjs & honest theme toolbar in preview.mjs.
@@ -659,13 +669,17 @@ h1 { font-size: clamp(56px, 8vw, 132px); }
           await new Promise(ok => setTimeout(ok, 350));
           const singleRes = await tp.send('Runtime.evaluate', {
             expression: `({
+              groupHidden: document.getElementById('theme-group').hidden,
               darkDisabled: document.querySelector('[data-theme-mode="dark"]').disabled,
+              darkHidden: document.querySelector('[data-theme-mode="dark"]').hidden,
               hcDisabled: document.querySelector('[data-theme-mode="high-contrast"]').disabled,
               darkTitle: document.querySelector('[data-theme-mode="dark"]').title,
             })`,
             returnByValue: true,
           });
+          assert.equal(singleRes.result.value.groupHidden, true, 'single-theme page hides unused theme group cleanly (no grey button clutter)');
           assert.equal(singleRes.result.value.darkDisabled, true, 'single-theme page disables unsupported Dark button');
+          assert.equal(singleRes.result.value.darkHidden, true, 'single-theme page hides unsupported Dark button');
           assert.equal(singleRes.result.value.hcDisabled, true, 'single-theme page disables unsupported High Contrast button');
           assert.ok(/Not declared/i.test(singleRes.result.value.darkTitle), 'disabled button explains missing CSS theme');
 
@@ -676,10 +690,14 @@ h1 { font-size: clamp(56px, 8vw, 132px); }
           const mediaRes = await tp.send('Runtime.evaluate', {
             expression: `(() => {
               const btn = document.querySelector('[data-theme-mode="dark"]');
+              const groupHidden = document.getElementById('theme-group').hidden;
+              const hcHidden = document.querySelector('[data-theme-mode="high-contrast"]').hidden;
               const beforeDisabled = btn.disabled;
               btn.click();
               const doc = document.getElementById('frame').contentDocument;
               return {
+                groupHidden,
+                hcHidden,
                 beforeDisabled,
                 bgAfter: getComputedStyle(doc.body).backgroundColor,
                 hasMediaStyle: Boolean(doc.getElementById('__craft-preview-media-theme')),
@@ -687,6 +705,8 @@ h1 { font-size: clamp(56px, 8vw, 132px); }
             })()`,
             returnByValue: true,
           });
+          assert.equal(mediaRes.result.value.groupHidden, false, 'multi-theme page reveals theme group');
+          assert.equal(mediaRes.result.value.hcHidden, true, 'undeclared high-contrast button stays hidden on dark-only page');
           assert.equal(mediaRes.result.value.beforeDisabled, false, '@media (prefers-color-scheme: dark) enables Dark button');
           assert.equal(mediaRes.result.value.hasMediaStyle, true, 'preview.mjs injects media dark rules on Dark click');
           assert.equal(mediaRes.result.value.bgAfter, 'rgb(16, 19, 24)', 'clicking Dark switches @media-only dark theme live');

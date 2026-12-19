@@ -394,14 +394,18 @@ function syncThemeButtons(groupEl, supportedSet, activeMode, onPick) {
   }
   let nextMode = activeMode;
   if (nextMode !== 'auto' && !supportedSet.has(nextMode)) nextMode = 'auto';
+  const hasAlternateThemes = supportedSet.size > 0;
+  groupEl.hidden = !hasAlternateThemes;
   for (const btn of groupEl.querySelectorAll('[data-theme-mode]')) {
     const id = btn.dataset.themeMode;
     if (id === 'auto') {
-      btn.disabled = false;
-      btn.title = supportedSet.size ? 'Document default theme' : 'Single-theme document (no alternate CSS themes declared)';
+      btn.disabled = !hasAlternateThemes;
+      btn.hidden = !hasAlternateThemes;
+      btn.title = hasAlternateThemes ? 'Document default theme' : 'Single-theme document (no alternate CSS themes declared)';
     } else {
       const ok = supportedSet.has(id);
       btn.disabled = !ok;
+      btn.hidden = !ok;
       btn.title = ok
         ? 'Preview ' + id + ' theme in memory'
         : 'Not declared in this page\\'s CSS (add [data-theme="' + id + '"]' + (id === 'dark' ? ' or prefers-color-scheme: dark' : id === 'high-contrast' ? ' or prefers-contrast: more' : '') + ')';
