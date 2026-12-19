@@ -1,3 +1,10 @@
+## [17.6.0](https://github.com/maggnus/agentic-plugins/compare/v17.5.0...v17.6.0) (2026-12-19)
+
+### Features
+
+* **craft-design:** add mobile-scroll-bloat, excessive-section-gap, and duplicate-viewport-cta checks from 1:1 blind audit ([3b67a77](https://github.com/maggnus/agentic-plugins/commit/3b67a7709047bbc6e6ef902e14e346cd1b9361cc))
+* **craft-design:** hide unused preview theme controls, validate modular CSS undefined tokens, and add domain-cliche diversity check ([fb1827f](https://github.com/maggnus/agentic-plugins/commit/fb1827fdf4dbd8dea9b41bbff68c24df946246a3))
+
 ## [17.5.0](https://github.com/maggnus/agentic-plugins/compare/v17.4.0...v17.5.0) (2026-12-19)
 
 ### Features
