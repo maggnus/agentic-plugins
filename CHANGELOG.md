@@ -1,3 +1,22 @@
+## [17.5.0](https://github.com/maggnus/agentic-plugins/compare/v17.4.0...v17.5.0) (2026-12-19)
+
+### Features
+
+* **craft-design:** add export.mjs (DS package, PDF, Hi-DPI PNG, HTML bundle), ds-json, CVD audit, preview v2, and batch verify ([26b683d](https://github.com/maggnus/agentic-plugins/commit/26b683ded1e85cd2f6d184d2e22a8d119b87ccab))
+* **craft-design:** add focus/void/column craft detectors and honest preview theme switching ([2f7e2b2](https://github.com/maggnus/agentic-plugins/commit/2f7e2b212a124aecb1386124ed54af7a65046cbb))
+* **craft-design:** add high-contrast AAA checks, dark-first light verification, and reduced-motion emulation ([1bb776e](https://github.com/maggnus/agentic-plugins/commit/1bb776e4d042db47a7d6b4a4703587fdba37328c))
+* **craft-design:** add offline Google Fonts registry/validator, diagram recipes, print/media hygiene, and refine hand-edit preservation ([6051142](https://github.com/maggnus/agentic-plugins/commit/6051142d168e5f0d1693336612e57daf885648d2))
+* **craft-design:** design-system behavioral craft, high-contrast tier, and animation-safe verification ([c32637d](https://github.com/maggnus/agentic-plugins/commit/c32637d058ae4e1663ed48ebbc372b3e105beab6))
+* **craft-design:** detect tab-layout-shift on tablists and paired stages ([fa36989](https://github.com/maggnus/agentic-plugins/commit/fa369890d8c2596ab4a8902d33c62507850c27b7))
+* **craft-design:** regime-aware token verification, anti-wireframe advisories, lean guide packets, positive craft depth, and modular html-bundle --inline ([aa05503](https://github.com/maggnus/agentic-plugins/commit/aa0550321e18e46f78a97bc38e47db7f67b5e88e))
+* **craft-design:** spatial archetypes, webfont HTTP/script checks, and cleaner strip flagging ([65ad9f2](https://github.com/maggnus/agentic-plugins/commit/65ad9f2336093f351fa20deda7c37b0bb1ea00c4))
+* **craft-design:** studio-grade craft core, lean packet delivery, and Antigravity runtime hardening ([f6201d1](https://github.com/maggnus/agentic-plugins/commit/f6201d19336fe8ea076f8d631710767426fdc076))
+
+### Bug Fixes
+
+* **craft-design:** pair overlay -ink tokens in contrast audit and support single-artboard PNG target in export.mjs ([0076267](https://github.com/maggnus/agentic-plugins/commit/00762674bf3fda6d761333bf548ba10167626f92))
+* **craft-design:** strip hardcoded CSS presets and domain priming from charter, directions, visual-concepts, and frontend-design ([6c79654](https://github.com/maggnus/agentic-plugins/commit/6c79654f32da22460c68f0d598014e2fac6b8e96))
+
 ## [17.4.0](https://github.com/maggnus/agentic-plugins/compare/v17.3.0...v17.4.0) (2026-12-18)
 
 ### Features
