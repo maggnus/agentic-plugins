@@ -274,8 +274,9 @@ function parseVerifyContext(argv) {
   const scenarioVal = firstFlagValue(inspectArgs, '--scenario');
   const resolvedContract = contractVal ? resolve(contractVal) : null;
   const resolvedScenario = scenarioVal ? resolve(scenarioVal) : null;
-  // B12: Canonical profile covering every verification/render parameter and content hashes of scenario/contract/resolutions.
+  // B12 + B15: Canonical profile covering EVERY BOOL_FLAGS & VALUE_FLAGS option plus suffix and content hashes of scenario/contract/resolutions.
   const verifyProfile = {
+    suffix: suffix || null,
     widths: widthList,
     height: firstFlagValue(inspectArgs, '--height'),
     wait: firstFlagValue(inspectArgs, '--wait'),
@@ -286,6 +287,9 @@ function parseVerifyContext(argv) {
     fit: inspectArgs.includes('--fit'),
     at: firstFlagValue(inspectArgs, '--at'),
     full: inspectArgs.includes('--full') || (!inspectArgs.includes('--fit') && !inspectArgs.includes('--at')),
+    strips: inspectArgs.includes('--strips'),
+    stripsNearClick: inspectArgs.includes('--strips-near-click'),
+    inspect: inspectArgs.includes('--inspect'),
     projectCss: Boolean(projectCss),
     clicks: collectFlagValues(inspectArgs, '--click'),
     contract: resolvedContract,

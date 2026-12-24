@@ -13,7 +13,7 @@
 // and writes one theme: a :root registry plus a dark scope. Lost or invalid
 // values are errors (exit 2, nothing written), never silent.
 
-import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync, mkdirSync, readdirSync, renameSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync, mkdirSync, readdirSync, renameSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1024,34 +1024,51 @@ function hasDynamicJsCustomPropAccess(js) {
   return false;
 }
 
-// B11: Deterministic directory manifest of all non-hidden files inside the artifact directory
-// (excluding hidden entries such as .craft-verification/.craft-guide*, node_modules, __pycache__,
-// and HTML/CSS files already hashed in normalized form). Fail-closed if limits are exceeded.
+// B11 + B14: Deterministic directory manifest of the artifact directory (excluding only
+// .craft-verification, .craft-guide*, node_modules, __pycache__, .git, .DS_Store, and already-hashed
+// normalized HTML/CSS files). Tracks hidden asset directories (e.g. .assets/), symlink presence & targets
+// (e.g. img -> assets) with cycle-safe ancestor tracking, and fail-closed limits.
 const VISUAL_MANIFEST_MAX_FILES = 2000;
 const VISUAL_MANIFEST_MAX_FILE_BYTES = 50 * 1024 * 1024;
+const isIgnoredManifestEntry = name =>
+  name === '.craft-verification' ||
+  name.startsWith('.craft-guide') ||
+  name === 'node_modules' ||
+  name === '__pycache__' ||
+  name === '.git' ||
+  name === '.DS_Store';
+
 function hashArtifactDirectoryManifest(baseDir, skipRealPaths) {
   const entries = [];
-  const visitedDirs = new Set();
   let fileCount = 0;
   let overflow = false;
-  const walk = (dir) => {
+  const walk = (dir, ancestorRealDirs) => {
     if (overflow) return;
     let realDir;
     try { realDir = realpathSync(dir); } catch { entries.push(`dir:${relative(baseDir, dir).split(sep).join('/')}:unreadable`); return; }
-    if (visitedDirs.has(realDir)) return;
-    visitedDirs.add(realDir);
+    if (ancestorRealDirs.has(realDir)) {
+      entries.push(`dir-cycle:${relative(baseDir, dir).split(sep).join('/')}`);
+      return;
+    }
+    const nextAncestors = new Set(ancestorRealDirs);
+    nextAncestors.add(realDir);
     let list;
     try { list = readdirSync(dir, { withFileTypes: true }); } catch { entries.push(`dir:${relative(baseDir, dir).split(sep).join('/')}:unreadable`); return; }
     list.sort((a, b) => a.name.localeCompare(b.name));
     for (const item of list) {
       if (overflow) return;
-      if (item.name.startsWith('.') || item.name === 'node_modules' || item.name === '__pycache__') continue;
+      if (isIgnoredManifestEntry(item.name)) continue;
       const full = join(dir, item.name);
       const rel = relative(baseDir, full).split(sep).join('/');
       let lst;
       try { lst = lstatSync(full); } catch { entries.push(`asset:${rel}:missing`); continue; }
+      if (lst.isSymbolicLink()) {
+        let linkTarget = 'unreadable';
+        try { linkTarget = readlinkSync(full); } catch {}
+        entries.push(`symlink:${rel}->${linkTarget}`);
+      }
       if (lst.isDirectory()) {
-        walk(full);
+        walk(full, nextAncestors);
         continue;
       }
       let realPath, st;
@@ -1063,14 +1080,14 @@ function hashArtifactDirectoryManifest(baseDir, skipRealPaths) {
         continue;
       }
       if (st.isDirectory()) {
-        walk(full);
+        walk(full, nextAncestors);
         continue;
       }
       if (!st.isFile()) {
         entries.push(`asset:${rel}:non-file`);
         continue;
       }
-      if (skipRealPaths.has(realPath)) continue;
+      if (skipRealPaths.has(realPath) && !lst.isSymbolicLink()) continue;
       fileCount++;
       if (fileCount > VISUAL_MANIFEST_MAX_FILES || st.size > VISUAL_MANIFEST_MAX_FILE_BYTES) {
         overflow = true;
@@ -1079,9 +1096,80 @@ function hashArtifactDirectoryManifest(baseDir, skipRealPaths) {
       entries.push(`asset:${rel}:${createHash('sha256').update(readFileSync(realPath)).digest('hex')}`);
     }
   };
-  walk(baseDir);
+  walk(baseDir, new Set());
   if (overflow) return [`manifest-overflow:${randomUUID()}`];
   return entries.sort();
+}
+
+// B14: Also hash explicit local asset references in HTML/CSS (including symlinks or paths outside baseDir,
+// such as ../shared/* or .assets/*) so deleting/retargeting a symlink or parent asset always invalidates visualDigest.
+function hashExplicitLocalRefs(html, cssEntries, baseDir, projectRoot) {
+  const isLocalRef = raw => {
+    const v = String(raw || '').trim();
+    if (!v || v.startsWith('#')) return false;
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(v)) return false;
+    return true;
+  };
+  const refsToCheck = [];
+  const cleanHtml = html.replace(/<!--[\s\S]*?-->/g, '');
+  for (const m of cleanHtml.matchAll(/<(?:img|source|video|audio|embed|object|image|use)\b([^>]*?)>/gi)) {
+    const attrs = m[1];
+    for (const am of attrs.matchAll(/\b(?:src|poster|data|href|xlink:href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi)) {
+      const val = am[1] ?? am[2] ?? am[3] ?? '';
+      if (isLocalRef(val)) refsToCheck.push({ fromDir: baseDir, raw: val });
+    }
+    const ss = attrs.match(/\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    if (ss) {
+      for (const part of (ss[1] ?? ss[2] ?? '').split(',')) {
+        const urlPart = part.trim().split(/\s+/)[0];
+        if (isLocalRef(urlPart)) refsToCheck.push({ fromDir: baseDir, raw: urlPart });
+      }
+    }
+  }
+  const collectCssUrls = (cssText, fromDir) => {
+    const stripped = maskCss(cssText);
+    for (const m of stripped.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/gi)) {
+      const val = m[1] ?? m[2] ?? m[3] ?? '';
+      if (isLocalRef(val)) refsToCheck.push({ fromDir, raw: val });
+    }
+  };
+  const parts = htmlParts(html);
+  for (const st of parts.styles) collectCssUrls(st.css, baseDir);
+  for (const inl of parts.inline) collectCssUrls(inl.value, baseDir);
+  for (const c of cssEntries) collectCssUrls(c.content, dirname(c.path));
+
+  const out = new Map();
+  const rootPrefix = projectRoot.endsWith(sep) ? projectRoot : projectRoot + sep;
+  for (const item of refsToCheck) {
+    const clean = item.raw.trim().split(/[?#]/)[0];
+    let decoded;
+    try { decoded = decodeURIComponent(clean); } catch { continue; }
+    if (!decoded || decoded.includes('\0')) continue;
+    const candidate = resolve(item.fromDir, decoded);
+    const key = relative(baseDir, candidate).split(sep).join('/');
+    if (out.has(key)) continue;
+    let linkNote = '';
+    try {
+      const lst = lstatSync(candidate);
+      if (lst.isSymbolicLink()) linkNote = `->${readlinkSync(candidate)}|`;
+    } catch {}
+    try {
+      const real = realpathSync(candidate);
+      if (real !== projectRoot && !real.startsWith(rootPrefix)) {
+        out.set(key, `${linkNote}outside`);
+        continue;
+      }
+      const st = statSync(real);
+      if (!st.isFile()) {
+        out.set(key, `${linkNote}non-file`);
+        continue;
+      }
+      out.set(key, `${linkNote}present:${createHash('sha256').update(readFileSync(real)).digest('hex')}`);
+    } catch {
+      out.set(key, `${linkNote}missing`);
+    }
+  }
+  return [...out.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `ref:${k}:${v}`);
 }
 
 // Compute a map of every declared custom property `--name` -> SHA-256 of its normalized declaration list
@@ -1226,6 +1314,7 @@ export function computeVisualDigest(sourceFile, { projectCss = false } = {}) {
   for (const c of cssEntries) {
     try { skipRealPaths.add(realpathSync(c.path)); } catch {}
   }
+  hashParts.push(...hashExplicitLocalRefs(html, cssEntries, assets.baseDir, assets.projectRoot));
   hashParts.push(...hashArtifactDirectoryManifest(assets.baseDir, skipRealPaths));
   return createHash('sha256').update(hashParts.join('\n'), 'utf8').digest('hex');
 }

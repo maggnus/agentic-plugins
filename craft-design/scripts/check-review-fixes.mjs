@@ -1908,6 +1908,81 @@ try {
           const b13Restored = await runSimple(b13Page, b13State, ['--only', 'tokens', '--width', '1440', '--wait', '0']);
           assert.equal(b13Restored.status, 0);
           assert.equal(b13Restored.data.incrementalConfirmed, true, 'B13(c): intact original frame-1440-s1.png confirms incrementally');
+
+          // B14(a): deleting .assets/hall.png inside a hidden asset directory invalidates visualDigest -> incrementalConfirmed=false.
+          const b14HidDir = join(work, 'b14-hidden-assets');
+          mkdirSync(join(b14HidDir, '.assets'), { recursive: true });
+          const b14HidState = join(b14HidDir, '.craft-guide.json');
+          writeFileSync(b14HidState, readFileSync(state, 'utf8'));
+          const b14HidImg = join(b14HidDir, '.assets/hall.png');
+          writeFileSync(b14HidImg, tinyPng);
+          const b14HidPage = join(b14HidDir, 'index.html');
+          const mkB14Html = (imgSrc, unused = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>/* tokens:start */
+            :root { --bg: #faf9f6; --fg: #14171a; --accent: #1d4ed8; --font-body: Arial, sans-serif; --text-base: 16px;${unused ? ' ' + unused : ''} }
+            /* tokens:end */
+            body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-base)}h1{color:var(--accent)}</style></head>
+            <body><main><h1>Hall</h1><img src="${imgSrc}" width="80" height="80" alt="Hall"></main></body></html>`;
+          writeFileSync(b14HidPage, mkB14Html('.assets/hall.png', '--unused-b14a: #555555;'));
+          const vdB14HidBefore = computeVisualDigest(b14HidPage);
+          const b14HidFull = await runSimple(b14HidPage, b14HidState, ['--stage', 'full', '--width', '1440', '--wait', '0']);
+          assert.equal(b14HidFull.data.counts.renderErrors, 0);
+          writeFileSync(b14HidPage, mkB14Html('.assets/hall.png', ''));
+          rmSync(b14HidImg);
+          assert.notEqual(computeVisualDigest(b14HidPage), vdB14HidBefore, 'B14(a): deleting .assets/hall.png changes visualDigest');
+          const b14HidInc = await runSimple(b14HidPage, b14HidState, ['--only', 'tokens', '--width', '1440', '--wait', '0']);
+          assert.equal(b14HidInc.status, 0);
+          assert.equal(b14HidInc.data.incrementalConfirmed, false, 'B14(a): deleted .assets/hall.png blocks incrementalConfirmed');
+
+          // B14(b): deleting directory symlink img -> assets (while assets/hall.png stays intact) invalidates visualDigest -> incrementalConfirmed=false.
+          const b14SymDir = join(work, 'b14-symlink-dir');
+          mkdirSync(join(b14SymDir, 'assets'), { recursive: true });
+          const b14SymState = join(b14SymDir, '.craft-guide.json');
+          writeFileSync(b14SymState, readFileSync(state, 'utf8'));
+          writeFileSync(join(b14SymDir, 'assets/hall.png'), tinyPng);
+          const b14ImgLink = join(b14SymDir, 'img');
+          symlinkSync('assets', b14ImgLink);
+          const b14SymPage = join(b14SymDir, 'index.html');
+          writeFileSync(b14SymPage, mkB14Html('img/hall.png', '--unused-b14b: #555555;'));
+          const vdB14SymBefore = computeVisualDigest(b14SymPage);
+          const b14SymFull = await runSimple(b14SymPage, b14SymState, ['--stage', 'full', '--width', '1440', '--wait', '0']);
+          assert.equal(b14SymFull.data.counts.renderErrors, 0);
+          writeFileSync(b14SymPage, mkB14Html('img/hall.png', ''));
+          rmSync(b14ImgLink);
+          assert.notEqual(computeVisualDigest(b14SymPage), vdB14SymBefore, 'B14(b): deleting symlink img -> assets changes visualDigest');
+          const b14SymInc = await runSimple(b14SymPage, b14SymState, ['--only', 'tokens', '--width', '1440', '--wait', '0']);
+          assert.equal(b14SymInc.status, 0);
+          assert.equal(b14SymInc.data.incrementalConfirmed, false, 'B14(b): deleted img -> assets symlink blocks incrementalConfirmed');
+
+          // B15: full run with --click '#tap' --strips-near-click must NOT be reused by --only tokens --click '#tap' (without --strips-near-click).
+          const b15Dir = join(work, 'b15-flags');
+          mkdirSync(b15Dir, { recursive: true });
+          const b15State = join(b15Dir, '.craft-guide.json');
+          writeFileSync(b15State, readFileSync(state, 'utf8'));
+          const b15Page = join(b15Dir, 'index.html');
+          const mkB15Html = unused => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>/* tokens:start */
+            :root { --bg: #faf9f6; --fg: #14171a; --surface: #ffffff; --accent: #1d4ed8; --font-body: Arial, sans-serif; --text-base: 16px; --text-hero: 36px;${unused ? ' ' + unused : ''} }
+            /* tokens:end */
+            *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-base);line-height:1.5}
+            section{min-height:920px;padding:32px;background:var(--surface);border-bottom:1px solid var(--fg)}
+            h1{color:var(--accent);font-size:var(--text-hero);margin:0 0 12px}
+            button{min-height:44px;padding:8px 18px;background:var(--accent);color:var(--surface);border:0}</style></head>
+            <body><main>
+              <section><h1>Act 1</h1><p>Top band.</p></section>
+              <section><h2>Act 2</h2><button id="tap" type="button">Reveal</button><p id="msg" hidden>Shown</p></section>
+              <section><h2>Act 3</h2><p>Lower band.</p></section>
+              <section><h2>Act 4</h2><p>Closing band.</p></section>
+            </main><script>document.getElementById('tap').onclick=()=>{document.getElementById('msg').hidden=false;};</script></body></html>`;
+          writeFileSync(b15Page, mkB15Html('--unused-b15: #777777;'));
+          const b15Full = await runSimple(b15Page, b15State, ['--stage', 'full', '--width', '1440', '--wait', '0', '--click', '#tap', '--strips-near-click']);
+          assert.equal(b15Full.data.counts.renderErrors, 0);
+          assert.equal(b15Full.data.counts.unresolvedReviews, 0);
+          writeFileSync(b15Page, mkB15Html(''));
+          const b15Mismatch = await runSimple(b15Page, b15State, ['--only', 'tokens', '--width', '1440', '--wait', '0', '--click', '#tap']);
+          assert.equal(b15Mismatch.status, 0);
+          assert.equal(b15Mismatch.data.incrementalConfirmed, false, 'B15: dropping --strips-near-click prevents reusing partial-strip full run');
+          const b15Exact = await runSimple(b15Page, b15State, ['--only', 'tokens', '--width', '1440', '--wait', '0', '--click', '#tap', '--strips-near-click']);
+          assert.equal(b15Exact.status, 0);
+          assert.equal(b15Exact.data.incrementalConfirmed, true, 'B15: exact matching --click #tap --strips-near-click confirms incrementally');
         }
       }
 
