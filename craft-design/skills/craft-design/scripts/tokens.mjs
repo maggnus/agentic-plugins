@@ -1087,7 +1087,7 @@ function hashArtifactDirectoryManifest(baseDir, skipRealPaths) {
         entries.push(`asset:${rel}:non-file`);
         continue;
       }
-      if (skipRealPaths.has(realPath) && !lst.isSymbolicLink()) continue;
+      if (skipRealPaths.has(realPath)) continue;
       fileCount++;
       if (fileCount > VISUAL_MANIFEST_MAX_FILES || st.size > VISUAL_MANIFEST_MAX_FILE_BYTES) {
         overflow = true;
@@ -1136,7 +1136,7 @@ function hashExplicitLocalRefs(html, cssEntries, baseDir, projectRoot) {
   const parts = htmlParts(html);
   for (const st of parts.styles) collectCssUrls(st.css, baseDir);
   for (const inl of parts.inline) collectCssUrls(inl.value, baseDir);
-  for (const c of cssEntries) collectCssUrls(c.content, dirname(c.path));
+  for (const c of cssEntries) collectCssUrls(c.content, dirname(c.logicalPath || c.path));
 
   const out = new Map();
   const rootPrefix = projectRoot.endsWith(sep) ? projectRoot : projectRoot + sep;
@@ -1215,6 +1215,7 @@ export function computeVisualDigest(sourceFile, { projectCss = false } = {}) {
   const cssEntries = assets.cssFiles.map(f => ({
     relPath: f.relPath,
     path: f.path,
+    logicalPath: f.logicalPath,
     content: f.content,
     decls: declarations(f.content, 0),
   }));
@@ -1291,6 +1292,7 @@ export function computeVisualDigest(sourceFile, { projectCss = false } = {}) {
   const hashParts = [
     `html:${createHash('sha256').update(normHtml, 'utf8').digest('hex')}`,
   ];
+  const normalizedCssEntries = [];
   const seenCss = new Set();
   for (const c of [...cssEntries].sort((a, b) => a.relPath.localeCompare(b.relPath))) {
     if (seenCss.has(c.relPath)) continue;
@@ -1301,6 +1303,7 @@ export function computeVisualDigest(sourceFile, { projectCss = false } = {}) {
           .filter(d => d.prop.startsWith('--') && !usedNames.has(d.prop))
           .map(d => [d.rawStart, d.rawEnd]);
     const normCss = normalizeVisualCss(c.content, unusedRanges);
+    normalizedCssEntries.push({ path: c.path, logicalPath: c.logicalPath, content: normCss });
     hashParts.push(`css:${c.relPath}:${createHash('sha256').update(normCss, 'utf8').digest('hex')}`);
   }
   const seenJs = new Set();
@@ -1314,7 +1317,7 @@ export function computeVisualDigest(sourceFile, { projectCss = false } = {}) {
   for (const c of cssEntries) {
     try { skipRealPaths.add(realpathSync(c.path)); } catch {}
   }
-  hashParts.push(...hashExplicitLocalRefs(html, cssEntries, assets.baseDir, assets.projectRoot));
+  hashParts.push(...hashExplicitLocalRefs(normHtml, normalizedCssEntries, assets.baseDir, assets.projectRoot));
   hashParts.push(...hashArtifactDirectoryManifest(assets.baseDir, skipRealPaths));
   return createHash('sha256').update(hashParts.join('\n'), 'utf8').digest('hex');
 }

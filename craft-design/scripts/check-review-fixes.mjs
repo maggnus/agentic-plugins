@@ -1983,6 +1983,66 @@ try {
           const b15Exact = await runSimple(b15Page, b15State, ['--only', 'tokens', '--width', '1440', '--wait', '0', '--click', '#tap', '--strips-near-click']);
           assert.equal(b15Exact.status, 0);
           assert.equal(b15Exact.data.incrementalConfirmed, true, 'B15: exact matching --click #tap --strips-near-click confirms incrementally');
+
+          // B16(a): deleting an unused custom property containing url("img/hall.png") while img/hall.png stays on disk -> incrementalConfirmed=true.
+          const b16UrlDir = join(work, 'b16-unused-url-token');
+          mkdirSync(join(b16UrlDir, 'img'), { recursive: true });
+          const b16UrlState = join(b16UrlDir, '.craft-guide.json');
+          writeFileSync(b16UrlState, readFileSync(state, 'utf8'));
+          const b16UrlImg = join(b16UrlDir, 'img/hall.png');
+          writeFileSync(b16UrlImg, tinyPng);
+          const b16UrlPage = join(b16UrlDir, 'index.html');
+          const mkB16UrlHtml = (unused = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>/* tokens:start */
+            :root { --bg: #faf9f6; --fg: #14171a; --accent: #1d4ed8; --font-body: Arial, sans-serif; --text-base: 16px;${unused ? ' ' + unused : ''} }
+            /* tokens:end */
+            body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-base)}h1{color:var(--accent)}</style></head>
+            <body><main><h1>Hall</h1><p>Quiet reading room.</p></main></body></html>`;
+          writeFileSync(b16UrlPage, mkB16UrlHtml('--hero-image: url("img/hall.png");'));
+          const vdB16UrlBefore = computeVisualDigest(b16UrlPage);
+          const b16UrlFull = await runSimple(b16UrlPage, b16UrlState, ['--stage', 'full', '--width', '1440', '--wait', '0']);
+          assert.equal(b16UrlFull.data.counts.renderErrors, 0);
+          assert.equal(b16UrlFull.data.counts.unresolvedReviews, 0);
+          writeFileSync(b16UrlPage, mkB16UrlHtml(''));
+          assert.equal(computeVisualDigest(b16UrlPage), vdB16UrlBefore, 'B16(a): deleting unused --hero-image: url("img/hall.png") keeps visualDigest identical when img/hall.png stays intact');
+          const b16UrlInc = await runSimple(b16UrlPage, b16UrlState, ['--only', 'tokens', '--width', '1440', '--wait', '0']);
+          assert.equal(b16UrlInc.status, 0);
+          assert.equal(b16UrlInc.data.incrementalConfirmed, true, 'B16(a): deleting unused --hero-image: url("img/hall.png") confirms incrementally');
+          // Sanity: deleting img/hall.png itself still invalidates visualDigest -> incrementalConfirmed=false.
+          rmSync(b16UrlImg);
+          assert.notEqual(computeVisualDigest(b16UrlPage), vdB16UrlBefore, 'B16(a): deleting img/hall.png itself still changes visualDigest');
+          const b16UrlDeletedAsset = await runSimple(b16UrlPage, b16UrlState, ['--only', 'tokens', '--width', '1440', '--wait', '0']);
+          assert.equal(b16UrlDeletedAsset.status, 0);
+          assert.equal(b16UrlDeletedAsset.data.incrementalConfirmed, false, 'B16(a): deleting img/hall.png blocks incrementalConfirmed');
+
+          // B16(b): deleting an unused custom property inside a symlinked CSS file (tokens.css -> shared/tokens.css) -> incrementalConfirmed=true.
+          const b16SymDir = join(work, 'b16-symlink-css');
+          mkdirSync(join(b16SymDir, 'shared'), { recursive: true });
+          const b16SymState = join(b16SymDir, '.craft-guide.json');
+          writeFileSync(b16SymState, readFileSync(state, 'utf8'));
+          const b16SharedCss = join(b16SymDir, 'shared/tokens.css');
+          const b16TokensLink = join(b16SymDir, 'tokens.css');
+          const mkB16Css = (unused = '') => `/* tokens:start */\n:root { --bg: #faf9f6; --fg: #14171a; --accent: #1d4ed8; --font-body: Arial, sans-serif; --text-base: 16px;${unused ? ' ' + unused : ''} }\n/* tokens:end */\n`;
+          writeFileSync(b16SharedCss, mkB16Css('--dead: #849363;'));
+          symlinkSync('shared/tokens.css', b16TokensLink);
+          const b16SymPage = join(b16SymDir, 'index.html');
+          writeFileSync(b16SymPage, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="./tokens.css"><style>
+            body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-base)}h1{color:var(--accent)}</style></head>
+            <body><main><h1>Symlinked Tokens</h1><p>Shared stylesheet via symlink.</p></main></body></html>`);
+          const vdB16SymBefore = computeVisualDigest(b16SymPage);
+          const b16SymFull = await runSimple(b16SymPage, b16SymState, ['--stage', 'full', '--width', '1440', '--wait', '0']);
+          assert.equal(b16SymFull.data.counts.renderErrors, 0);
+          assert.equal(b16SymFull.data.counts.unresolvedReviews, 0);
+          writeFileSync(b16SharedCss, mkB16Css(''));
+          assert.equal(computeVisualDigest(b16SymPage), vdB16SymBefore, 'B16(b): deleting unused --dead in tokens.css -> shared/tokens.css keeps visualDigest identical');
+          const b16SymInc = await runSimple(b16SymPage, b16SymState, ['--only', 'tokens', '--width', '1440', '--wait', '0']);
+          assert.equal(b16SymInc.status, 0);
+          assert.equal(b16SymInc.data.incrementalConfirmed, true, 'B16(b): deleting unused --dead in symlinked tokens.css confirms incrementally');
+          // Sanity: editing a used token value or removing the symlink still blocks incrementalConfirmed.
+          writeFileSync(b16SharedCss, mkB16Css('').replace('#1d4ed8', '#b91c1c'));
+          assert.notEqual(computeVisualDigest(b16SymPage), vdB16SymBefore, 'B16(b): editing a used token in shared/tokens.css changes visualDigest');
+          const b16SymChanged = await runSimple(b16SymPage, b16SymState, ['--only', 'tokens', '--width', '1440', '--wait', '0']);
+          assert.equal(b16SymChanged.status, 0);
+          assert.equal(b16SymChanged.data.incrementalConfirmed, false, 'B16(b): editing a used token in symlinked tokens.css blocks incrementalConfirmed');
         }
       }
 
