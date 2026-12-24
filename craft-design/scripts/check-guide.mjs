@@ -265,6 +265,33 @@ assert.ok(!r.stdout.includes('USAGE.md'),'status omits absent USAGE.md for libra
   assert.match(pfD.stdout,/READY\./);
   assert.ok(Buffer.byteLength(pfD.stdout,'utf8')<=1800,'--packet-file 2-call READY emits compact stdout card');
   assert.ok(readFileSync(pfAckPacket,'utf8').includes('Editorial Landing'),'--packet-file 2-call READY writes full detail packet to .craft-guide-packet.md');
+  // B7(2): status on READY state after file-delivered detail packet MUST NOT delete .craft-guide-packet.md.
+  const pfStatus1=run('status','--state',pfAckState);
+  assert.equal(pfStatus1.status,0,pfStatus1.stderr);
+  assert.equal(existsSync(pfAckPacket),true,'B7: status on READY preserves delivered detail .craft-guide-packet.md');
+  assert.ok(readFileSync(pfAckPacket,'utf8').includes('Editorial Landing'),'B7: preserved .craft-guide-packet.md still holds full detail packet');
+  const pfStatus2=run('status','--state',pfAckState);
+  assert.equal(pfStatus2.status,0,pfStatus2.stderr);
+  assert.equal(existsSync(pfAckPacket),true,'B7: repeated status keeps delivered detail .craft-guide-packet.md intact');
+
+  // B7(1): If writing .craft-guide-packet.md fails during 2-call decide --ack-base, state MUST NOT commit phase='ready'.
+  const failDir=join(dir,'fast-ack-write-fail');mkdirSync(failDir,{recursive:true});
+  const failState=join(failDir,'.craft-guide.json');
+  const failPacket=packetFilePath(failState);
+  const failVictim=join(failDir,'victim.md');writeFileSync(failVictim,'intact\n');
+  const failB=run('begin','--state',failState,'--packet-file');
+  assert.equal(failB.status,0,failB.stderr);
+  const failRec=readFileSync(failPacket,'utf8').match(/Receipt: ([0-9a-f-]+)/)?.[1];
+  assert.ok(failRec);
+  rmSync(failPacket);
+  symlinkSync(failVictim,failPacket);
+  const failD=run('decide','--state',failState,'--ack-base',failRec,'--json',JSON.stringify(ackPlan));
+  assert.equal(failD.status,2,'B7: decide --ack-base fails closed with exit 2 when packet file write fails');
+  assert.match(failD.stderr,/symlink/i);
+  assert.equal(readFileSync(failVictim,'utf8'),'intact\n','B7: symlink target untouched');
+  const afterFailState=JSON.parse(readFileSync(failState,'utf8'));
+  assert.equal(afterFailState.phase,'reading','B7: state remains in reading (never premature ready) after packet write failure');
+  assert.throws(()=>requireReady(failState),/incomplete/,'B7: requireReady rejects failed 2-call decide');
  }
 
  // 2) cancel automatically removes .craft-guide-packet.md and rejects --packet-file.

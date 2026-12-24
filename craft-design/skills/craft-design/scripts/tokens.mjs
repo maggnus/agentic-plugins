@@ -14,7 +14,7 @@
 // values are errors (exit 2, nothing written), never silent.
 
 import { existsSync, readFileSync, realpathSync, writeFileSync, mkdirSync, readdirSync, renameSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -885,7 +885,7 @@ export function inspectHtml(html, options = {}) {
     return /^(?::root|:host|html)$/i.test(s)
       || /^(?:(?::root|html)\s*)?\[data-theme(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\]]+))?\]$/i.test(s);
   };
-  const CONTRAST_CHAPTER_SELECTOR = /(?:\.(?:on-dark|on-light|chapter-[a-z0-9_-]+|band-[a-z0-9_-]+)|\[data-theme(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\]]+))?\])(?=$|[\s>+~,:.[#)])/i;
+  const CONTRAST_CHAPTER_SELECTOR = /(?:\.(?:on-dark|on-light|chapter-(?:paper|light|dark|ink|night|muted|accent)|band-[a-z0-9_-]+)|\[data-theme(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\]]+))?\])(?=$|[\s>+~,:.[#)])/i;
   const CHAPTER_THEME_TOKEN_RE = /^--(?:bg|fg|surface|accent|muted|border|ink|paper|card)(?:-|$)/i;
   const isContrastChapterOverride = d => {
     if (!d.prop.startsWith('--')) return false;
@@ -1010,10 +1010,125 @@ function normalizeVisualCss(css, unusedRanges = []) {
   return out.replace(/;}/g, '}').trim();
 }
 
-// Compute a deterministic SHA-256 digest of everything visually meaningful in an artifact
-// (HTML markup, text, inline styles, scripts, local JS assets, and CSS with unused `--*` declarations omitted).
-// Deleting or cleaning up strictly unused custom properties preserves the exact same visualDigest;
-// any change to markup, copy, used tokens, CSS rules, or scripts changes visualDigest immediately.
+// Detect whether JS code accesses CSS custom properties dynamically (e.g. getPropertyValue('--' + k),
+// setProperty(`--tone-${id}`, v), or bare '--' string assembly) so computeVisualDigest stays strictly fail-closed.
+function hasDynamicJsCustomPropAccess(js) {
+  const noLineComments = js.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const m of noLineComments.matchAll(/\b(?:getPropertyValue|setProperty)\s*\(\s*([^,)\n]+)/g)) {
+    const arg = m[1].trim();
+    if (!/^(['"])--[a-zA-Z0-9_-]+\1$/.test(arg)) return true;
+  }
+  if (/(['"`])--(?:\1|\$\{)/.test(noLineComments)) return true;
+  if (/--[a-zA-Z0-9_-]*\$\{/.test(noLineComments)) return true;
+  if (/['"]--[a-zA-Z0-9_-]*['"]\s*\+/.test(noLineComments)) return true;
+  return false;
+}
+
+// Collect local asset references (images, fonts, SVG, media) from HTML and CSS and hash their presence/bytes
+// so deleting, renaming, or modifying a local asset always changes computeVisualDigest.
+function hashReferencedLocalMedia(html, cssEntries, baseDir, projectRoot) {
+  const isLocalRef = raw => {
+    const v = String(raw || '').trim();
+    if (!v || v.startsWith('#')) return false;
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(v)) return false;
+    return true;
+  };
+  const refsToCheck = [];
+  const cleanHtml = html.replace(/<!--[\s\S]*?-->/g, '');
+  for (const m of cleanHtml.matchAll(/<(?:img|source|video|audio|embed|object|image|use)\b([^>]*?)>/gi)) {
+    const attrs = m[1];
+    for (const am of attrs.matchAll(/\b(?:src|poster|data|href|xlink:href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi)) {
+      const val = am[1] ?? am[2] ?? am[3] ?? '';
+      if (isLocalRef(val)) refsToCheck.push({ fromDir: baseDir, raw: val });
+    }
+    const ss = attrs.match(/\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    if (ss) {
+      for (const part of (ss[1] ?? ss[2] ?? '').split(',')) {
+        const urlPart = part.trim().split(/\s+/)[0];
+        if (isLocalRef(urlPart)) refsToCheck.push({ fromDir: baseDir, raw: urlPart });
+      }
+    }
+  }
+  for (const m of cleanHtml.matchAll(/<link\b([^>]*?)>/gi)) {
+    const attrs = m[1];
+    const rel = (attrs.match(/\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i)?.slice(1).find(Boolean) ?? '').toLowerCase();
+    if (/\bstylesheet\b/.test(rel)) continue;
+    const href = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i)?.slice(1).find(Boolean) ?? '';
+    if (isLocalRef(href)) refsToCheck.push({ fromDir: baseDir, raw: href });
+  }
+  const collectCssUrls = (cssText, fromDir) => {
+    const stripped = maskCss(cssText);
+    for (const m of stripped.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/gi)) {
+      const val = m[1] ?? m[2] ?? m[3] ?? '';
+      if (isLocalRef(val)) refsToCheck.push({ fromDir, raw: val });
+    }
+  };
+  const parts = htmlParts(html);
+  for (const st of parts.styles) collectCssUrls(st.css, baseDir);
+  for (const inl of parts.inline) collectCssUrls(inl.value, baseDir);
+  for (const c of cssEntries) collectCssUrls(c.content, dirname(c.path));
+
+  const out = new Map();
+  const rootPrefix = projectRoot.endsWith(sep) ? projectRoot : projectRoot + sep;
+  for (const item of refsToCheck) {
+    const clean = item.raw.trim().split(/[?#]/)[0];
+    let decoded;
+    try { decoded = decodeURIComponent(clean); } catch { continue; }
+    if (!decoded || decoded.includes('\0')) continue;
+    const candidate = resolve(item.fromDir, decoded);
+    const key = relative(baseDir, candidate).split(sep).join('/');
+    if (out.has(key)) continue;
+    try {
+      const real = realpathSync(candidate);
+      if (real !== projectRoot && !real.startsWith(rootPrefix)) {
+        out.set(key, 'outside');
+        continue;
+      }
+      const st = statSync(real);
+      if (!st.isFile()) {
+        out.set(key, 'non-file');
+        continue;
+      }
+      out.set(key, 'present:' + createHash('sha256').update(readFileSync(real)).digest('hex'));
+    } catch {
+      out.set(key, 'missing');
+    }
+  }
+  return [...out.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `media:${k}:${v}`);
+}
+
+// Compute a map of every declared custom property `--name` -> SHA-256 of its normalized declaration list
+// across HTML <style> blocks and local CSS files. Used alongside computeVisualDigest so incremental
+// `--only tokens` confirms strictly deletions of unused tokens and NEVER silent edits to existing values.
+export function computeCustomPropDigestMap(sourceFile, { projectCss = false } = {}) {
+  const abs = resolve(sourceFile);
+  const html = readFileSync(abs, 'utf8');
+  const parts = htmlParts(html);
+  const assets = collectLocalAssets(abs, html, { projectCss });
+  const byProp = new Map();
+  const addDecls = (fileKey, decls) => {
+    for (const d of decls) {
+      if (!d.prop.startsWith('--')) continue;
+      const list = byProp.get(d.prop) ?? [];
+      list.push(`${fileKey}|${d.selector}|${uncomment(d.value).replace(/\s+/g, ' ').trim()}`);
+      byProp.set(d.prop, list);
+    }
+  };
+  for (const st of parts.styles) addDecls('html', declarations(st.css, st.start));
+  for (const inl of parts.inline) addDecls('inline', declarations(inl.value, inl.start, inl.selector, true));
+  for (const f of [...assets.cssFiles].sort((a, b) => a.relPath.localeCompare(b.relPath))) {
+    addDecls(`css:${f.relPath}`, declarations(f.content, 0));
+  }
+  const map = {};
+  for (const name of [...byProp.keys()].sort()) {
+    map[name] = createHash('sha256').update(byProp.get(name).join('\n'), 'utf8').digest('hex').slice(0, 16);
+  }
+  return map;
+}
+
+// Compute a deterministic, fail-closed SHA-256 digest of everything visually meaningful in an artifact
+// (HTML markup, text, inline styles, scripts, local JS assets, all referenced local media/fonts/images,
+// and CSS with strictly unused `--*` declarations omitted).
 export function computeVisualDigest(sourceFile, { projectCss = false } = {}) {
   const abs = resolve(sourceFile);
   const html = readFileSync(abs, 'utf8');
@@ -1024,40 +1139,58 @@ export function computeVisualDigest(sourceFile, { projectCss = false } = {}) {
   const inlineDecls = parts.inline.flatMap(s => declarations(s.value, s.start, s.selector, true).map(d => ({ ...d, start: s.start, svg: s.svg })));
   const cssEntries = assets.cssFiles.map(f => ({
     relPath: f.relPath,
+    path: f.path,
     content: f.content,
     decls: declarations(f.content, 0),
   }));
   const allDecls = [...htmlStyleDecls, ...inlineDecls, ...cssEntries.flatMap(c => c.decls)];
 
-  const usedNames = new Set();
-  for (const d of allDecls) {
-    if (!d.prop.startsWith('--')) {
-      for (const name of refs(d.value)) usedNames.add(name);
-    }
-  }
-  for (const a of parts.svgColors) {
-    for (const name of refs(a.value)) usedNames.add(name);
-  }
-  const allCssText = [
-    ...parts.styles.map(s => s.css),
-    ...cssEntries.map(c => c.content),
-  ].join('\n');
-  for (const m of allCssText.matchAll(/@property\s+(--[\w-]+)/gi)) {
-    usedNames.add(m[1]);
-  }
-  // Conservatively treat any `--name` token string present in inline <script> or linked .js as used.
   const allJsTexts = [
     ...parts.scripts,
     ...assets.jsFiles.map(j => readFileSync(j.path, 'utf8')),
   ];
-  for (const js of allJsTexts) {
-    for (const m of js.matchAll(/--[a-zA-Z][\w-]*/g)) usedNames.add(m[0]);
-  }
-  for (let prev = -1; prev !== usedNames.size;) {
-    prev = usedNames.size;
+  const disableStrip = allJsTexts.some(hasDynamicJsCustomPropAccess);
+
+  const usedNames = new Set();
+  if (disableStrip) {
+    for (const d of allDecls) if (d.prop.startsWith('--')) usedNames.add(d.prop);
+  } else {
     for (const d of allDecls) {
-      if (d.prop.startsWith('--') && usedNames.has(d.prop)) {
+      if (!d.prop.startsWith('--')) {
         for (const name of refs(d.value)) usedNames.add(name);
+      }
+      // Also preserve any `--name` referenced inside @container style(...) or selector/at-rule headers.
+      if (d.selector) {
+        for (const m of String(d.selector).matchAll(/--[a-zA-Z0-9_-]+/g)) usedNames.add(m[0]);
+      }
+    }
+    for (const a of parts.svgColors) {
+      for (const name of refs(a.value)) usedNames.add(name);
+    }
+    const allCssText = [
+      ...parts.styles.map(s => s.css),
+      ...cssEntries.map(c => c.content),
+    ].join('\n');
+    const maskedAllCss = maskCss(allCssText);
+    for (const m of maskedAllCss.matchAll(/@property\s+(--[\w-]+)/gi)) {
+      usedNames.add(m[1]);
+    }
+    for (const m of maskedAllCss.matchAll(/\bstyle\s*\(([^)]*)\)/gi)) {
+      for (const tm of m[1].matchAll(/--[a-zA-Z0-9_-]+/g)) usedNames.add(tm[0]);
+    }
+    for (const m of maskedAllCss.matchAll(/@container\b[^{]*/gi)) {
+      for (const tm of m[0].matchAll(/--[a-zA-Z0-9_-]+/g)) usedNames.add(tm[0]);
+    }
+    // Conservatively treat any `--name` token string present in inline <script> or linked .js as used.
+    for (const js of allJsTexts) {
+      for (const m of js.matchAll(/--[a-zA-Z][\w-]*/g)) usedNames.add(m[0]);
+    }
+    for (let prev = -1; prev !== usedNames.size;) {
+      prev = usedNames.size;
+      for (const d of allDecls) {
+        if (d.prop.startsWith('--') && usedNames.has(d.prop)) {
+          for (const name of refs(d.value)) usedNames.add(name);
+        }
       }
     }
   }
@@ -1070,9 +1203,11 @@ export function computeVisualDigest(sourceFile, { projectCss = false } = {}) {
     const stEnd = st.start + st.css.length;
     normHtml += html.slice(htmlPos, stStart);
     const stDecls = declarations(st.css, 0);
-    const unusedRanges = stDecls
-      .filter(d => d.prop.startsWith('--') && !usedNames.has(d.prop))
-      .map(d => [d.rawStart, d.rawEnd]);
+    const unusedRanges = disableStrip
+      ? []
+      : stDecls
+          .filter(d => d.prop.startsWith('--') && !usedNames.has(d.prop))
+          .map(d => [d.rawStart, d.rawEnd]);
     normHtml += normalizeVisualCss(st.css, unusedRanges);
     htmlPos = stEnd;
   }
@@ -1085,9 +1220,11 @@ export function computeVisualDigest(sourceFile, { projectCss = false } = {}) {
   for (const c of [...cssEntries].sort((a, b) => a.relPath.localeCompare(b.relPath))) {
     if (seenCss.has(c.relPath)) continue;
     seenCss.add(c.relPath);
-    const unusedRanges = c.decls
-      .filter(d => d.prop.startsWith('--') && !usedNames.has(d.prop))
-      .map(d => [d.rawStart, d.rawEnd]);
+    const unusedRanges = disableStrip
+      ? []
+      : c.decls
+          .filter(d => d.prop.startsWith('--') && !usedNames.has(d.prop))
+          .map(d => [d.rawStart, d.rawEnd]);
     const normCss = normalizeVisualCss(c.content, unusedRanges);
     hashParts.push(`css:${c.relPath}:${createHash('sha256').update(normCss, 'utf8').digest('hex')}`);
   }
@@ -1097,6 +1234,7 @@ export function computeVisualDigest(sourceFile, { projectCss = false } = {}) {
     seenJs.add(j.relPath);
     hashParts.push(`js:${j.relPath}:${createHash('sha256').update(readFileSync(j.path)).digest('hex')}`);
   }
+  hashParts.push(...hashReferencedLocalMedia(html, cssEntries, assets.baseDir, assets.projectRoot));
   return createHash('sha256').update(hashParts.join('\n'), 'utf8').digest('hex');
 }
 

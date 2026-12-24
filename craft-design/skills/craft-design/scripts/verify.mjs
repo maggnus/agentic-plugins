@@ -5,7 +5,7 @@ import { basename, extname, dirname, resolve, join, relative, sep } from 'node:p
 import { fileURLToPath } from 'node:url';
 import { requireReady } from './craft-guide.mjs';
 import { launchBrowser, sha256, exitClean, computeSourceDigest, collectLocalAssets } from './cdp.mjs';
-import { runTokensCheck, inspectHtml, computeVisualDigest } from './tokens.mjs';
+import { runTokensCheck, inspectHtml, computeVisualDigest, computeCustomPropDigestMap } from './tokens.mjs';
 import { parseShotArgs, runShot, renderOverviewSheet } from './shot.mjs';
 
 export const VERIFY_STDOUT_BUDGET_BYTES = 6500;
@@ -256,6 +256,33 @@ function parseVerifyContext(argv) {
   const initialDigest = computeSourceDigest(source, { projectCss });
   const before = initialDigest.sourceSha256;
   const visualDigest = computeVisualDigest(source, { projectCss });
+  const customPropDigests = computeCustomPropDigestMap(source, { projectCss });
+
+  const collectFlagValues = (list, flag) => {
+    const vals = [];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] === flag && list[i + 1] !== undefined) { vals.push(list[i + 1]); i++; }
+    }
+    return vals;
+  };
+  const firstFlagValue = (list, flag) => collectFlagValues(list, flag)[0] ?? null;
+  const contractVal = firstFlagValue(inspectArgs, '--contract');
+  const scenarioVal = firstFlagValue(inspectArgs, '--scenario');
+  const renderSpec = {
+    widths: widthList,
+    height: firstFlagValue(inspectArgs, '--height'),
+    mode: modeVal,
+    theme: explicitTheme ?? null,
+    highContrast: inspectArgs.includes('--high-contrast'),
+    reducedMotion: inspectArgs.includes('--reduced-motion'),
+    fit: inspectArgs.includes('--fit'),
+    at: firstFlagValue(inspectArgs, '--at'),
+    full: inspectArgs.includes('--full') || (!inspectArgs.includes('--fit') && !inspectArgs.includes('--at')),
+    projectCss: Boolean(projectCss),
+    clicks: collectFlagValues(inspectArgs, '--click'),
+    contract: contractVal ? resolve(contractVal) : null,
+    scenario: scenarioVal ? resolve(scenarioVal) : null,
+  };
 
   let resolutionsData = null, resolutionsError = null;
   if (resolutionsPath) {
@@ -270,7 +297,7 @@ function parseVerifyContext(argv) {
   return {
     args, statePath, state, regime, regimeArgs, source, suffix, targetSpec, stage, only, keepHistory, modeVal, modeArgs,
     widths, widthList, inspectArgs, projectCss, projectCssArgs, explicitTheme, themeArgs,
-    startedAtMs, baseKey, safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before, visualDigest,
+    startedAtMs, baseKey, safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before, visualDigest, customPropDigests, renderSpec,
     resolutionsPath, resolutionsData, resolutionsError,
   };
 }
@@ -968,8 +995,8 @@ function checkPlannedChapterDrift(guideState, compositionProfile, desktopWidth, 
 function findCleanFullRunForIncremental(ctx, guideState, visualDigest) {
   if (ctx.stage !== 'tokens-only' || !visualDigest || !existsSync(ctx.verifyRoot)) return null;
   const fullPrefix = `${ctx.baseKey}--`;
-  const wantFit = ctx.inspectArgs.includes('--fit');
-  const wantTheme = ctx.explicitTheme ?? null;
+  const wantSpecJson = JSON.stringify(ctx.renderSpec);
+  const curProps = ctx.customPropDigests ?? {};
   const candidates = [];
   for (const entry of readdirSync(ctx.verifyRoot, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
@@ -992,8 +1019,12 @@ function findCleanFullRunForIncremental(ctx, guideState, visualDigest) {
     if (prev.sourceUnchanged !== true) continue;
     if (prev.guideEdition !== guideState.edition) continue;
     if (!prev.visualDigest || prev.visualDigest !== visualDigest) continue;
-    if ((prev.explicitTheme ?? null) !== wantTheme) continue;
-    if (Boolean(prev.fitMode) !== wantFit) continue;
+    // B9: Require exact match of every rendering and verification option (widths, height, mode, theme, highContrast, reducedMotion, fit, at, full, projectCss, clicks, contract, scenario).
+    if (!prev.renderSpec || JSON.stringify(prev.renderSpec) !== wantSpecJson) continue;
+    // B8: Every surviving custom property must have the exact same value as in the clean full run (only deletions of unused `--*` declarations are allowed; never silent value edits or new tokens).
+    if (!prev.customPropDigests || typeof prev.customPropDigests !== 'object') continue;
+    const onlyUnusedDeleted = Object.entries(curProps).every(([name, digest]) => prev.customPropDigests[name] === digest);
+    if (!onlyUnusedDeleted) continue;
     if (prev.counts?.renderErrors !== 0 || prev.counts?.unresolvedReviews !== 0 || prev.counts?.checkFailures !== 0) continue;
     if (!Array.isArray(prev.frames) || !prev.frames.length) continue;
     const allWidthsCovered = ctx.widthList.every(w => {
@@ -1001,7 +1032,22 @@ function findCleanFullRunForIncremental(ctx, guideState, visualDigest) {
       return Boolean(fr && fr.errors === 0 && fr.screenshot && existsSync(fr.screenshot));
     });
     if (!allWidthsCovered) continue;
-    if (prev.overview && !existsSync(prev.overview)) continue;
+    // B9: Verify physical existence of EVERY recorded overview PNG, frame PNG, strip PNG, and frame JSON report.
+    const requiredFiles = [];
+    if (prev.overview) requiredFiles.push(prev.overview);
+    if (prev.overviewMobile) requiredFiles.push(prev.overviewMobile);
+    if (prev.overviews && typeof prev.overviews === 'object') {
+      for (const p of Object.values(prev.overviews)) if (typeof p === 'string' && p) requiredFiles.push(p);
+    }
+    for (const fr of [...prev.frames, ...(Array.isArray(prev.stateFrames) ? prev.stateFrames : [])]) {
+      if (fr.screenshot) requiredFiles.push(fr.screenshot);
+      if (fr.report) requiredFiles.push(fr.report);
+      if (fr.overview) requiredFiles.push(fr.overview);
+      for (const st of Array.isArray(fr.strips) ? fr.strips : []) {
+        if (st?.screenshot) requiredFiles.push(st.screenshot);
+      }
+    }
+    if (!requiredFiles.every(p => existsSync(p))) continue;
     return { summaryPath: cand.summaryPath, runDir: cand.runDir, prev };
   }
   return null;
@@ -1010,7 +1056,7 @@ function findCleanFullRunForIncremental(ctx, guideState, visualDigest) {
 function finalizeReport(ctx, state, { captureOutput = false } = {}) {
   const {
     args, statePath, state: guideState, source, targetSpec, stage, keepHistory, widthList,
-    safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before, visualDigest,
+    safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before, visualDigest, customPropDigests, renderSpec,
     resolutionsData, resolutionsError, projectCss,
   } = ctx;
   const {
@@ -1221,6 +1267,8 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
     source,
     sourceSha256: before,
     visualDigest,
+    customPropDigests,
+    renderSpec,
     explicitTheme: ctx.explicitTheme ?? null,
     fitMode: ctx.inspectArgs.includes('--fit'),
     ...(initialDigest.assetsSha256 ? { assetsSha256: initialDigest.assetsSha256 } : {}),

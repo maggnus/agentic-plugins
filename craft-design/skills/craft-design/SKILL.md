@@ -22,7 +22,7 @@ node <skill>/scripts/craft-guide.mjs begin --state <abs-artifact-dir>/.craft-gui
 
 Run guide calls standalone with the absolute skill path (no variables, `cd &&`, pipes, or redirects) and absolute `--state`/`--plan` paths. On guarded hosts (Claude Code, Codex with trusted `/hooks`, Antigravity), retry once verbatim in the same directory if unobserved; on hookless runtimes (OpenCode, Qwen, standalone CLI), pass `--no-guard`.
 
-**Default packet-file delivery (> 14 KB):** oversized packets write full rules (including `Receipt:`) to `.craft-guide-packet.md` beside the state file and print a compact card. Read `.craft-guide-packet.md`, then run the **2-call start** (`decide --state FILE --ack-base <receipt> --json ...`) or step via `next --state FILE --receipt TOKEN` (`--inline` forces full stdout). Use `status --state FILE` to resume.
+**Default packet-file delivery (> 14 KB):** oversized packets write full rules (including `Receipt:`) to `.craft-guide-packet.md` beside the state file and print a compact card. Read `.craft-guide-packet.md`, then run the **2-call start** (`decide --state FILE --ack-base <receipt> --json ...` — single-page detail `<= 28 KB` goes inline to `READY`; `> 28 KB` or `--packet-file` writes `.craft-guide-packet.md` and still reaches `READY`) or step via `next --state FILE --receipt TOKEN` (`--inline` forces full stdout). Use `status --state FILE` to resume.
 
 ## 2. Route, contract & design plan
 
@@ -33,7 +33,7 @@ node <skill>/scripts/craft-guide.mjs decide --state <abs>/.craft-guide.json --ac
 - **`regime`:** `editorial` (brands, venues, clubs, studios, launches — `tokens.mjs` keeps broken refs/fonts blocking; decorative CSS/shadows/gradients stay `advisory`), `instrument` (dashboards, tools, design systems — strict tokens), `publication` (essays, docs, reports, print).
 - **`visualPath`:** `reference` for supplied assets; `generated` for art-directed imagery (with generator + viewer); `direct` for monumental type, bespoke SVG, live interactive stages, fixed systems, `instrument`, or local edits.
 - **`visualContract`:** `library-system` (`DESIGN.md` + `tokens.css`), `custom-spec` (subject-grounded palette/type/geometry; `directions.md#<id>` optional), or `project-brand`.
-- **Lean delivery:** `anti-ai-slop.md` + `composition.md` (`editorial`) or `typography-hierarchy-editorial.md` (`publication`), entry craft rules, and `ENTRY.md` pack into 1 detail packet (`64 KB` page; `<= 14 KB` goes inline to `READY`). Extra craft docs (`color`, `typography`, `laws-of-ux`), split sections (`read --path skills/<id>/sections/ --pick 01,02`), and `<skill>/references/inspection.md` load on demand.
+- **Lean delivery:** `anti-ai-slop.md` + `composition.md` (`editorial`) or `typography-hierarchy-editorial.md` (`publication`), entry craft rules, and `ENTRY.md` pack into 1 detail packet (`64 KB` page; `<= 28 KB` inline on `decide --ack-base`, `<= 14 KB` on classic `decide`). Extra craft docs (`color`, `typography`, `laws-of-ux`), split sections (`read --path skills/<id>/sections/ --pick 01,02`), and `<skill>/references/inspection.md` load on demand.
 
 Before coding, write the **Two-Pass Design Plan** in `charter.md` (Pass 1: brief-specific plan + content policy; Pass 2: subject truth, anti-AI-slop, rejected skeletons).
 

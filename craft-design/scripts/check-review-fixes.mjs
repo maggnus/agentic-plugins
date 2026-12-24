@@ -851,6 +851,20 @@ try {
         const badDupChapRes = await runTokens(badDupChapHtml, { widths: [1440] });
         assert.equal(badDupChapRes.status, 1, 'genuine copied color literal still fails');
         assert.ok(badDupChapRes.data.findings.some(f => f.code === 'possible-duplicate' || f.code === 'literal'), 'genuine copied color literal caught');
+
+        // B10 regression: non-contrast `.chapter-*` classes such as `.chapter-title` MUST NOT be exempted as contrast chapters;
+        // shadowing `--fg: #12100e` on `.chapter-title` in linked styles.css must trigger possible-duplicate (exit 1).
+        const b10Dir = join(work, 'b10-chapter-title');
+        mkdirSync(b10Dir, { recursive: true });
+        writeFileSync(join(b10Dir, 'tokens.css'), `/* tokens:start */\n:root{--bg:#faf9f6;--fg:#111111;--accent:#1d4ed8;--font-body:sans-serif}\n/* tokens:end */\n`);
+        writeFileSync(join(b10Dir, 'styles.css'), `body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}
+          .chapter-title{--fg:#111111;color:var(--fg)}
+          a{color:var(--accent)}`);
+        const b10Html = join(b10Dir, 'index.html');
+        writeFileSync(b10Html, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="./tokens.css"><link rel="stylesheet" href="./styles.css"></head><body><main><h1 class="chapter-title">Heading</h1><p>Body</p><a href="#x">Link</a></main></body></html>`);
+        const b10Res = await runTokensCheck({ file: b10Html, widths: [1440], strict: true, json: true, logger: silentLogger }, sharedBrowser);
+        assert.equal(b10Res.exitCode, 1, 'B10: .chapter-title duplicating --fg: #111111 must fail with possible-duplicate: ' + JSON.stringify(b10Res.report.findings));
+        assert.ok(b10Res.report.findings.some(f => f.code === 'possible-duplicate' && f.message.includes('--fg')), 'B10: reports possible-duplicate on --fg for .chapter-title');
       }
 
       // B2: Broken overridden binding inside .on-dark must still fail with mutation-no-effect (exit 1).
@@ -1630,6 +1644,141 @@ try {
         const b6DirtyInc = await runB6(['--only', 'tokens']);
         assert.equal(b6DirtyInc.status, 0, 'B6 step 4: --only tokens exits 0 on tokens-only pass: ' + JSON.stringify(b6DirtyInc.data));
         assert.equal(b6DirtyInc.data.incrementalConfirmed, false, 'B6 step 4: dirty full render cannot incrementally confirm');
+
+        // B8 regression: incrementalConfirmed MUST be false when:
+        // (1) a referenced local image is deleted;
+        // (2) a token whose name is assembled dynamically in JS changes value;
+        // (3) a token referenced in `@container style(...)` changes value.
+        {
+          // B8(1): deleting a referenced local image invalidates visualDigest and blocks incrementalConfirmed.
+          const b8ImgDir = join(work, 'b8-img');
+          mkdirSync(join(b8ImgDir, 'img'), { recursive: true });
+          const b8ImgState = join(b8ImgDir, '.craft-guide.json');
+          writeFileSync(b8ImgState, readFileSync(state, 'utf8'));
+          const b8ImgFile = join(b8ImgDir, 'img/hero.svg');
+          writeFileSync(b8ImgFile, '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="#183a2c"/></svg>');
+          const b8ImgPage = join(b8ImgDir, 'index.html');
+          const mkImgHtml = unused => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>/* tokens:start */
+            :root { --bg: #faf9f6; --fg: #14171a; --accent: #1d4ed8; --font-body: Arial, sans-serif; --text-base: 16px;${unused ? ' ' + unused : ''} }
+            /* tokens:end */
+            body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-base)}h1{color:var(--accent)}</style></head>
+            <body><main><h1>Club</h1><img src="img/hero.svg" width="80" height="80" alt="Board"></main></body></html>`;
+          writeFileSync(b8ImgPage, mkImgHtml('--unused-tmp: #999999;'));
+          const vdWithImg = computeVisualDigest(b8ImgPage);
+          const runB8 = async (pagePath, stPath, extraArgs) => {
+            let raw = '';
+            const origLog = console.log;
+            console.log = v => { raw = String(v); };
+            try {
+              const status = await verify([pagePath, '--state', stPath, '--width', '1440', '--wait', '0', ...extraArgs]);
+              return { status, data: JSON.parse(raw) };
+            } finally { console.log = origLog; }
+          };
+          const b8Full1 = await runB8(b8ImgPage, b8ImgState, ['--stage', 'full']);
+          assert.equal(b8Full1.data.counts.renderErrors, 0);
+          assert.equal(b8Full1.data.counts.unresolvedReviews, 0);
+          writeFileSync(b8ImgPage, mkImgHtml(''));
+          rmSync(b8ImgFile);
+          assert.notEqual(computeVisualDigest(b8ImgPage), vdWithImg, 'B8(1): deleting local img/hero.svg changes visualDigest');
+          const b8ImgInc = await runB8(b8ImgPage, b8ImgState, ['--only', 'tokens']);
+          assert.equal(b8ImgInc.status, 0);
+          assert.equal(b8ImgInc.data.incrementalConfirmed, false, 'B8(1): deleted local image prevents incrementalConfirmed');
+
+          // B8(2): changing a token dynamically assembled in JS changes visualDigest and prevents incrementalConfirmed.
+          const b8JsDir = join(work, 'b8-js');
+          mkdirSync(b8JsDir, { recursive: true });
+          const b8JsState = join(b8JsDir, '.craft-guide.json');
+          writeFileSync(b8JsState, readFileSync(state, 'utf8'));
+          const b8JsPage = join(b8JsDir, 'index.html');
+          const mkJsHtml = (dynColor, unused = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>/* tokens:start */
+            :root { --bg: #faf9f6; --fg: #14171a; --accent: #1d4ed8; --tone-warm: ${dynColor}; --font-body: Arial, sans-serif; --text-base: 16px;${unused ? ' ' + unused : ''} }
+            /* tokens:end */
+            body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-base)}h1{color:var(--accent)}</style></head>
+            <body><main><h1>Dynamic JS</h1><p id="out">Ready</p></main>
+            <script>const k = 'warm'; const c = getComputedStyle(document.documentElement).getPropertyValue('--tone-' + k).trim(); document.getElementById('out').style.borderLeftColor = c;</script></body></html>`;
+          writeFileSync(b8JsPage, mkJsHtml('#b88d44', '--unused-js-extra: #333333;'));
+          const vdJsBefore = computeVisualDigest(b8JsPage);
+          const b8JsFull = await runB8(b8JsPage, b8JsState, ['--stage', 'full']);
+          assert.equal(b8JsFull.data.counts.renderErrors, 0);
+          writeFileSync(b8JsPage, mkJsHtml('#0f766e', ''));
+          assert.notEqual(computeVisualDigest(b8JsPage), vdJsBefore, 'B8(2): editing JS-assembled custom property changes visualDigest');
+          const b8JsInc = await runB8(b8JsPage, b8JsState, ['--only', 'tokens']);
+          assert.equal(b8JsInc.data.incrementalConfirmed, false, 'B8(2): JS-assembled token value edit prevents incrementalConfirmed');
+
+          // B8(3): changing a token referenced inside `@container style(...)` changes visualDigest and prevents incrementalConfirmed.
+          const b8ContDir = join(work, 'b8-container');
+          mkdirSync(b8ContDir, { recursive: true });
+          const b8ContState = join(b8ContDir, '.craft-guide.json');
+          writeFileSync(b8ContState, readFileSync(state, 'utf8'));
+          const b8ContPage = join(b8ContDir, 'index.html');
+          const mkContHtml = (modeVal, unused = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>/* tokens:start */
+            :root { --bg: #faf9f6; --fg: #14171a; --accent: #1d4ed8; --band-tone: ${modeVal}; --font-body: Arial, sans-serif; --text-base: 16px;${unused ? ' ' + unused : ''} }
+            /* tokens:end */
+            body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-base)}
+            .wrap{container-type:inline-size}@container style(--band-tone: warm){h1{color:var(--accent)}}</style></head>
+            <body><main class="wrap"><h1>Container Style Query</h1></main></body></html>`;
+          writeFileSync(b8ContPage, mkContHtml('warm', '--unused-cont-extra: #333333;'));
+          const vdContBefore = computeVisualDigest(b8ContPage);
+          const b8ContFull = await runB8(b8ContPage, b8ContState, ['--stage', 'full']);
+          assert.equal(b8ContFull.data.counts.renderErrors, 0);
+          writeFileSync(b8ContPage, mkContHtml('cool', ''));
+          assert.notEqual(computeVisualDigest(b8ContPage), vdContBefore, 'B8(3): editing @container style(--band-tone) token changes visualDigest');
+          const b8ContInc = await runB8(b8ContPage, b8ContState, ['--only', 'tokens']);
+          assert.equal(b8ContInc.data.incrementalConfirmed, false, 'B8(3): @container style() token edit prevents incrementalConfirmed');
+        }
+
+        // B9 regression: incrementalConfirmed MUST be false when:
+        // (1) render viewport height or any option differs (e.g., --height 844 vs --height 600);
+        // (2) any overview PNG or strip PNG from the prior full run was deleted from disk.
+        {
+          const b9Dir = join(work, 'b9-artifacts');
+          mkdirSync(b9Dir, { recursive: true });
+          const b9State = join(b9Dir, '.craft-guide.json');
+          writeFileSync(b9State, readFileSync(state, 'utf8'));
+          const b9Page = join(b9Dir, 'index.html');
+          const runB9 = async (extraArgs) => {
+            let raw = '';
+            const origLog = console.log;
+            console.log = v => { raw = String(v); };
+            try {
+              const status = await verify([b9Page, '--state', b9State, '--wait', '0', ...extraArgs]);
+              const data = JSON.parse(raw);
+              return { status, data, summary: JSON.parse(readFileSync(data.report, 'utf8')) };
+            } finally { console.log = origLog; }
+          };
+
+          // B9(1): height mismatch 390x844 vs 390x600.
+          writeFileSync(b9Page, makeB6Html({ extraUnused: '--unused-h: #999999;' }));
+          const b9FullH = await runB9(['--stage', 'full', '--width', '390', '--height', '844']);
+          assert.equal(b9FullH.data.counts.renderErrors, 0);
+          assert.equal(b9FullH.data.counts.unresolvedReviews, 0);
+          writeFileSync(b9Page, makeB6Html({ extraUnused: '' }));
+          const b9WrongHeight = await runB9(['--only', 'tokens', '--width', '390', '--height', '600']);
+          assert.equal(b9WrongHeight.status, 0);
+          assert.equal(b9WrongHeight.data.incrementalConfirmed, false, 'B9(1): --height 600 must NOT reuse 390x844 full run');
+          const b9RightHeight = await runB9(['--only', 'tokens', '--width', '390', '--height', '844']);
+          assert.equal(b9RightHeight.status, 0);
+          assert.equal(b9RightHeight.data.incrementalConfirmed, true, 'B9(1): exact matching --height 844 confirms incrementally');
+
+          // B9(2a): deleting a strip PNG invalidates incrementalConfirmed.
+          const firstStripPath = b9FullH.summary.frames[0]?.strips?.[1]?.screenshot ?? b9FullH.summary.frames[0]?.strips?.[0]?.screenshot;
+          assert.ok(firstStripPath && existsSync(firstStripPath), 'B9(2a): strip PNG exists before deletion');
+          rmSync(firstStripPath);
+          const b9MissingStrip = await runB9(['--only', 'tokens', '--width', '390', '--height', '844']);
+          assert.equal(b9MissingStrip.status, 0);
+          assert.equal(b9MissingStrip.data.incrementalConfirmed, false, 'B9(2a): deleted strip PNG prevents incrementalConfirmed');
+
+          // B9(2b): deleting an overview PNG invalidates incrementalConfirmed.
+          writeFileSync(b9Page, makeB6Html({ extraUnused: '--unused-ov: #777777;' }));
+          const b9FullOv = await runB9(['--stage', 'full', '--width', '1440']);
+          assert.equal(b9FullOv.data.counts.renderErrors, 0);
+          assert.ok(b9FullOv.data.overview && existsSync(b9FullOv.data.overview), 'B9(2b): overview PNG exists before deletion');
+          writeFileSync(b9Page, makeB6Html({ extraUnused: '' }));
+          rmSync(b9FullOv.data.overview);
+          const b9MissingOv = await runB9(['--only', 'tokens', '--width', '1440']);
+          assert.equal(b9MissingOv.status, 0);
+          assert.equal(b9MissingOv.data.incrementalConfirmed, false, 'B9(2b): deleted overview PNG prevents incrementalConfirmed');
+        }
       }
 
       // (b) --stage full: overview-1440.png, svg-colors -> advisory (non-blocking), planned-chapter-missing -> advisory (non-blocking).

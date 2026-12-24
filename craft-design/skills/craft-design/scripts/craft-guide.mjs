@@ -1251,12 +1251,18 @@ function runMain(argv) {
         return;
       }
       if (fastTwoCallFinalize) {
-        state.acknowledged = guide.pages.length;
-        state.pending = null;
-        state.phase = 'ready';
-        save(path, state);
-        const fullReadyText = `${detailPages[0].body}\n\n${readyOutput(state, path)}`;
+        const nextState = {
+          ...state,
+          acknowledged: guide.pages.length,
+          pending: null,
+          phase: 'ready',
+          detailPacketDelivered: true,
+        };
+        const fullReadyText = `${detailPages[0].body}\n\n${readyOutput(nextState, path)}`;
+        // B7: Write the detail packet file BEFORE committing phase='ready' to state so a write failure never leaves a premature READY state.
         const pFile = writePacketFile(path, fullReadyText);
+        Object.assign(state, nextState);
+        save(path, state);
         if (effectiveMode === 'inline') {
           console.log(`${packetNotice(pFile)}\n${fullReadyText}\n${packetNotice(pFile)}`);
         } else {
@@ -1341,7 +1347,8 @@ function runMain(argv) {
     removePacketFile(path);
     console.log('CANCELLED. No readiness claim; checks requiring READY remain unavailable.');
   } else {
-    removePacketFile(path);
+    // B7: Preserve .craft-guide-packet.md when it holds the delivered READY detail packet (fast 2-call file delivery).
+    if (!state.detailPacketDelivered) removePacketFile(path);
     console.log(readyOutput(state, path));
   }
 }
