@@ -13,7 +13,7 @@
 // and writes one theme: a :root registry plus a dark scope. Lost or invalid
 // values are errors (exit 2, nothing written), never silent.
 
-import { existsSync, readFileSync, realpathSync, writeFileSync, mkdirSync, readdirSync, renameSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync, mkdirSync, readdirSync, renameSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1024,77 +1024,64 @@ function hasDynamicJsCustomPropAccess(js) {
   return false;
 }
 
-// Collect local asset references (images, fonts, SVG, media) from HTML and CSS and hash their presence/bytes
-// so deleting, renaming, or modifying a local asset always changes computeVisualDigest.
-function hashReferencedLocalMedia(html, cssEntries, baseDir, projectRoot) {
-  const isLocalRef = raw => {
-    const v = String(raw || '').trim();
-    if (!v || v.startsWith('#')) return false;
-    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(v)) return false;
-    return true;
-  };
-  const refsToCheck = [];
-  const cleanHtml = html.replace(/<!--[\s\S]*?-->/g, '');
-  for (const m of cleanHtml.matchAll(/<(?:img|source|video|audio|embed|object|image|use)\b([^>]*?)>/gi)) {
-    const attrs = m[1];
-    for (const am of attrs.matchAll(/\b(?:src|poster|data|href|xlink:href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi)) {
-      const val = am[1] ?? am[2] ?? am[3] ?? '';
-      if (isLocalRef(val)) refsToCheck.push({ fromDir: baseDir, raw: val });
-    }
-    const ss = attrs.match(/\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
-    if (ss) {
-      for (const part of (ss[1] ?? ss[2] ?? '').split(',')) {
-        const urlPart = part.trim().split(/\s+/)[0];
-        if (isLocalRef(urlPart)) refsToCheck.push({ fromDir: baseDir, raw: urlPart });
-      }
-    }
-  }
-  for (const m of cleanHtml.matchAll(/<link\b([^>]*?)>/gi)) {
-    const attrs = m[1];
-    const rel = (attrs.match(/\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i)?.slice(1).find(Boolean) ?? '').toLowerCase();
-    if (/\bstylesheet\b/.test(rel)) continue;
-    const href = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i)?.slice(1).find(Boolean) ?? '';
-    if (isLocalRef(href)) refsToCheck.push({ fromDir: baseDir, raw: href });
-  }
-  const collectCssUrls = (cssText, fromDir) => {
-    const stripped = maskCss(cssText);
-    for (const m of stripped.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/gi)) {
-      const val = m[1] ?? m[2] ?? m[3] ?? '';
-      if (isLocalRef(val)) refsToCheck.push({ fromDir, raw: val });
-    }
-  };
-  const parts = htmlParts(html);
-  for (const st of parts.styles) collectCssUrls(st.css, baseDir);
-  for (const inl of parts.inline) collectCssUrls(inl.value, baseDir);
-  for (const c of cssEntries) collectCssUrls(c.content, dirname(c.path));
-
-  const out = new Map();
-  const rootPrefix = projectRoot.endsWith(sep) ? projectRoot : projectRoot + sep;
-  for (const item of refsToCheck) {
-    const clean = item.raw.trim().split(/[?#]/)[0];
-    let decoded;
-    try { decoded = decodeURIComponent(clean); } catch { continue; }
-    if (!decoded || decoded.includes('\0')) continue;
-    const candidate = resolve(item.fromDir, decoded);
-    const key = relative(baseDir, candidate).split(sep).join('/');
-    if (out.has(key)) continue;
-    try {
-      const real = realpathSync(candidate);
-      if (real !== projectRoot && !real.startsWith(rootPrefix)) {
-        out.set(key, 'outside');
+// B11: Deterministic directory manifest of all non-hidden files inside the artifact directory
+// (excluding hidden entries such as .craft-verification/.craft-guide*, node_modules, __pycache__,
+// and HTML/CSS files already hashed in normalized form). Fail-closed if limits are exceeded.
+const VISUAL_MANIFEST_MAX_FILES = 2000;
+const VISUAL_MANIFEST_MAX_FILE_BYTES = 50 * 1024 * 1024;
+function hashArtifactDirectoryManifest(baseDir, skipRealPaths) {
+  const entries = [];
+  const visitedDirs = new Set();
+  let fileCount = 0;
+  let overflow = false;
+  const walk = (dir) => {
+    if (overflow) return;
+    let realDir;
+    try { realDir = realpathSync(dir); } catch { entries.push(`dir:${relative(baseDir, dir).split(sep).join('/')}:unreadable`); return; }
+    if (visitedDirs.has(realDir)) return;
+    visitedDirs.add(realDir);
+    let list;
+    try { list = readdirSync(dir, { withFileTypes: true }); } catch { entries.push(`dir:${relative(baseDir, dir).split(sep).join('/')}:unreadable`); return; }
+    list.sort((a, b) => a.name.localeCompare(b.name));
+    for (const item of list) {
+      if (overflow) return;
+      if (item.name.startsWith('.') || item.name === 'node_modules' || item.name === '__pycache__') continue;
+      const full = join(dir, item.name);
+      const rel = relative(baseDir, full).split(sep).join('/');
+      let lst;
+      try { lst = lstatSync(full); } catch { entries.push(`asset:${rel}:missing`); continue; }
+      if (lst.isDirectory()) {
+        walk(full);
         continue;
       }
-      const st = statSync(real);
+      let realPath, st;
+      try {
+        realPath = realpathSync(full);
+        st = statSync(realPath);
+      } catch {
+        entries.push(`asset:${rel}:broken`);
+        continue;
+      }
+      if (st.isDirectory()) {
+        walk(full);
+        continue;
+      }
       if (!st.isFile()) {
-        out.set(key, 'non-file');
+        entries.push(`asset:${rel}:non-file`);
         continue;
       }
-      out.set(key, 'present:' + createHash('sha256').update(readFileSync(real)).digest('hex'));
-    } catch {
-      out.set(key, 'missing');
+      if (skipRealPaths.has(realPath)) continue;
+      fileCount++;
+      if (fileCount > VISUAL_MANIFEST_MAX_FILES || st.size > VISUAL_MANIFEST_MAX_FILE_BYTES) {
+        overflow = true;
+        return;
+      }
+      entries.push(`asset:${rel}:${createHash('sha256').update(readFileSync(realPath)).digest('hex')}`);
     }
-  }
-  return [...out.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `media:${k}:${v}`);
+  };
+  walk(baseDir);
+  if (overflow) return [`manifest-overflow:${randomUUID()}`];
+  return entries.sort();
 }
 
 // Compute a map of every declared custom property `--name` -> SHA-256 of its normalized declaration list
@@ -1234,7 +1221,12 @@ export function computeVisualDigest(sourceFile, { projectCss = false } = {}) {
     seenJs.add(j.relPath);
     hashParts.push(`js:${j.relPath}:${createHash('sha256').update(readFileSync(j.path)).digest('hex')}`);
   }
-  hashParts.push(...hashReferencedLocalMedia(html, cssEntries, assets.baseDir, assets.projectRoot));
+  const skipRealPaths = new Set();
+  try { skipRealPaths.add(realpathSync(abs)); } catch {}
+  for (const c of cssEntries) {
+    try { skipRealPaths.add(realpathSync(c.path)); } catch {}
+  }
+  hashParts.push(...hashArtifactDirectoryManifest(assets.baseDir, skipRealPaths));
   return createHash('sha256').update(hashParts.join('\n'), 'utf8').digest('hex');
 }
 

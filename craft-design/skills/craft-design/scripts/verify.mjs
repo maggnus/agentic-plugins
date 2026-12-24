@@ -266,11 +266,19 @@ function parseVerifyContext(argv) {
     return vals;
   };
   const firstFlagValue = (list, flag) => collectFlagValues(list, flag)[0] ?? null;
+  const hashFileIfPresent = filePath => {
+    if (!filePath) return null;
+    try { return sha256(readFileSync(filePath)); } catch { return 'missing'; }
+  };
   const contractVal = firstFlagValue(inspectArgs, '--contract');
   const scenarioVal = firstFlagValue(inspectArgs, '--scenario');
-  const renderSpec = {
+  const resolvedContract = contractVal ? resolve(contractVal) : null;
+  const resolvedScenario = scenarioVal ? resolve(scenarioVal) : null;
+  // B12: Canonical profile covering every verification/render parameter and content hashes of scenario/contract/resolutions.
+  const verifyProfile = {
     widths: widthList,
     height: firstFlagValue(inspectArgs, '--height'),
+    wait: firstFlagValue(inspectArgs, '--wait'),
     mode: modeVal,
     theme: explicitTheme ?? null,
     highContrast: inspectArgs.includes('--high-contrast'),
@@ -280,9 +288,14 @@ function parseVerifyContext(argv) {
     full: inspectArgs.includes('--full') || (!inspectArgs.includes('--fit') && !inspectArgs.includes('--at')),
     projectCss: Boolean(projectCss),
     clicks: collectFlagValues(inspectArgs, '--click'),
-    contract: contractVal ? resolve(contractVal) : null,
-    scenario: scenarioVal ? resolve(scenarioVal) : null,
+    contract: resolvedContract,
+    contractSha256: hashFileIfPresent(resolvedContract),
+    scenario: resolvedScenario,
+    scenarioSha256: hashFileIfPresent(resolvedScenario),
+    resolutions: resolutionsPath ?? null,
+    resolutionsSha256: hashFileIfPresent(resolutionsPath),
   };
+  const verifyProfileDigest = sha256(JSON.stringify(verifyProfile));
 
   let resolutionsData = null, resolutionsError = null;
   if (resolutionsPath) {
@@ -297,7 +310,7 @@ function parseVerifyContext(argv) {
   return {
     args, statePath, state, regime, regimeArgs, source, suffix, targetSpec, stage, only, keepHistory, modeVal, modeArgs,
     widths, widthList, inspectArgs, projectCss, projectCssArgs, explicitTheme, themeArgs,
-    startedAtMs, baseKey, safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before, visualDigest, customPropDigests, renderSpec,
+    startedAtMs, baseKey, safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before, visualDigest, customPropDigests, verifyProfile, verifyProfileDigest,
     resolutionsPath, resolutionsData, resolutionsError,
   };
 }
@@ -992,10 +1005,35 @@ function checkPlannedChapterDrift(guideState, compositionProfile, desktopWidth, 
   }
 }
 
+function collectReportArtifactPaths(rep) {
+  const paths = new Set();
+  if (rep.overview) paths.add(rep.overview);
+  if (rep.overviewMobile) paths.add(rep.overviewMobile);
+  if (rep.overviews && typeof rep.overviews === 'object') {
+    for (const p of Object.values(rep.overviews)) if (typeof p === 'string' && p) paths.add(p);
+  }
+  for (const fr of [...(Array.isArray(rep.frames) ? rep.frames : []), ...(Array.isArray(rep.stateFrames) ? rep.stateFrames : [])]) {
+    if (fr.screenshot) paths.add(fr.screenshot);
+    if (fr.report) paths.add(fr.report);
+    if (fr.overview) paths.add(fr.overview);
+    for (const st of Array.isArray(fr.strips) ? fr.strips : []) {
+      if (st?.screenshot) paths.add(st.screenshot);
+    }
+  }
+  return [...paths].sort();
+}
+
+function buildArtifactHashes(rep) {
+  const hashes = {};
+  for (const p of collectReportArtifactPaths(rep)) {
+    try { hashes[p] = sha256(readFileSync(p)); } catch { hashes[p] = null; }
+  }
+  return hashes;
+}
+
 function findCleanFullRunForIncremental(ctx, guideState, visualDigest) {
   if (ctx.stage !== 'tokens-only' || !visualDigest || !existsSync(ctx.verifyRoot)) return null;
   const fullPrefix = `${ctx.baseKey}--`;
-  const wantSpecJson = JSON.stringify(ctx.renderSpec);
   const curProps = ctx.customPropDigests ?? {};
   const candidates = [];
   for (const entry of readdirSync(ctx.verifyRoot, { withFileTypes: true })) {
@@ -1018,10 +1056,11 @@ function findCleanFullRunForIncremental(ctx, guideState, visualDigest) {
     if (prev.source !== ctx.source) continue;
     if (prev.sourceUnchanged !== true) continue;
     if (prev.guideEdition !== guideState.edition) continue;
+    // Hash 1 (B11): Visual digest of normalized HTML/CSS + full artifact directory manifest.
     if (!prev.visualDigest || prev.visualDigest !== visualDigest) continue;
-    // B9: Require exact match of every rendering and verification option (widths, height, mode, theme, highContrast, reducedMotion, fit, at, full, projectCss, clicks, contract, scenario).
-    if (!prev.renderSpec || JSON.stringify(prev.renderSpec) !== wantSpecJson) continue;
-    // B8: Every surviving custom property must have the exact same value as in the clean full run (only deletions of unused `--*` declarations are allowed; never silent value edits or new tokens).
+    // Hash 2 (B12): Exact verification profile digest (all CLI flags + wait + scenario/contract/resolutions SHA-256).
+    if (!prev.verifyProfileDigest || prev.verifyProfileDigest !== ctx.verifyProfileDigest) continue;
+    // Only deletions of unused `--*` declarations are allowed; never silent value edits or new tokens.
     if (!prev.customPropDigests || typeof prev.customPropDigests !== 'object') continue;
     const onlyUnusedDeleted = Object.entries(curProps).every(([name, digest]) => prev.customPropDigests[name] === digest);
     if (!onlyUnusedDeleted) continue;
@@ -1029,25 +1068,25 @@ function findCleanFullRunForIncremental(ctx, guideState, visualDigest) {
     if (!Array.isArray(prev.frames) || !prev.frames.length) continue;
     const allWidthsCovered = ctx.widthList.every(w => {
       const fr = prev.frames.find(f => f.width === w);
-      return Boolean(fr && fr.errors === 0 && fr.screenshot && existsSync(fr.screenshot));
+      return Boolean(fr && fr.errors === 0 && fr.screenshot);
     });
     if (!allWidthsCovered) continue;
-    // B9: Verify physical existence of EVERY recorded overview PNG, frame PNG, strip PNG, and frame JSON report.
-    const requiredFiles = [];
-    if (prev.overview) requiredFiles.push(prev.overview);
-    if (prev.overviewMobile) requiredFiles.push(prev.overviewMobile);
-    if (prev.overviews && typeof prev.overviews === 'object') {
-      for (const p of Object.values(prev.overviews)) if (typeof p === 'string' && p) requiredFiles.push(p);
-    }
-    for (const fr of [...prev.frames, ...(Array.isArray(prev.stateFrames) ? prev.stateFrames : [])]) {
-      if (fr.screenshot) requiredFiles.push(fr.screenshot);
-      if (fr.report) requiredFiles.push(fr.report);
-      if (fr.overview) requiredFiles.push(fr.overview);
-      for (const st of Array.isArray(fr.strips) ? fr.strips : []) {
-        if (st?.screenshot) requiredFiles.push(st.screenshot);
+    // Hash 3 (B13): Verify real SHA-256 integrity of EVERY recorded overview PNG, frame PNG, strip PNG, and JSON report on disk.
+    if (!prev.artifactHashes || typeof prev.artifactHashes !== 'object') continue;
+    const requiredPaths = collectReportArtifactPaths(prev);
+    if (!requiredPaths.length) continue;
+    let artifactsIntact = true;
+    for (const p of requiredPaths) {
+      const expected = prev.artifactHashes[p];
+      if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) { artifactsIntact = false; break; }
+      try {
+        if (sha256(readFileSync(p)) !== expected) { artifactsIntact = false; break; }
+      } catch {
+        artifactsIntact = false;
+        break;
       }
     }
-    if (!requiredFiles.every(p => existsSync(p))) continue;
+    if (!artifactsIntact) continue;
     return { summaryPath: cand.summaryPath, runDir: cand.runDir, prev };
   }
   return null;
@@ -1056,7 +1095,7 @@ function findCleanFullRunForIncremental(ctx, guideState, visualDigest) {
 function finalizeReport(ctx, state, { captureOutput = false } = {}) {
   const {
     args, statePath, state: guideState, source, targetSpec, stage, keepHistory, widthList,
-    safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before, visualDigest, customPropDigests, renderSpec,
+    safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before, visualDigest, customPropDigests, verifyProfile, verifyProfileDigest,
     resolutionsData, resolutionsError, projectCss,
   } = ctx;
   const {
@@ -1268,7 +1307,8 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
     sourceSha256: before,
     visualDigest,
     customPropDigests,
-    renderSpec,
+    verifyProfile,
+    verifyProfileDigest,
     explicitTheme: ctx.explicitTheme ?? null,
     fitMode: ctx.inspectArgs.includes('--fit'),
     ...(initialDigest.assetsSha256 ? { assetsSha256: initialDigest.assetsSha256 } : {}),
@@ -1320,6 +1360,9 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
     next: nextMessage,
     visualReview: 'Not verified by this command. A technical pass is not evidence of visual quality, correct facts or complete accessibility.',
   };
+  if (stage !== 'tokens-only') {
+    report.artifactHashes = buildArtifactHashes(report);
+  }
   writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
 
   const topFindingsAll = buildGroupedTopFindings(diagnostics, unresolvedReviews, overflowByFrame);

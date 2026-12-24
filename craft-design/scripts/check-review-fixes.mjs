@@ -1779,6 +1779,136 @@ try {
           assert.equal(b9MissingOv.status, 0);
           assert.equal(b9MissingOv.data.incrementalConfirmed, false, 'B9(2b): deleted overview PNG prevents incrementalConfirmed');
         }
+
+        // B11–B13 regression: 3 deterministic hashes (artifact directory manifest, verifyProfileDigest, artifactHashes):
+        // B11: deleting img/hall.png loaded only via app.js changes visualDigest -> incrementalConfirmed=false.
+        // B12: changing --wait (0 vs 1800), editing scenario.json content, or editing --contract content -> incrementalConfirmed=false.
+        // B13: truncating (0 bytes) or replacing frame-1440-s1.png with different bytes -> incrementalConfirmed=false.
+        {
+          // B11: JS-loaded image img/hall.png deleted from artifact dir.
+          const b11Dir = join(work, 'b11-js-img');
+          mkdirSync(join(b11Dir, 'img'), { recursive: true });
+          const b11State = join(b11Dir, '.craft-guide.json');
+          writeFileSync(b11State, readFileSync(state, 'utf8'));
+          const b11Img = join(b11Dir, 'img/hall.png');
+          // Valid 1x1 PNG so <img> decodes cleanly without broken-image error during full run.
+          const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+          writeFileSync(b11Img, tinyPng);
+          writeFileSync(join(b11Dir, 'app.js'), 'const im=document.createElement("img");im.src="img/hall.png";im.width=80;im.height=80;im.alt="Hall";document.getElementById("slot").appendChild(im);\n');
+          const b11Page = join(b11Dir, 'index.html');
+          const mkB11Html = unused => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>/* tokens:start */
+            :root { --bg: #faf9f6; --fg: #14171a; --accent: #1d4ed8; --font-body: Arial, sans-serif; --text-base: 16px;${unused ? ' ' + unused : ''} }
+            /* tokens:end */
+            body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-base)}h1{color:var(--accent)}</style></head>
+            <body><main><h1>Hall</h1><div id="slot"></div></main><script src="app.js"></script></body></html>`;
+          writeFileSync(b11Page, mkB11Html('--unused-b11: #555555;'));
+          const vdB11Before = computeVisualDigest(b11Page);
+          const runSimple = async (pagePath, stPath, extraArgs) => {
+            let raw = '';
+            const origLog = console.log;
+            console.log = v => { raw = String(v); };
+            try {
+              const status = await verify([pagePath, '--state', stPath, ...extraArgs]);
+              const data = JSON.parse(raw);
+              return { status, data, summary: JSON.parse(readFileSync(data.report, 'utf8')) };
+            } finally { console.log = origLog; }
+          };
+          const b11Full = await runSimple(b11Page, b11State, ['--stage', 'full', '--width', '1440', '--wait', '0']);
+          assert.equal(b11Full.data.counts.renderErrors, 0);
+          assert.equal(b11Full.data.counts.unresolvedReviews, 0);
+          writeFileSync(b11Page, mkB11Html(''));
+          rmSync(b11Img);
+          assert.notEqual(computeVisualDigest(b11Page), vdB11Before, 'B11: deleting JS-loaded img/hall.png changes visualDigest');
+          const b11Inc = await runSimple(b11Page, b11State, ['--only', 'tokens', '--width', '1440', '--wait', '0']);
+          assert.equal(b11Inc.status, 0);
+          assert.equal(b11Inc.data.incrementalConfirmed, false, 'B11: deleted JS-loaded img/hall.png blocks incrementalConfirmed');
+
+          // B12: --wait (0 vs 1800), scenario.json content change, and --contract content change.
+          const b12Dir = join(work, 'b12-profile');
+          const b12CfgDir = join(work, 'b12-configs');
+          mkdirSync(b12Dir, { recursive: true });
+          mkdirSync(b12CfgDir, { recursive: true });
+          const b12State = join(b12Dir, '.craft-guide.json');
+          writeFileSync(b12State, readFileSync(state, 'utf8'));
+          const b12Page = join(b12Dir, 'index.html');
+          const b12Contract = join(b12CfgDir, 'contract.json');
+          const b12Scenario = join(b12CfgDir, 'scenario.json');
+          writeFileSync(b12Contract, JSON.stringify({ version: 1, checks: [{ selector: 'h1', textIncludes: 'Chess Hall' }] }));
+          writeFileSync(b12Scenario, JSON.stringify({ version: 1, apply: 'preview.render', input: { title: 'Chess Hall' } }));
+          writeFileSync(b12Page, makeB6Html({ extraUnused: '--unused-b12: #666666;' }));
+          const b12FullWait = await runSimple(b12Page, b12State, ['--stage', 'full', '--width', '1440', '--wait', '0', '--contract', b12Contract]);
+          assert.equal(b12FullWait.data.counts.renderErrors, 0);
+          assert.equal(b12FullWait.data.counts.unresolvedReviews, 0);
+          writeFileSync(b12Page, makeB6Html({ extraUnused: '' }));
+
+          // Exact same profile confirms incrementally.
+          const b12Match = await runSimple(b12Page, b12State, ['--only', 'tokens', '--width', '1440', '--wait', '0', '--contract', b12Contract]);
+          assert.equal(b12Match.status, 0);
+          assert.equal(b12Match.data.incrementalConfirmed, true, 'B12: matching --wait and --contract confirms incrementally');
+
+          // Changing --wait 0 -> 1800 invalidates verifyProfileDigest.
+          const b12DiffWait = await runSimple(b12Page, b12State, ['--only', 'tokens', '--width', '1440', '--wait', '1800', '--contract', b12Contract]);
+          assert.equal(b12DiffWait.status, 0);
+          assert.equal(b12DiffWait.data.incrementalConfirmed, false, 'B12: changing --wait 0 -> 1800 blocks incrementalConfirmed');
+
+          // Editing contract.json content invalidates verifyProfileDigest.
+          writeFileSync(b12Contract, JSON.stringify({ version: 1, checks: [{ selector: 'h1', textIncludes: 'Chess Hall' }, { selector: 'h2', textIncludes: 'Act 2' }] }));
+          const b12DiffContract = await runSimple(b12Page, b12State, ['--only', 'tokens', '--width', '1440', '--wait', '0', '--contract', b12Contract]);
+          assert.equal(b12DiffContract.status, 0);
+          assert.equal(b12DiffContract.data.incrementalConfirmed, false, 'B12: editing contract.json content blocks incrementalConfirmed');
+
+          // Editing scenario.json content invalidates verifyProfileDigest (verified with --scenario fixture).
+          const b12ScenPage = join(b12Dir, 'scen.html');
+          const mkScenHtml = unused => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>/* tokens:start */
+            :root { --bg: #faf9f6; --fg: #14171a; --accent: #1d4ed8; --font-body: Arial, sans-serif; --text-base: 16px;${unused ? ' ' + unused : ''} }
+            /* tokens:end */
+            body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-base)}h1{color:var(--accent)}</style></head>
+            <body><main><h1 id="t">Init</h1></main><script>window.preview={render(input){document.getElementById('t').textContent=input.title;}};</script></body></html>`;
+          writeFileSync(b12ScenPage, mkScenHtml('--unused-sc: #444444;'));
+          const b12FullScen = await runSimple(b12ScenPage, b12State, ['--stage', 'full', '--width', '1440', '--wait', '0', '--scenario', b12Scenario]);
+          assert.equal(b12FullScen.data.counts.renderErrors, 0);
+          assert.equal(b12FullScen.data.counts.checkFailures, 0);
+          writeFileSync(b12ScenPage, mkScenHtml(''));
+          const b12ScenOk = await runSimple(b12ScenPage, b12State, ['--only', 'tokens', '--width', '1440', '--wait', '0', '--scenario', b12Scenario]);
+          assert.equal(b12ScenOk.status, 0);
+          assert.equal(b12ScenOk.data.incrementalConfirmed, true, 'B12: unchanged scenario.json confirms incrementally');
+          writeFileSync(b12Scenario, JSON.stringify({ version: 1, apply: 'preview.render', input: { title: 'Changed Scenario Title' } }));
+          const b12DiffScen = await runSimple(b12ScenPage, b12State, ['--only', 'tokens', '--width', '1440', '--wait', '0', '--scenario', b12Scenario]);
+          assert.equal(b12DiffScen.status, 0);
+          assert.equal(b12DiffScen.data.incrementalConfirmed, false, 'B12: editing scenario.json content blocks incrementalConfirmed');
+
+          // B13: truncating (0 bytes) or replacing frame-1440-s1.png with forged bytes invalidates artifactHashes.
+          const b13Dir = join(work, 'b13-tamper');
+          mkdirSync(b13Dir, { recursive: true });
+          const b13State = join(b13Dir, '.craft-guide.json');
+          writeFileSync(b13State, readFileSync(state, 'utf8'));
+          const b13Page = join(b13Dir, 'index.html');
+          writeFileSync(b13Page, makeB6Html({ extraUnused: '--unused-b13: #888888;' }));
+          const b13Full = await runSimple(b13Page, b13State, ['--stage', 'full', '--width', '1440', '--wait', '0']);
+          assert.equal(b13Full.data.counts.renderErrors, 0);
+          const s1Path = b13Full.summary.frames[0]?.strips?.[0]?.screenshot;
+          assert.ok(s1Path && existsSync(s1Path) && b13Full.summary.artifactHashes?.[s1Path], 'B13: frame-1440-s1.png hash recorded in summary.artifactHashes');
+          const origS1Bytes = readFileSync(s1Path);
+          writeFileSync(b13Page, makeB6Html({ extraUnused: '' }));
+
+          // Truncate to 0 bytes -> must NOT confirm incrementally.
+          writeFileSync(s1Path, Buffer.alloc(0));
+          const b13Trunc = await runSimple(b13Page, b13State, ['--only', 'tokens', '--width', '1440', '--wait', '0']);
+          assert.equal(b13Trunc.status, 0);
+          assert.equal(b13Trunc.data.incrementalConfirmed, false, 'B13(a): 0-byte truncated frame-1440-s1.png blocks incrementalConfirmed');
+
+          // Replace with different valid PNG bytes -> must NOT confirm incrementally.
+          writeFileSync(s1Path, tinyPng);
+          const b13Forged = await runSimple(b13Page, b13State, ['--only', 'tokens', '--width', '1440', '--wait', '0']);
+          assert.equal(b13Forged.status, 0);
+          assert.equal(b13Forged.data.incrementalConfirmed, false, 'B13(b): tampered/replaced frame-1440-s1.png blocks incrementalConfirmed');
+
+          // Restoring original bytes restores incrementalConfirmed=true.
+          writeFileSync(s1Path, origS1Bytes);
+          const b13Restored = await runSimple(b13Page, b13State, ['--only', 'tokens', '--width', '1440', '--wait', '0']);
+          assert.equal(b13Restored.status, 0);
+          assert.equal(b13Restored.data.incrementalConfirmed, true, 'B13(c): intact original frame-1440-s1.png confirms incrementally');
+        }
       }
 
       // (b) --stage full: overview-1440.png, svg-colors -> advisory (non-blocking), planned-chapter-missing -> advisory (non-blocking).
