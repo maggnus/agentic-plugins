@@ -616,6 +616,7 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
       { selector: selector(el), requested: s.fontFamily, weight: s.fontWeight, sample: node.textContent.trim().slice(0, 80) });
   }
   let internalScrollCount = 0;
+  const denseGridSmallTargets = new Map();
   for (const el of document.querySelectorAll('body *')) {
     if (!visible(el) || isSrOnly(el)) continue;
     const s = style(el), r = el.getBoundingClientRect();
@@ -693,8 +694,32 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
         const txt = (el.textContent || '').trim();
         return href.startsWith('#') || /skip|sr-only|visually-hidden/i.test(cls) || /\b(?:skip|jump)\s+to\b/i.test(txt);
       })();
-      if (!isInlineProseLink && !isOffscreenSkipLink && innerWidth <= 768 && (targetRect.width < 44 || targetRect.height < 44)) add('small-target', 'review', el,
-        'Target is smaller than the skill’s 44 px touch guideline; check spacing and the intended platform.');
+      const denseGridHost = !el.matches('[role="tab"], input:not([type="button"]):not([type="submit"]), select, textarea')
+        ? (el.closest('[role="grid"], [data-craft-dense-grid]') || el.closest('[role="gridcell"]'))
+        : null;
+      if (!isInlineProseLink && !isOffscreenSkipLink && innerWidth <= 768 && (targetRect.width < 44 || targetRect.height < 44)) {
+        if (denseGridHost) {
+          const existing = denseGridSmallTargets.get(denseGridHost);
+          if (existing) {
+            existing.smallCells++;
+          } else {
+            const ev = {
+              width: Math.round(targetRect.width),
+              height: Math.round(targetRect.height),
+              denseGrid: true,
+              container: selector(denseGridHost),
+              smallCells: 1,
+            };
+            denseGridSmallTargets.set(denseGridHost, ev);
+            addAdvisory('small-target', el,
+              'Dense matrix target is smaller than 44 px on mobile; advisory inside [role="grid"] / [role="gridcell"] / [data-craft-dense-grid].',
+              ev, r);
+          }
+        } else {
+          add('small-target', 'review', el,
+            'Target is smaller than the skill’s 44 px touch guideline; check spacing and the intended platform.');
+        }
+      }
       if (highContrast && !isOffscreenSkipLink && el.matches('button, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea') && !el.closest(':disabled,[aria-disabled="true"]')) {
         const parentChain = [];
         for (let p = el.parentElement; p; p = p.parentElement) parentChain.unshift(p);
@@ -2096,14 +2121,30 @@ export async function checkFocusStates(send, report) {
         const over = (fg, bg) => [...fg.slice(0, 3).map((v, i) => v * fg[3] + bg[i] * (1 - fg[3])), 1];
         const resolveParentBg = el => {
           const layers = [];
+          let complexBg = false;
           for (let p = el.parentElement; p; p = p.parentElement) {
-            const bg = toRgba(getComputedStyle(p).backgroundColor);
+            const ps = getComputedStyle(p);
+            if (ps.backgroundImage && ps.backgroundImage !== 'none') complexBg = true;
+            const bg = toRgba(ps.backgroundColor);
             if (bg[3] > 0) layers.push(bg);
             if (bg[3] >= 0.999) break;
           }
+          if (!complexBg) {
+            const r = el.getBoundingClientRect();
+            const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+            const scope = el.closest('section, header, footer, article, main') || document.body;
+            for (const m of scope.querySelectorAll('img, video, canvas, picture')) {
+              if (el.contains(m) || m.contains(el)) continue;
+              const mr = m.getBoundingClientRect();
+              if (mr.width > 0 && mr.height > 0 && cx >= mr.left && cx <= mr.right && cy >= mr.top && cy <= mr.bottom) {
+                complexBg = true;
+                break;
+              }
+            }
+          }
           let cur = [255, 255, 255, 1];
           for (let i = layers.length - 1; i >= 0; i--) cur = over(layers[i], cur);
-          return cur;
+          return { bg: cur, complexBg };
         };
         const inputs = [...document.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([disabled]), textarea:not([disabled])')].filter(isVis);
         const actions = [...document.querySelectorAll('button:not([disabled]), a[href]')].filter(isVis);
@@ -2114,16 +2155,21 @@ export async function checkFocusStates(send, report) {
           const bt = parseFloat(s.borderTopWidth) || 0, br = parseFloat(s.borderRightWidth) || 0, bb = parseFloat(s.borderBottomWidth) || 0, bl = parseFloat(s.borderLeftWidth) || 0;
           const isUnderline = bb >= 0.5 && bt < 0.5 && br < 0.5 && bl < 0.5;
           const r = el.getBoundingClientRect();
+          const bgInfo = resolveParentBg(el);
           picked.push({
             el, kind: 'input', isUnderline, selector: sel(el),
             craftId: el.closest('[data-craft-id]')?.getAttribute('data-craft-id') ?? null,
             rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
-            parentBg: resolveParentBg(el),
+            parentBg: bgInfo.bg,
+            complexBg: bgInfo.complexBg,
+            restBoxShadow: s.boxShadow || 'none',
           });
         }
         for (const el of actions) {
           if (picked.length >= 12) break;
-          const pbg = resolveParentBg(el);
+          const s = getComputedStyle(el);
+          const bgInfo = resolveParentBg(el);
+          const pbg = bgInfo.bg;
           const key = pbg.slice(0, 3).map(v => Math.round(v / 16)).join(',');
           if (seenBg.has(key) && picked.length >= 8) continue;
           seenBg.add(key);
@@ -2133,10 +2179,12 @@ export async function checkFocusStates(send, report) {
             craftId: el.closest('[data-craft-id]')?.getAttribute('data-craft-id') ?? null,
             rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
             parentBg: pbg,
+            complexBg: bgInfo.complexBg,
+            restBoxShadow: s.boxShadow || 'none',
           });
         }
         window.__craftFocusProbes = picked;
-        return picked.map((p, idx) => ({ idx, kind: p.kind, isUnderline: p.isUnderline, selector: p.selector, craftId: p.craftId, rect: p.rect, parentBg: p.parentBg }));
+        return picked.map((p, idx) => ({ idx, kind: p.kind, isUnderline: p.isUnderline, selector: p.selector, craftId: p.craftId, rect: p.rect, parentBg: p.parentBg, complexBg: p.complexBg, restBoxShadow: p.restBoxShadow }));
       })()`,
       returnByValue: true,
     });
@@ -2180,9 +2228,10 @@ export async function checkFocusStates(send, report) {
         });
         const fs = stRes.result?.value;
         if (!fs) continue;
-        // Parse outer non-inset box-shadow layers (Chromium serializes color first: "rgb(...) 0px 0px 0px 4px").
+        // Parse centered outer non-inset box-shadow layers (Chromium serializes color first: "rgb(...) 0px 0px 0px 4px").
         const outerRings = [];
-        if (fs.boxShadow && fs.boxShadow !== 'none') {
+        const focusShadowChanged = (fs.boxShadow || 'none') !== (p.restBoxShadow || 'none');
+        if (fs.boxShadow && fs.boxShadow !== 'none' && focusShadowChanged) {
           const parts = fs.boxShadow.split(/,(?![^(]*\))/);
           for (const raw of parts) {
             if (/\binset\b/i.test(raw)) continue;
@@ -2190,10 +2239,12 @@ export async function checkFocusStates(send, report) {
             const col = colMatch ? parseColor(colMatch[0]) : null;
             const rest = raw.replace(/rgba?\([^)]+\)/ig, '').trim();
             const px = [...rest.matchAll(/(-?[\d.]+)px/g)].map(m => Number(m[1]));
+            const ox = px[0] ?? 0;
+            const oy = px[1] ?? 0;
             const blur = px[2] ?? 0;
             const spread = px[3] ?? 0;
-            if (col && col[3] >= 0.25 && spread >= 1.5 && blur <= 3) {
-              outerRings.push({ col, spread, blur });
+            if (col && col[3] >= 0.25 && Math.abs(ox) <= 1 && Math.abs(oy) <= 1 && spread >= 1.5 && blur <= 3) {
+              outerRings.push({ col, spread, blur, crisp: blur <= 1 && col[3] >= 0.65 });
             }
           }
         }
@@ -2211,28 +2262,38 @@ export async function checkFocusStates(send, report) {
           });
           underlineHits++;
         }
-        // Check outermost visible ring contrast against painted section background (WCAG 1.4.11 >= 3:1).
-        let ringCol = null;
-        if (outerRings.length > 0) {
-          outerRings.sort((a, b) => b.spread - a.spread);
-          if (outerRings[0].col[3] >= 0.45) ringCol = outerRings[0].col;
-        } else if (explicitOutline && outlineCol[3] >= 0.45) {
-          ringCol = outlineCol;
-        }
-        if (ringCol && contrastHits < 4) {
-          const paintedRing = overRgb(ringCol, p.parentBg);
-          const cr = ratio(paintedRing, p.parentBg);
-          if (cr < 3.0) {
-            report.findings.push({
-              code: 'focus-ring-low-contrast',
-              severity: 'review',
-              selector: p.selector,
-              craftId: p.craftId,
-              rect: p.rect,
-              message: `Focus ring (${toHex(paintedRing)}) has only ${cr.toFixed(2)}:1 contrast (< 3:1) against its surrounding background (${toHex(p.parentBg)}); override :focus-visible in chromatic/dark sections to use high-contrast var(--fg).`,
-              evidence: { ring: toHex(paintedRing), background: toHex(p.parentBg), contrast: Number(cr.toFixed(2)) },
-            });
-            contrastHits++;
+        // Check visible solid focus indicator contrast against solid painted section background (WCAG 1.4.11 >= 3:1).
+        // Soft translucent/blurred box-shadow halos (alpha < 0.65 or blur > 1) and complex photo/gradient grounds are excluded,
+        // and any passing outline or inner crisp ring satisfies contrast even when paired with an outer halo.
+        if (!p.complexBg && contrastHits < 4) {
+          const allIndicators = [];
+          const crispIndicators = [];
+          if (explicitOutline && outlineCol[3] >= 0.45) {
+            allIndicators.push(outlineCol);
+            if (outlineCol[3] >= 0.65) crispIndicators.push(outlineCol);
+          }
+          for (const ring of outerRings) {
+            if (ring.col[3] >= 0.45) allIndicators.push(ring.col);
+            if (ring.crisp) crispIndicators.push(ring.col);
+          }
+          if (crispIndicators.length > 0) {
+            const bestAny = allIndicators.reduce((best, col) => {
+              const painted = overRgb(col, p.parentBg);
+              const cr = ratio(painted, p.parentBg);
+              return cr > best.cr ? { cr, painted } : best;
+            }, { cr: 0, painted: p.parentBg });
+            if (bestAny.cr < 3.0) {
+              report.findings.push({
+                code: 'focus-ring-low-contrast',
+                severity: 'review',
+                selector: p.selector,
+                craftId: p.craftId,
+                rect: p.rect,
+                message: `Focus ring (${toHex(bestAny.painted)}) has only ${bestAny.cr.toFixed(2)}:1 contrast (< 3:1) against its surrounding background (${toHex(p.parentBg)}); override :focus-visible in chromatic/dark sections to use high-contrast var(--fg).`,
+                evidence: { ring: toHex(bestAny.painted), background: toHex(p.parentBg), contrast: Number(bestAny.cr.toFixed(2)) },
+              });
+              contrastHits++;
+            }
           }
         }
       } finally {

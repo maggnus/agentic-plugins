@@ -883,10 +883,21 @@ export function inspectHtml(html, options = {}) {
     return /^(?::root|:host|html)$/i.test(s)
       || /^(?:(?::root|html)\s*)?\[data-theme(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\]]+))?\]$/i.test(s);
   };
+  const CONTRAST_CHAPTER_SELECTOR = /(?:^|[\s>+~,(])(?:\.(?:on-dark|chapter-paper|chapter-light|band-[a-z0-9_-]+))(?=$|[\s>+~,:.[#)])/i;
+  const CHAPTER_THEME_TOKEN_RE = /^--(?:bg|fg|surface|accent|muted|border|ink|paper|card)(?:-|$)/i;
+  const isContrastChapterOverride = d => {
+    if (!d.prop.startsWith('--')) return false;
+    if (!registryNames.has(d.prop) && !CHAPTER_THEME_TOKEN_RE.test(d.prop)) return false;
+    const rawSel = unwrapAtRuleSelector(d.selector);
+    if (!rawSel || rawSel === '(stylesheet)' || rawSel === '[style]') return false;
+    const parts = splitCssList(rawSel).map(p => p.trim().replace(/\s+/g, ' ')).filter(Boolean);
+    return parts.length > 0 && parts.every(s => CONTRAST_CHAPTER_SELECTOR.test(s));
+  };
+  const inThemeOrChapter = d => inThemeDef(d) || isContrastChapterOverride(d);
   const localScopeMap = new Map();
   const localScopeTokenNames = new Set();
   for (const d of decls) {
-    if (d.ignored || !d.prop.startsWith('--') || !inThemeDef(d)) continue;
+    if (d.ignored || !d.prop.startsWith('--') || !inThemeOrChapter(d)) continue;
     const rawSel = unwrapAtRuleSelector(d.selector);
     if (!rawSel || rawSel === '(stylesheet)' || rawSel === '[style]') continue;
     for (const part of splitCssList(rawSel)) {
@@ -907,8 +918,8 @@ export function inspectHtml(html, options = {}) {
       if (ds.every(d => {
         const dependencies = refs(d.value);
         return dependencies.length
-          ? ((themeDeclaredNames.has(name) && inThemeDef(d)) || pureReferences(d.value)) && dependencies.every(ref => semantic.has(ref))
-          : themeDeclaredNames.has(name) && inThemeDef(d);
+          ? ((themeDeclaredNames.has(name) && inThemeOrChapter(d)) || pureReferences(d.value)) && dependencies.every(ref => semantic.has(ref))
+          : themeDeclaredNames.has(name) && inThemeOrChapter(d);
       })) semantic.add(name);
     }
   }
@@ -1442,9 +1453,9 @@ async function mutateTheme(tokens, semanticTokens, pureReferences, tokenKinds = 
       // UA defaults have no author declaration and never enter this branch.
       if (names.length && names.every(name => semantic.has(name)) && !depends(names, token)) {
         if (pureReferences(value)) return false;
+        if (kind === 'color') return hasColorLiteral(stripVarCalls(value));
         if (COMPOSITE_SHORTHAND.test(p)) {
           const rest = stripVarCalls(value);
-          if (kind === 'color') return hasColorLiteral(rest);
           if (kind === 'space' || kind === 'radius' || kind === 'text') return hasNonZeroLength(rest);
         }
       }

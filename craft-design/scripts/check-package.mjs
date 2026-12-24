@@ -175,6 +175,8 @@ assert.deepEqual(counts, source.counts);
 assert.ok(counts.skill >= 30 && counts.system >= 30, 'curated library meets minimum counts (>=30 skills, >=30 systems)');
 assert.ok(crafts.has('composition'), 'composition.md is present in library/craft/');
 assert.ok(catalogSkillIds.includes('design-system'), 'design-system skill is indexed in catalog.tsv');
+assert.ok(catalogSkillIds.includes('editorial-landing'), 'editorial-landing skill is indexed in catalog.tsv');
+assert.ok(existsSync(join(library, 'skills/editorial-landing/ENTRY.md')), 'editorial-landing includes ENTRY.md');
 for (const dsRef of ['ENTRY.md', 'references/checklist.md', 'references/token-architecture.md']) {
   assert.ok(existsSync(join(library, 'skills/design-system', dsRef)), `design-system includes ${dsRef}`);
 }
@@ -196,7 +198,7 @@ for (const entry of readdirSync(join(library, 'skills'))) {
   }
 }
 const config = json(join(plugin, 'sync.config.json'));
-for (const preserved of ['craft', 'directions.md', 'skills/design-system']) {
+for (const preserved of ['craft', 'directions.md', 'skills/design-system', 'skills/editorial-landing']) {
   assert.ok(config.preservedPaths.includes(preserved), `sync.config.json preserves ${preserved}`);
 }
 for (const name of readdirSync(join(plugin, 'overlays'))) {

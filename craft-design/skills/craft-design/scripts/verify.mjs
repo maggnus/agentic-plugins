@@ -5,7 +5,7 @@ import { basename, extname, dirname, resolve, join, relative, sep } from 'node:p
 import { fileURLToPath } from 'node:url';
 import { requireReady } from './craft-guide.mjs';
 import { launchBrowser, sha256, exitClean, computeSourceDigest, collectLocalAssets } from './cdp.mjs';
-import { runTokensCheck } from './tokens.mjs';
+import { runTokensCheck, inspectHtml } from './tokens.mjs';
 import { parseShotArgs, runShot, renderOverviewSheet } from './shot.mjs';
 
 export const VERIFY_STDOUT_BUDGET_BYTES = 6500;
@@ -15,6 +15,12 @@ const STATIC_TOKEN_CODES = new Set([
   'theme-markers', 'theme-position', 'theme-registry', 'undefined-token',
   'literal', 'token-cycle', 'unused-token', 'svg-colors', 'external-css',
   'google-fonts-axis', 'google-fonts-script',
+]);
+const SKETCH_STATIC_TOKEN_CODES = new Set([
+  'undefined-token', 'token-cycle', 'unused-token', 'google-fonts-axis', 'google-fonts-script',
+]);
+const SKETCH_BLOCKING_TOKEN_CODES = new Set([
+  'undefined-token', 'token-cycle', 'google-fonts-axis',
 ]);
 const VALID_RESOLUTIONS = new Set(['false-positive', 'source-exception', 'verified-after-scroll']);
 
@@ -798,6 +804,59 @@ function isAdvisoryTokenFinding(f) {
   return f?.severity === 'advisory' || f?.code === 'svg-colors';
 }
 
+function runSketchStaticTokens(ctx, { results, diagnostics, advisories }) {
+  const logPath = join(ctx.directory, 'tokens-static.log');
+  const check = { name: 'tokens-static', exitCode: 0, error: null, signal: null, log: logPath, hasFindings: false };
+  results.push(check);
+  try {
+    const html = readFileSync(ctx.source, 'utf8');
+    const staticRes = inspectHtml(html, {
+      sourceFile: ctx.source,
+      projectCss: ctx.projectCss,
+      regime: ctx.regime,
+    });
+    const findings = [];
+    const logLines = [];
+    let blockingCount = 0;
+    for (const w of staticRes.warnings) {
+      if (!SKETCH_STATIC_TOKEN_CODES.has(w.code)) continue;
+      const isBlocking = SKETCH_BLOCKING_TOKEN_CODES.has(w.code);
+      const severity = isBlocking ? 'warning' : 'advisory';
+      const item = { code: w.code, severity, message: w.message, line: w.line ?? null, selector: w.selector ?? null, phase: 'static' };
+      findings.push(item);
+      logLines.push(`${severity} ${w.code}: ${ctx.source}${w.line ? ':' + w.line : ''}${w.selector ? ' [' + w.selector + ']' : ''}: ${w.message}`);
+      if (isBlocking) {
+        blockingCount++;
+        diagnostics.push({ ...item, check: 'tokens-static', severity: 'warning', repair: repairs[w.code] ?? 'Fix the broken token or Google Fonts axis reference.' });
+      } else {
+        advisories.push({ ...item, check: 'tokens-static', severity: 'advisory', repair: repairs[w.code] ?? 'Advisory static token notice; clean up before full verify.' });
+      }
+    }
+    logLines.push(`tokens-static: ${blockingCount} warning(s), ${findings.length - blockingCount} advisory (sketch fast static check)`);
+    writeFileSync(logPath, logLines.join('\n') + '\n');
+    const staticReport = {
+      schemaVersion: 1,
+      source: ctx.source,
+      sourceSha256: ctx.before,
+      widths: ctx.widthList,
+      browserAvailable: false,
+      staticOnly: true,
+      findings,
+      exceptions: staticRes.exceptions,
+      summary: { warnings: blockingCount, advisory: findings.length - blockingCount },
+    };
+    writeFileSync(join(ctx.directory, 'tokens-static.json'), JSON.stringify(staticReport, null, 2) + '\n');
+    check.hasFindings = blockingCount > 0;
+    check.exitCode = blockingCount > 0 ? 1 : 0;
+    return { tokenReport: staticReport, activeTokenWarnings: blockingCount };
+  } catch (error) {
+    check.exitCode = 1;
+    check.evidenceError = error.message;
+    writeFileSync(logPath, error.message + '\n');
+    return { tokenReport: null, activeTokenWarnings: 0 };
+  }
+}
+
 function buildCompositionProfile(reportsByWidth, frames, guideState) {
   const desktopFrame = frames.find(f => f.width === 1440) ?? frames.find(f => f.width >= 768) ?? frames[0];
   if (!desktopFrame) return { compositionProfile: null, compositionSummary: null, desktopWidth: null };
@@ -1032,7 +1091,7 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
     checkFailures: results.filter(r => r.error || r.evidenceError || (r.exitCode !== 0 && !validationExit(r))).length,
     ...(cappedFindingsTotal > 0 ? { cappedFindings: cappedFindingsTotal } : {}),
   };
-  const tokensOk = stage === 'sketch' ? true : counts.tokenWarnings === 0;
+  const tokensOk = counts.tokenWarnings === 0;
   const framesOk = stage === 'tokens-only' ? true : frames.length === widthList.length;
   const technicalPassed = unchanged && counts.checkFailures === 0 && tokensOk && counts.renderErrors === 0 && framesOk;
   const reviewResolved = stage === 'sketch' ? true : counts.unresolvedReviews === 0;
@@ -1488,7 +1547,7 @@ export async function verifyInProcess(argv, externalBrowser = null, { captureOut
   let overviewHighContrastDesktopPath = null;
   let overviewHighContrastMobilePath = null;
   let overviewTabsPath = null;
-  const skippedInSketch = ctx.stage === 'sketch' ? ['tokens', 'tokens-dark', 'inspect-dark', 'tabs'] : [];
+  const skippedInSketch = ctx.stage === 'sketch' ? ['tokens-runtime', 'tokens-dark', 'inspect-dark', 'tabs'] : [];
   const primaryStaticKeys = new Set();
   const reportsByWidth = new Map();
 
@@ -1535,8 +1594,12 @@ export async function verifyInProcess(argv, externalBrowser = null, { captureOut
   };
 
   try {
-    // 1. Primary tokens check (reusing browser if available; skipped in --stage sketch for fast canvas feedback).
-    if (ctx.stage !== 'sketch') {
+    // 1. Primary tokens check (in --stage sketch: fast <50ms static-only check without browser mutations).
+    if (ctx.stage === 'sketch') {
+      const skTok = runSketchStaticTokens(ctx, { results, diagnostics, advisories });
+      tokenReport = skTok.tokenReport;
+      activeTokenWarnings = skTok.activeTokenWarnings;
+    } else {
       const logPath = join(ctx.directory, 'tokens.log');
       const check = { name: 'tokens', exitCode: null, error: null, signal: null, log: logPath };
       results.push(check);
@@ -2023,7 +2086,7 @@ export async function verifyInProcess(argv, externalBrowser = null, { captureOut
 function verifyWithRunner(argv, run) {
   const ctx = parseVerifyContext(argv);
   const results = [], diagnostics = [], advisories = [], frames = [], stateFrames = [], deferredInCalibrate = [];
-  const skippedInSketch = ctx.stage === 'sketch' ? ['tokens', 'tokens-dark', 'inspect-dark', 'tabs'] : [];
+  const skippedInSketch = ctx.stage === 'sketch' ? ['tokens-runtime', 'tokens-dark', 'inspect-dark', 'tabs'] : [];
   const stateCoverage = emptyStateCoverage();
 
   // Fail-fast: reject invalid or stale --resolutions BEFORE invoking any runner.
@@ -2052,6 +2115,11 @@ function verifyWithRunner(argv, run) {
         ];
   let tokenReport = null;
   let activeTokenWarnings = 0;
+  if (ctx.stage === 'sketch') {
+    const skTok = runSketchStaticTokens(ctx, { results, diagnostics, advisories });
+    tokenReport = skTok.tokenReport;
+    activeTokenWarnings = skTok.activeTokenWarnings;
+  }
   let overviewPath = null;
   let overviewMobilePath = null;
   let overviewDarkDesktopPath = null;

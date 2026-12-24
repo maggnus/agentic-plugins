@@ -434,7 +434,10 @@ export function attemptsGuide(command,cwd,root,depth=0) {
   for(const piece of segments) {
     let args;try{args=words(piece);}catch{continue;}
     if(args[0]==='cd' && args.length===2){directory=resolveGuidePath(directory,args[1]);continue;}
-    if(basename(args[0]??'')==='node' && isGuideScriptPath(directory,args[1]??'',root) && ['begin','next','status','decide','cancel'].includes(args[2]))return true;
+    if(basename(args[0]??'')==='node' && isGuideScriptPath(directory,args[1]??'',root)) {
+      const verb=args[2]==='--no-guard'?args[3]:args[2];
+      if(['begin','next','status','decide','cancel'].includes(verb))return true;
+    }
     if(['sh','bash','zsh'].includes(basename(args[0]??'')) && ['-c','-lc'].includes(args[1]) && args.length===3 && attemptsGuide(args[2],directory,root,depth+1))return true;
   }
   return false;

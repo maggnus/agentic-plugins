@@ -421,7 +421,15 @@ document.getElementById('btn-theme').onclick = () => {
   {
     const gfReg = JSON.parse(readFileSync(join(skill, 'references/google-fonts.json'), 'utf8'));
     assert.equal(gfReg.schemaVersion, 1);
-    assert.ok(Object.keys(gfReg.families).length >= 55, 'google-fonts.json covers >= 55 verified families');
+    assert.ok(Object.keys(gfReg.families).length >= 65, 'google-fonts.json covers >= 65 verified families');
+    for (const cyrFam of ['Cormorant Garamond', 'Playfair Display', 'Oswald', 'Unbounded', 'Dela Gothic One', 'Manrope']) {
+      assert.ok(gfReg.families[cyrFam]?.scripts?.includes('cyrillic'), `google-fonts.json includes Cyrillic display/sans family ${cyrFam}`);
+    }
+    const cyrDisplayHtml = `<!doctype html><html lang="ru"><head>
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400..700;1,400&family=Unbounded:wght@400..800&family=Dela+Gothic+One&family=Manrope:wght@400..700&display=swap">
+      <style>/* tokens:start */:root{--bg:#fff;--fg:#111}/* tokens:end */body{background:var(--bg);color:var(--fg)}</style>
+    </head><body><h1>Шахматный клуб «Ферзь»</h1></body></html>`;
+    assert.deepEqual(validateGoogleFontLinks(cyrDisplayHtml), [], 'new Cyrillic display Google Fonts pass static axis/script validation cleanly');
     assert.equal(gfReg.families['IBM Plex Sans'].reserved, true, 'IBM Plex Sans carries RFN reserved: true');
     assert.equal(gfReg.families['Space Grotesk'].weights[1], 700, 'Space Grotesk max weight is 700');
     assert.equal(gfReg.families['Space Grotesk'].italic, false, 'Space Grotesk has no italic');
@@ -647,6 +655,36 @@ h1 { font-size: clamp(56px, 8vw, 132px); }
       for (const code of ['cramped-multi-column', 'lopsided-grid-void', 'underline-focus-box', 'focus-ring-low-contrast', 'excessive-section-gap', 'duplicate-viewport-cta']) {
         assert.ok(!goodCodes.has(code), `clean layout & focus craft avoids ${code}`);
       }
+
+      // Focus-ring halo regression: soft translucent/blurred box-shadow halos, crisp inner ring + soft outer halo,
+      // strong outline + soft box-shadow halo, and white focus rings over photo hero must NOT trigger false focus-ring-low-contrast.
+      const photoSvg = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400"><rect width="1200" height="400" fill="#17241e"/></svg>');
+      writeFileSync(join(craftDir, 'focus-halo.html'), `<!doctype html><html><head><style>
+        * { box-sizing: border-box; }
+        body { margin: 0; font-family: system-ui, sans-serif; background: #141716; color: #f4f1ea; padding: 32px; }
+        .row { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
+        button { min-height: 44px; padding: 0 20px; border-radius: 6px; border: 1px solid #c69a52; background: #1c2220; color: #f4f1ea; cursor: pointer; }
+        #btn-outline-halo:focus-visible { outline: 2px solid #f4f1ea; outline-offset: 2px; box-shadow: 0 0 0 6px rgba(198, 154, 82, 0.25); }
+        #btn-double-halo:focus-visible { outline: none; box-shadow: 0 0 0 2px #f4f1ea, 0 0 0 6px rgba(198, 154, 82, 0.24), 0 0 14px rgba(198, 154, 82, 0.35); }
+        #btn-blur-halo:focus-visible { outline: none; box-shadow: 0 0 12px 4px rgba(198, 154, 82, 0.45); }
+        .photo-hero { position: relative; min-height: 240px; padding: 32px; background: #f4f1ea; overflow: hidden; }
+        .photo-hero img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+        .photo-hero button { position: relative; z-index: 1; background: rgba(0,0,0,0.35); color: #ffffff; border: 1px solid #ffffff; }
+        .photo-hero button:focus-visible { outline: 2px solid #ffffff; outline-offset: 3px; }
+      </style></head><body>
+        <div class="row">
+          <button id="btn-outline-halo" type="button">Outline + soft halo</button>
+          <button id="btn-double-halo" type="button">Crisp ring + soft outer halo</button>
+          <button id="btn-blur-halo" type="button">Soft blurred glow</button>
+        </div>
+        <section class="photo-hero">
+          <img src="${photoSvg}" alt="Dark walnut hall">
+          <button id="btn-photo-focus" type="button">Hero action</button>
+        </section>
+      </body></html>`);
+      const haloRep = await inspectOne(join(craftDir, 'focus-halo.html'));
+      const haloFocusIssues = haloRep.findings.filter(f => f.code === 'focus-ring-low-contrast');
+      assert.equal(haloFocusIssues.length, 0, 'soft box-shadow halos, crisp+halo pairs, and photo-hero focus rings emit 0 false focus-ring-low-contrast: ' + JSON.stringify(haloFocusIssues));
 
       // Verify preview.mjs disables undeclared themes and emulates @media (prefers-color-scheme: dark).
       const prevProc2 = spawn(process.execPath, [join(scriptsDir, 'preview.mjs'), craftDir, '--port', '4292'], { stdio: ['ignore', 'pipe', 'pipe'] });

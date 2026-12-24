@@ -86,7 +86,8 @@
   "preservedPaths": [
     "craft",
     "directions.md",
-    "skills/design-system"
+    "skills/design-system",
+    "skills/editorial-landing"
   ],
   "craftRequiresOverrides": {
     "web-prototype": [

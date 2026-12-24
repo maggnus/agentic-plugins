@@ -15,7 +15,7 @@ import { capabilities, validatePlan, curriculum } from '../skills/craft-design/s
 import { findBrowser, launchBrowser, collectLocalAssets, resolveLocalAssetPath } from '../skills/craft-design/scripts/cdp.mjs';
 import { parseShotArgs, runShot } from '../skills/craft-design/scripts/shot.mjs';
 import { verify, detectTabLayoutShifts, computeFlaggedStrips, fitStdoutPayload, VERIFY_STDOUT_BUDGET_BYTES } from '../skills/craft-design/scripts/verify.mjs';
-import { assertSafeUrl, fetchSafe, isBlockedIp, validateOpenverseId, importImage, sanitizeImageStem, MAX_IMAGE_BYTES } from '../skills/craft-design/scripts/images.mjs';
+import { assertSafeUrl, fetchSafe, isBlockedIp, isFakeIp, isFakeIpV4, TRUSTED_MEDIA_HOSTS, validateOpenverseId, importImage, sanitizeImageStem, MAX_IMAGE_BYTES } from '../skills/craft-design/scripts/images.mjs';
 import { waitForExpectations } from '../skills/craft-design/scripts/contract.mjs';
 import { guard, words } from '../hooks/guard.mjs';
 
@@ -451,6 +451,96 @@ try {
     /refused/i,
     'images fetchSafe blocks SSRF redirect target'
   );
+  // Package 2: macOS TUN / fake-IP (198.18.0.0/15) support for trusted media domains + explicit opt-in,
+  // while strictly blocking raw IP literals and all private/loopback/link-local/ULA ranges.
+  {
+    assert.equal(isFakeIpV4('198.18.0.103'), true, '198.18.0.103 is fake-IP');
+    assert.equal(isFakeIp('198.19.255.254'), true, '198.19.255.254 is fake-IP');
+    assert.equal(isFakeIp('::ffff:198.18.0.55'), true, 'IPv4-mapped fake-IP recognized');
+    assert.equal(isFakeIp('198.20.0.1'), false, '198.20.0.1 is outside 198.18.0.0/15');
+    assert.equal(isBlockedIp('198.18.0.103'), true, 'isBlockedIp remains fail-closed for 198.18.0.0/15 by default');
+    for (const host of ['commons.wikimedia.org', 'upload.wikimedia.org', 'api.openverse.org']) {
+      assert.ok(TRUSTED_MEDIA_HOSTS.has(host), `TRUSTED_MEDIA_HOSTS includes ${host}`);
+    }
+    const fakeIpResolver = async () => [{ address: '198.18.0.103', family: 4 }];
+    // Raw IP literals in URL are NEVER allowed, even with allowFakeIp: true.
+    for (const rawIpUrl of ['http://198.18.0.103/a.png', 'https://198.19.0.1/b.png', 'https://93.184.216.34/c.png', 'http://[::1]/d.png']) {
+      await assert.rejects(() => assertSafeUrl(rawIpUrl, fakeIpResolver, { allowFakeIp: true }), /raw IP|refused/i, `raw IP URL refused even with allowFakeIp: ${rawIpUrl}`);
+    }
+    // Trusted media domains resolving to 198.18.0.0/15 succeed without flags.
+    for (const trustedUrl of [
+      'https://commons.wikimedia.org/w/api.php?action=query',
+      'https://upload.wikimedia.org/wikipedia/commons/a/ab/Chess.jpg',
+      'https://api.openverse.org/v1/images/?q=chess',
+    ]) {
+      const safe = await assertSafeUrl(trustedUrl, fakeIpResolver);
+      assert.equal(safe.href, trustedUrl, `trusted host ${safe.hostname} allowed over 198.18.0.0/15`);
+    }
+    // Trusted media domains resolving to real private/loopback/link-local/ULA IPs remain strictly blocked!
+    for (const badAddr of ['127.0.0.1', '10.0.0.1', '172.16.0.1', '192.168.1.1', '169.254.169.254', 'fc00::1', 'fe80::1']) {
+      await assert.rejects(
+        () => assertSafeUrl('https://commons.wikimedia.org/w/api.php', async () => [{ address: badAddr, family: badAddr.includes(':') ? 6 : 4 }], { allowFakeIp: true }),
+        /refused/i,
+        `trusted host resolving to ${badAddr} stays blocked`
+      );
+    }
+    // Untrusted domain over 198.18.0.0/15 is rejected by default with clear diagnostic, allowed with allowFakeIp or CRAFT_ALLOW_FAKE_IP=1.
+    await assert.rejects(
+      () => assertSafeUrl('https://thirdparty.example/photo.jpg', fakeIpResolver),
+      /--allow-fake-ip|CRAFT_ALLOW_FAKE_IP=1/,
+      'third-party fake-IP refusal mentions --allow-fake-ip / CRAFT_ALLOW_FAKE_IP=1'
+    );
+    await assert.doesNotReject(
+      () => assertSafeUrl('https://thirdparty.example/photo.jpg', fakeIpResolver, { allowFakeIp: true }),
+      'third-party fake-IP allowed with { allowFakeIp: true }'
+    );
+    const prevEnv = process.env.CRAFT_ALLOW_FAKE_IP;
+    process.env.CRAFT_ALLOW_FAKE_IP = '1';
+    try {
+      await assert.doesNotReject(
+        () => assertSafeUrl('https://thirdparty.example/photo.jpg', fakeIpResolver),
+        'third-party fake-IP allowed with CRAFT_ALLOW_FAKE_IP=1'
+      );
+    } finally {
+      if (prevEnv === undefined) delete process.env.CRAFT_ALLOW_FAKE_IP; else process.env.CRAFT_ALLOW_FAKE_IP = prevEnv;
+    }
+    // Mixed DNS response (198.18.0.55 + 127.0.0.1) is still blocked even with allowFakeIp.
+    await assert.rejects(
+      () => assertSafeUrl('https://thirdparty.example/photo.jpg', async () => [{ address: '198.18.0.55', family: 4 }, { address: '127.0.0.1', family: 4 }], { allowFakeIp: true }),
+      /refused/i,
+      'mixed DNS with 127.0.0.1 stays blocked'
+    );
+    // Redirect chain from trusted media host to another hostname resolving to 198.18.0.55 succeeds; redirect to 192.168.1.1 or raw IP fails.
+    let hop = 0;
+    const redirOk = await fetchSafe('https://commons.wikimedia.org/wiki/Special:FilePath/Chess.jpg', {
+      json: false,
+      resolver: async () => [{ address: '198.18.0.55', family: 4 }],
+      fetchImpl: async () => {
+        hop++;
+        if (hop === 1) return new Response('', { status: 302, headers: { location: 'https://cdn-mirror.wikimedia.example/chess.jpg' } });
+        return new Response(new Uint8Array([0xff, 0xd8, 0xff]), { status: 200, headers: { 'content-type': 'image/jpeg' } });
+      },
+    });
+    assert.equal(redirOk.length, 3, 'trusted redirect chain over 198.18.0.0/15 succeeds');
+    await assert.rejects(
+      () => fetchSafe('https://commons.wikimedia.org/wiki/Special:FilePath/Bad.jpg', {
+        json: false,
+        resolver: async host => [{ address: host === 'commons.wikimedia.org' ? '198.18.0.55' : '192.168.1.10', family: 4 }],
+        fetchImpl: async () => new Response('', { status: 302, headers: { location: 'https://evil-lan.example/x.jpg' } }),
+      }),
+      /refused/i,
+      'trusted redirect to private 192.168.1.10 stays blocked'
+    );
+    await assert.rejects(
+      () => fetchSafe('https://commons.wikimedia.org/wiki/Special:FilePath/Raw.jpg', {
+        json: false,
+        resolver: fakeIpResolver,
+        fetchImpl: async () => new Response('', { status: 302, headers: { location: 'http://198.18.0.55/raw.jpg' } }),
+      }),
+      /raw IP|refused/i,
+      'trusted redirect to raw IP 198.18.0.55 stays blocked'
+    );
+  }
   const imagesSrc = readFileSync(join(skill, 'scripts/images.mjs'), 'utf8');
   assert.ok(imagesSrc.includes('${OPENVERSE}${encodeURIComponent(id)}/'), 'openverse ref id is URL-encoded');
   for (const badId of ['', '   ', '.', '..', '../../evil', 'a/b', 'a\\b', 'a?b', 'a#b', 'a b']) {
@@ -686,6 +776,58 @@ try {
       const onDarkDarkRes = await runTokens(onDarkDualHtml, { widths: [1440, 390], theme: 'dark' });
       assert.equal(onDarkDarkRes.status, 0, '.on-dark + [data-theme=dark] passes in dark mode with 0 possible-duplicate/mutation-no-effect: ' + onDarkDarkRes.stdout);
       assert.equal(onDarkDarkRes.data.summary.warnings, 0);
+
+      // Package 4: Contrast chapters (.on-dark, .chapter-paper, .chapter-light, .band-*) overriding --bg/--fg/--surface/--accent
+      // (inside tokens:start..end, via var() below tokens:end, or directly in linked styles.css) produce 0 false possible-duplicate,
+      // while genuine copied color literals still fail.
+      {
+        const chapterThemeBase = `:root{--bg:#12100e;--fg:#f1efe8;--surface:#1c1916;--accent:#c69a52;--ink-paper:#12100e;--paper-bg:#f1efe8;--paper-surface:#ffffff;--paper-accent:#8a5e1a;--font-body:sans-serif}`;
+        const chapterInlineTheme = `${chapterThemeBase}
+          .chapter-paper{--bg:#f1efe8;--fg:#12100e;--surface:#ffffff;--accent:#8a5e1a}
+          .on-dark{--bg:#12100e;--fg:#f1efe8;--surface:#1c1916}
+          .band-brass{--bg:#c69a52;--fg:#12100e;--accent:#12100e}`;
+        const chapterInlineCss = `body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}
+          .chapter-paper,.chapter-light,.on-dark,.band-brass{background:var(--bg);color:var(--fg);padding:24px}
+          .chapter-light{--bg:var(--paper-bg);--fg:var(--ink-paper);--surface:var(--paper-surface);--accent:var(--paper-accent)}
+          .chapter-paper .card{background:var(--surface);border:1px solid var(--accent);padding:16px}
+          .lead{color:var(--ink-paper)}.pill{background:var(--paper-bg);color:var(--ink-paper)}a{color:var(--accent)}`;
+        const chapterInlineHtml = wrap(
+          chapterInlineTheme,
+          chapterInlineCss,
+          `<main>
+            <section class="on-dark"><h1>Nocturnal Salon</h1><a href="#p">Visit</a></section>
+            <section class="chapter-paper"><div class="card"><h2 class="lead">Archival Spread</h2><p>Warm paper chapter.</p></div></section>
+            <section class="chapter-light"><span class="pill">Notice</span><a href="#l">Read</a></section>
+            <section class="band-brass"><h2>Evening Finals</h2></section>
+          </main>`
+        );
+        const chapterInlineRes = await runTokens(chapterInlineHtml, { widths: [1440] });
+        assert.equal(chapterInlineRes.status, 0, 'contrast chapters pass cleanly with 0 false possible-duplicate: ' + chapterInlineRes.stdout);
+        assert.ok(!chapterInlineRes.data.findings.some(f => f.code === 'possible-duplicate'), 'zero false possible-duplicate in contrast chapters');
+
+        // Linked styles.css with contrast chapter literal overrides outside tokens:start..end -> 0 false possible-duplicate & exit 0.
+        const modChapDir = join(work, 'mod-contrast-chapters');
+        mkdirSync(modChapDir, { recursive: true });
+        writeFileSync(join(modChapDir, 'tokens.css'), `/* tokens:start */\n${chapterThemeBase}\n/* tokens:end */\n`);
+        writeFileSync(join(modChapDir, 'styles.css'), `body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}
+          .chapter-paper{--bg:#f1efe8;--fg:#12100e;--surface:#ffffff;--accent:#8a5e1a;background:var(--bg);color:var(--fg);padding:24px}
+          .chapter-paper .card{background:var(--surface);border:1px solid var(--accent);padding:16px}
+          .chapter-light{--bg:#f1efe8;--fg:#12100e;--surface:#ffffff;background:var(--bg);color:var(--fg);padding:24px}
+          .on-dark{--bg:#12100e;--fg:#f1efe8;--surface:#1c1916;background:var(--bg);color:var(--fg);padding:24px}
+          .band-brass{--bg:#c69a52;--fg:#12100e;--accent:#12100e;background:var(--bg);color:var(--fg);padding:24px}
+          .lead{color:var(--ink-paper)}.pill{background:var(--paper-bg);color:var(--ink-paper)}a{color:var(--accent)}`);
+        const modChapHtml = join(modChapDir, 'index.html');
+        writeFileSync(modChapHtml, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="./tokens.css"><link rel="stylesheet" href="./styles.css"></head><body><main><section class="on-dark"><h1>Salon</h1><a href="#p">Visit</a></section><section class="chapter-paper"><div class="card"><h2 class="lead">Spread</h2></div></section><section class="chapter-light"><span class="pill">Tag</span><a href="#l">Read</a></section><section class="band-brass"><h2>Band</h2></section></main></body></html>`);
+        const modChapRes = await runTokensCheck({ file: modChapHtml, widths: [1440], strict: true, json: true, logger: silentLogger }, sharedBrowser);
+        assert.equal(modChapRes.exitCode, 0, 'linked styles.css contrast chapters pass cleanly: ' + JSON.stringify(modChapRes.report.findings));
+        assert.ok(!modChapRes.report.findings.some(f => f.code === 'possible-duplicate'));
+
+        // Copied literal color outside contrast chapter overrides still fails with possible-duplicate/literal!
+        const badDupChapHtml = chapterInlineHtml.replace('</style>', '.copied-bad{color:#c69a52}</style>').replace('</main>', '<p class="copied-bad">Copied accent</p></main>');
+        const badDupChapRes = await runTokens(badDupChapHtml, { widths: [1440] });
+        assert.equal(badDupChapRes.status, 1, 'genuine copied color literal still fails');
+        assert.ok(badDupChapRes.data.findings.some(f => f.code === 'possible-duplicate' || f.code === 'literal'), 'genuine copied color literal caught');
+      }
 
       // B2: Broken overridden binding inside .on-dark must still fail with mutation-no-effect (exit 1).
       const brokenOnDarkHtml = wrap(
@@ -1305,11 +1447,49 @@ try {
       assert.equal(sketchOvBuf.subarray(1, 4).toString(), 'PNG');
       assert.ok(sketchOvBuf.readUInt32BE(16) <= 1440 && sketchOvBuf.readUInt32BE(20) > 0);
       assert.ok(!sketchRes.summary.checks.some(c => c.name === 'tokens' || c.name === 'tokens-dark' || c.name === 'inspect-dark' || c.name.startsWith('inspect-tab-')), '--stage sketch skips tokens, dark theme and tab clicks');
+      assert.ok(sketchRes.summary.checks.some(c => c.name === 'tokens-static' && c.exitCode === 0), '--stage sketch runs fast static token check (tokens-static)');
       assert.ok(sketchRes.summary.compositionProfile?.whitespaceStats?.maxVerticalGapPx >= 140, 'sketch compositionProfile reports whitespaceStats');
       assert.equal(sketchRes.summary.compositionProfile.images.generationTool, 'available');
       assert.match(sketchRes.summary.compositionProfile.declaredFonts ?? '', /Instrument Serif/);
       assert.match(sketchRes.data.next, /overview-1440\.png/, 'sketch next reminds to review overview-1440.png');
       assert.ok(sketchMs < 15000, `sketch completed promptly (${sketchMs}ms)`);
+
+      // Package 4: --stage sketch catches undefined-token, token-cycle, and google-fonts-axis statically (<50ms, no browser mutations),
+      // while routing unused-token and google-fonts-script as non-blocking advisory.
+      {
+        const brokenUndefHtml = flatSectionsHtml.replace('color:var(--fg)', 'color:var(--missing-typo-fg)');
+        writeFileSync(html, brokenUndefHtml);
+        const undefRes = await runChapterVerify(['--stage', 'sketch']);
+        assert.equal(undefRes.status, 1, '--stage sketch fails fast on undefined-token');
+        assert.ok(undefRes.summary.checks.some(c => c.name === 'tokens-static' && c.exitCode === 1), 'tokens-static reports exitCode 1');
+        assert.ok(undefRes.data.topFindings.some(f => f.code === 'undefined-token'), 'topFindings includes undefined-token');
+
+        const brokenCycleHtml = flatSectionsHtml.replace('--accent:#1d4ed8;', '--accent:var(--cyc-b);--cyc-b:var(--accent);');
+        writeFileSync(html, brokenCycleHtml);
+        const cycRes = await runChapterVerify(['--stage', 'sketch']);
+        assert.equal(cycRes.status, 1, '--stage sketch fails fast on token-cycle');
+        assert.ok(cycRes.data.topFindings.some(f => f.code === 'token-cycle'), 'topFindings includes token-cycle');
+
+        const brokenFontAxisHtml = flatSectionsHtml.replace('<style>', '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:ital,wght@0,400;1,800&display=swap"><style>');
+        writeFileSync(html, brokenFontAxisHtml);
+        const fontAxisRes = await runChapterVerify(['--stage', 'sketch']);
+        assert.equal(fontAxisRes.status, 1, '--stage sketch fails fast on google-fonts-axis');
+        assert.ok(fontAxisRes.data.topFindings.some(f => f.code === 'google-fonts-axis'), 'topFindings includes google-fonts-axis');
+
+        const advSketchHtml = flatSectionsHtml
+          .replace('<html lang="en">', '<html lang="ru">')
+          .replace('--accent:#1d4ed8;', '--accent:#1d4ed8;--unused-sketch-tok:#224466;')
+          .replace('<style>', '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:wght@400..700&display=swap"><style>')
+          .replace('Chess Salon', 'Клуб');
+        writeFileSync(html, advSketchHtml);
+        const advSketchRes = await runChapterVerify(['--stage', 'sketch']);
+        assert.equal(advSketchRes.status, 0, '--stage sketch keeps unused-token and google-fonts-script as non-blocking advisory: ' + advSketchRes.stdout);
+        assert.equal(advSketchRes.summary.advisories.filter(a => a.code === 'unused-token').length, 1, 'unused-token routed once to advisories in sketch');
+        assert.equal(advSketchRes.summary.advisories.filter(a => a.code === 'google-fonts-script').length, 1, 'google-fonts-script routed once to advisories in sketch');
+
+        // Restore original fixture for subsequent full verify tests.
+        writeFileSync(html, flatSectionsHtml);
+      }
 
       // (b) --stage full: overview-1440.png, svg-colors -> advisory (non-blocking), planned-chapter-missing -> advisory (non-blocking).
       const fullChapterRes = await runChapterVerify();
@@ -2254,7 +2434,7 @@ try {
     const deliveryRec = caps.find(c => c.id === 'delivery')?.recommendation ?? '';
     const inspectRec = caps.find(c => c.id === 'inspection')?.recommendation ?? '';
     const assetsRec = caps.find(c => c.id === 'assets')?.recommendation ?? '';
-    assert.ok(deliveryRec.includes('7.5 KB') && !deliveryRec.includes('8.5 KB'), 'capabilities.json delivery threshold matches 7.5 KB');
+    assert.ok(deliveryRec.includes('14 KB') && !deliveryRec.includes('8.5 KB'), 'capabilities.json delivery threshold matches 14 KB');
     assert.ok(!deliveryRec.includes('every final PNG') && !inspectRec.includes('view every resulting PNG'), 'capabilities.json uses tiered visual inspection');
     assert.ok(assetsRec.includes('images.mjs import'), 'capabilities.json documents images.mjs import');
   }

@@ -22,20 +22,20 @@ node <skill>/scripts/craft-guide.mjs begin --state <abs-artifact-dir>/.craft-gui
 
 Run guide calls standalone with the absolute skill path (no variables, `cd &&`, pipes, or redirects) and absolute `--state`/`--plan` paths. On guarded hosts (Claude Code, Codex with trusted `/hooks`, Antigravity), retry once verbatim in the same directory if unobserved; on hookless runtimes (OpenCode, Qwen, standalone CLI), pass `--no-guard`.
 
-**Default packet-file delivery (> 7.5 KB):** packets over 7.5 KB write full rules (including `Receipt:`) to `.craft-guide-packet.md` beside the state file and print a compact stdout card. Read `.craft-guide-packet.md` before acking `next --state FILE --receipt TOKEN` (`--inline` forces full stdout). Use `status --state FILE` to resume.
+**Default packet-file delivery (> 14 KB):** oversized packets write full rules (including `Receipt:`) to `.craft-guide-packet.md` beside the state file and print a compact card. Read `.craft-guide-packet.md`, then run the **2-call start** (`decide --state FILE --ack-base <receipt> --json ...`) or step via `next --state FILE --receipt TOKEN` (`--inline` forces full stdout). Use `status --state FILE` to resume.
 
 ## 2. Route, contract & design plan
 
-Search with `catalog --query`; never read `library/catalog.tsv` whole. Preview at most two entries (`entry --id ID` or `read --path skills/ID/`), then run `decide`:
+Search with `catalog --query`; never read `library/catalog.tsv` whole. Preview at most two entries (`entry --id ID` supports both skills and directions, or `read --path skills/ID/`), then run `decide`:
 ```sh
-node <skill>/scripts/craft-guide.mjs decide --state <abs>/.craft-guide.json --json '{"regime":"editorial|instrument|publication","visualPath":"direct|reference|generated","reason":"...","tools":{"generation":{"status":"...","evidence":"..."},"viewing":{"status":"...","evidence":"..."}},"visualContract":{"source":"custom-spec","palette":"...","tonalPlan":"...","typography":"...","inspiredBy":"directions.md#..."},"entryId":"...","entrySections":["01","02"],"use":["library","tokens","preview"]}'
+node <skill>/scripts/craft-guide.mjs decide --state <abs>/.craft-guide.json --ack-base <receipt> --json '{"regime":"editorial|instrument|publication","visualPath":"generated|reference|direct","reason":"...","tools":{"generation":{"status":"...","evidence":"..."},"viewing":{"status":"...","evidence":"..."}},"visualContract":{"source":"custom-spec","palette":"...","tonalPlan":"...","typography":"...","inspiredBy":"directions.md#..."},"entryId":"editorial-landing","use":["library","tokens","preview"]}'
 ```
-- **`regime`:** `editorial` (brands, venues, clubs, studios, launches — `tokens.mjs` keeps broken refs/fonts blocking while decorative CSS, shadows, gradients, and display sizes stay non-blocking `advisory`), `instrument` (dashboards, tools, design systems — strict token binding), `publication` (essays, docs, reports, print).
-- **`visualPath`:** `reference` for supplied assets; `generated` when bespoke art-directed photography or editorial illustration elevates the world (with generator + viewer); `direct` for monumental typography, bespoke vector/SVG art, live interactive centerpieces, fixed systems, `instrument`, or local edits.
-- **`visualContract`:** `library-system` (`DESIGN.md` + `tokens.css` auto-load; no `USAGE.md`), `custom-spec` (derive colors, type, and spatial geometry freshly from the brief; `directions.md#<id>` optional for compositional geometry), or `project-brand`.
-- **Lean delivery:** `anti-ai-slop.md` + `composition.md` (on `editorial`) or `typography-hierarchy-editorial.md` (on `publication`), entry-required craft rules, and the chosen `ENTRY.md` + core sections auto-load; extra craft docs (`color`, `typography`, `laws-of-ux`) remain on demand via `read --path craft/<name>.md`. Pull extra split sections with `read --path skills/<id>/sections/ --pick 01,02`. Read `<skill>/references/inspection.md` on demand for `verify.mjs` failures or `--scenario`/`--contract`.
+- **`regime`:** `editorial` (brands, venues, clubs, studios, launches — `tokens.mjs` keeps broken refs/fonts blocking; decorative CSS/shadows/gradients stay `advisory`), `instrument` (dashboards, tools, design systems — strict tokens), `publication` (essays, docs, reports, print).
+- **`visualPath`:** `reference` for supplied assets; `generated` for art-directed imagery (with generator + viewer); `direct` for monumental type, bespoke SVG, live interactive stages, fixed systems, `instrument`, or local edits.
+- **`visualContract`:** `library-system` (`DESIGN.md` + `tokens.css`), `custom-spec` (subject-grounded palette/type/geometry; `directions.md#<id>` optional), or `project-brand`.
+- **Lean delivery:** `anti-ai-slop.md` + `composition.md` (`editorial`) or `typography-hierarchy-editorial.md` (`publication`), entry craft rules, and `ENTRY.md` pack into 1 detail packet (`64 KB` page; `<= 14 KB` goes inline to `READY`). Extra craft docs (`color`, `typography`, `laws-of-ux`), split sections (`read --path skills/<id>/sections/ --pick 01,02`), and `<skill>/references/inspection.md` load on demand.
 
-Before coding, write the **Two-Pass Design Plan** in `charter.md` (Pass 1: brief-specific plan; Pass 2: anti-default + rejected-skeleton review).
+Before coding, write the **Two-Pass Design Plan** in `charter.md` (Pass 1: brief-specific plan + content policy; Pass 2: subject truth, anti-AI-slop, rejected skeletons).
 
 ## 3. Modular live canvas loop & media import
 

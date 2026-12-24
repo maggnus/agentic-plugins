@@ -520,6 +520,34 @@ try {
       assert.equal(goodLocalImgRun.status, 0, 'valid local img/ and data: URLs pass with 0 non-local-image errors: ' + goodLocalImgRun.stdout);
       assert.ok(!goodLocalImgRun.report.findings.some(f => f.code === 'non-local-image'));
 
+      // Dense matrix widgets ([role="grid"], [role="gridcell"], [data-craft-dense-grid]) demote small-target from blocking review to advisory,
+      // while ordinary buttons, links, tabs and inputs keep blocking 44x44px small-target enforcement.
+      const boardCells = Array.from({ length: 64 }, (_, i) => `<button id="sq-${i}" role="gridcell" style="width:32px;height:32px;min-width:0;min-height:0;padding:0;font-size:11px">${i + 1}</button>`).join('');
+      const denseGridHtml = `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>*{box-sizing:border-box}body{margin:0;padding:12px;background:#fff;color:#111;font:14px/1.4 Arial,sans-serif}
+        .chess{display:grid;grid-template-columns:repeat(8,32px);gap:1px;margin-bottom:12px}
+        .cal{display:grid;grid-template-columns:repeat(7,34px);gap:2px;margin-bottom:12px}
+        .cal button{width:34px;height:34px;min-width:0;min-height:0;padding:0;font-size:11px}
+        .tiny-ctrl{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;min-width:0;min-height:0;padding:0;font-size:12px}</style>
+        <body>
+          <div role="grid" aria-label="Chess board" class="chess">${boardCells}</div>
+          <div data-craft-dense-grid class="cal">
+            <button id="cal-1" type="button">1</button>
+            <button id="cal-2" type="button">2</button>
+            <button id="cal-tab" role="tab" type="button" class="tiny-ctrl">Tab</button>
+          </div>
+          <button id="ordinary-small-btn" type="button" class="tiny-ctrl">Go</button>
+          <a id="ordinary-small-link" href="#x" class="tiny-ctrl">Hi</a>
+        </body></html>`;
+      const denseGridRun = await run('dense-grid-390', denseGridHtml, [], 390, 844);
+      const blockingSmallSels = denseGridRun.report.findings.filter(f => f.code === 'small-target').map(f => f.selector);
+      const advisorySmallSels = denseGridRun.report.advisory.filter(f => f.code === 'small-target' && f.severity === 'advisory').map(f => f.selector);
+      assert.ok(!blockingSmallSels.some(s => s.startsWith('#sq-') || s.startsWith('#cal-1') || s.startsWith('#cal-2')), `dense-grid cells must not emit blocking small-target (got ${JSON.stringify(blockingSmallSels)})`);
+      assert.ok(advisorySmallSels.includes('#sq-0') && advisorySmallSels.includes('#cal-1'), 'dense-grid cells emit small-target in report.advisory');
+      assert.ok(blockingSmallSels.includes('#ordinary-small-btn'), 'ordinary small button stays blocking small-target');
+      assert.ok(blockingSmallSels.includes('#ordinary-small-link'), 'ordinary small link stays blocking small-target');
+      assert.ok(blockingSmallSels.includes('#cal-tab'), 'role="tab" inside dense-grid container stays blocking small-target');
+
       // Per-code cap eliminates global maxFindings = 200 cliff:
       // 256 distinct-craftId small-target buttons + 4 text-contrast defects + horizontal-overflow at 390px
       // must NOT set truncated:true and must NEVER drop horizontal-overflow or text-contrast.

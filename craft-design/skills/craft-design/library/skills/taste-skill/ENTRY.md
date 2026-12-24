@@ -1,11 +1,13 @@
 ---
 name: design-taste-frontend
 description: |
-  Anti-slop frontend skill for landing pages, portfolios, and redesigns. The agent reads the brief, infers the right design direction, and ships interfaces that do not look templated. Real design systems when applicable, audit-first on redesigns, strict pre-flight check.
+  React, Next.js, and Tailwind anti-slop frontend skill for interactive web apps, component redesigns, and design-taste audits. Use when React/Next.js/Tailwind or explicit design-taste dials are requested (for standalone HTML/CSS/JS landings, use editorial-landing).
 triggers:
+  - "react landing"
+  - "nextjs frontend"
+  - "tailwind ui"
   - "design taste"
   - "anti slop frontend"
-  - "premium landing page"
   - "portfolio redesign"
   - "visual taste"
 craft:
@@ -37,7 +39,7 @@ craft:
 > - **Subject-grounded type & color (overrides §4.1 / §4.2 / §9.A / §9.B bans where earned):** purposeful serifs, bespoke warm/material palettes, monumental display scale (`64–120px+`), and calibrated `#000000` (with `L <= 0.95` ink) are allowed whenever grounded in the brief or visual contract.
 > - **Target-language punctuation (overrides §9.G EM-DASH BAN):** use real typographic punctuation (`“ ”`, `« »`, proper dashes, and Russian `&nbsp;— `) per `charter-craft.md`.
 > - **Localized imagery only (overrides `picsum.photos` in §4.8):** never link `picsum.photos` or external stock hotlinks; localize assets into `img/` via `images.mjs` or `images.mjs import`.
-> - **Self-contained HTML scope & core sections:** skip React/Next/npm sections (`03`, `04`, `13`, `16–18`) unless React/Next is explicitly requested. Auto-delivered core sections are `01` (Brief Inference) and `02` (Three Dials) — universal copy, register, CTA, and AI-tell rules live conflict-free in `library/craft/anti-ai-slop.md`.
+> - **React/Next.js/Tailwind scope & core sections:** reserve `taste-skill` for explicit React/Next.js/Tailwind frontend requests (for standalone HTML/CSS/JS landing pages, clubs, hospitality venues, and studios, prefer `editorial-landing`). Skip React/Next/npm sections (`03`, `04`, `13`, `16–18`) unless React/Next is explicitly requested. Auto-delivered core sections are `01` (Brief Inference) and `02` (Three Dials) — universal copy, register, CTA, and AI-tell rules live conflict-free in `library/craft/anti-ai-slop.md`.
 
 # tasteskill: Anti-Slop Frontend Skill
 

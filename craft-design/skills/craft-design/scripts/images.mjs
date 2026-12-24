@@ -24,6 +24,16 @@ import { fileURLToPath } from 'node:url';
 const UA = 'craft-design/1.0 (https://github.com/maggnus/agentic-plugins)';
 export const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
+export const TRUSTED_MEDIA_HOSTS = new Set([
+  'commons.wikimedia.org',
+  'upload.wikimedia.org',
+  'api.openverse.org',
+]);
+
+function isFakeIpEnvEnabled() {
+  const raw = String(process.env.CRAFT_ALLOW_FAKE_IP ?? '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'yes';
+}
 
 function fatalError(message) {
   const err = new Error(message);
@@ -126,6 +136,31 @@ export function isBlockedIpv6(ip) {
   return false;
 }
 
+export function isFakeIpV4(ip) {
+  const octets = parseIpv4(ip);
+  if (!octets) return false;
+  return octets[0] === 198 && (octets[1] === 18 || octets[1] === 19);
+}
+
+export function isFakeIp(ip) {
+  const clean = String(ip ?? '').split('%')[0];
+  const family = isIP(clean);
+  if (family === 4) return isFakeIpV4(clean);
+  if (family === 6) {
+    const g = expandIpv6(clean);
+    if (!g) return false;
+    if (
+      (g.slice(0, 5).every(x => x === 0) && (g[5] === 0xffff || g[5] === 0)) ||
+      (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) ||
+      (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0)
+    ) {
+      const v4 = `${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`;
+      return isFakeIpV4(v4);
+    }
+  }
+  return false;
+}
+
 export function isBlockedIp(ip) {
   const clean = String(ip ?? '').split('%')[0];
   const family = isIP(clean);
@@ -134,7 +169,7 @@ export function isBlockedIp(ip) {
   return true;
 }
 
-export async function assertSafeUrl(rawUrl, resolver = lookup) {
+export async function assertSafeUrl(rawUrl, resolver = lookup, { allowFakeIp = isFakeIpEnvEnabled(), trustedRedirect = false } = {}) {
   let u;
   try { u = new URL(rawUrl); } catch { throw fatalError(`invalid URL: ${rawUrl}`); }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
@@ -156,7 +191,7 @@ export async function assertSafeUrl(rawUrl, resolver = lookup) {
   }
   if (isIP(host)) {
     if (isBlockedIp(host)) throw fatalError(`refused private/loopback/link-local IP: ${host}`);
-    return u;
+    throw fatalError(`refused raw IP address in URL: ${host}`);
   }
   let records;
   try {
@@ -167,8 +202,16 @@ export async function assertSafeUrl(rawUrl, resolver = lookup) {
   if (!Array.isArray(records) || !records.length) {
     throw new Error(`DNS lookup returned no addresses for ${host}`);
   }
+  const fakeIpAllowed = Boolean(allowFakeIp || trustedRedirect || TRUSTED_MEDIA_HOSTS.has(host));
   for (const rec of records) {
     if (isBlockedIp(rec.address)) {
+      if (isFakeIp(rec.address)) {
+        if (fakeIpAllowed) continue;
+        throw fatalError(
+          `refused host ${host} resolving to TUN/fake-IP range ${rec.address} (198.18.0.0/15); `
+          + 'pass --allow-fake-ip or set CRAFT_ALLOW_FAKE_IP=1 if using a macOS TUN proxy'
+        );
+      }
       throw fatalError(`refused host ${host} resolving to private/loopback/link-local IP ${rec.address}`);
     }
   }
@@ -199,10 +242,13 @@ async function readBoundedBuffer(res, maxBytes = MAX_IMAGE_BYTES) {
   return Buffer.concat(chunks, total);
 }
 
-export async function fetchSafe(url, { json = true, maxBytes = MAX_IMAGE_BYTES, resolver = lookup, fetchImpl = fetch } = {}) {
+export async function fetchSafe(url, { json = true, maxBytes = MAX_IMAGE_BYTES, resolver = lookup, fetchImpl = fetch, allowFakeIp = isFakeIpEnvEnabled(), trustedSource = false } = {}) {
   let current = url;
+  let trustedChain = Boolean(trustedSource);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    await assertSafeUrl(current, resolver);
+    const u = await assertSafeUrl(current, resolver, { allowFakeIp, trustedRedirect: trustedChain });
+    const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
+    if (hop === 0 && TRUSTED_MEDIA_HOSTS.has(host)) trustedChain = true;
     const res = await fetchImpl(current, {
       headers: { 'User-Agent': UA },
       redirect: 'manual',
@@ -236,11 +282,11 @@ export async function fetchSafe(url, { json = true, maxBytes = MAX_IMAGE_BYTES, 
   throw fatalError(`too many redirects (>${MAX_REDIRECTS})`);
 }
 
-async function fetchRetry(url, { json = true, tries = 3 } = {}) {
+async function fetchRetry(url, { json = true, tries = 3, allowFakeIp = isFakeIpEnvEnabled(), trustedSource = false } = {}) {
   let last;
   for (let i = 0; i < tries; i++) {
     try {
-      return await fetchSafe(url, { json });
+      return await fetchSafe(url, { json, allowFakeIp, trustedSource });
     } catch (err) {
       if (err?.noRetry) throw err;
       last = err;
@@ -257,10 +303,10 @@ const text = html => String(html ?? '').replace(/<[^>]*>/g, '').replace(/&amp;/g
 const freeLicense = name => /^(cc0|public domain|pd\b|pd-|cc[ -]by(-sa)?[ -][\d.]+)/i.test(name) && !/\b(nc|nd)\b/i.test(name);
 
 const COMMONS = 'https://commons.wikimedia.org/w/api.php?format=json&formatversion=2&action=query';
-async function commonsInfo(titles, max) {
+async function commonsInfo(titles, max, allowFakeIp) {
   const url = `${COMMONS}&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=${max}`
     + `&iiextmetadatafilter=LicenseShortName|Artist|LicenseUrl|ObjectName&titles=${encodeURIComponent(titles.join('|'))}`;
-  const pages = (await fetchRetry(url)).query?.pages ?? [];
+  const pages = (await fetchRetry(url, { allowFakeIp, trustedSource: true })).query?.pages ?? [];
   return pages.filter(p => p.imageinfo).map(p => {
     const ii = p.imageinfo[0], meta = ii.extmetadata ?? {};
     return {
@@ -271,10 +317,10 @@ async function commonsInfo(titles, max) {
     };
   });
 }
-async function commonsSearch(query, { limit, max }) {
+async function commonsSearch(query, { limit, max, allowFakeIp }) {
   const url = `${COMMONS}&list=search&srnamespace=6&srlimit=${Math.min(limit * 4, 50)}&srsearch=${encodeURIComponent(query)}`;
-  const titles = ((await fetchRetry(url)).query?.search ?? []).map(r => r.title).filter(t => /\.(jpe?g|png|webp)$/i.test(t));
-  return titles.length ? commonsInfo(titles, max) : [];
+  const titles = ((await fetchRetry(url, { allowFakeIp, trustedSource: true })).query?.search ?? []).map(r => r.title).filter(t => /\.(jpe?g|png|webp)$/i.test(t));
+  return titles.length ? commonsInfo(titles, max, allowFakeIp) : [];
 }
 
 const OPENVERSE = 'https://api.openverse.org/v1/images/';
@@ -284,14 +330,14 @@ const openverseItem = r => ({
   licenseUrl: r.license_url ?? '', author: r.creator || 'unknown', page: r.foreign_landing_url, file: r.url,
   fileWidth: r.width, fileHeight: r.height, source: `Openverse (${r.source})`,
 });
-async function openverseSearch(query, { limit }) {
+async function openverseSearch(query, { limit, allowFakeIp }) {
   const url = `${OPENVERSE}?q=${encodeURIComponent(query)}&license_type=commercial,modification&page_size=${Math.min(limit * 2, 20)}&mature=false`;
-  return ((await fetchRetry(url, { tries: 2 })).results ?? []).map(openverseItem);
+  return ((await fetchRetry(url, { tries: 2, allowFakeIp, trustedSource: true })).results ?? []).map(openverseItem);
 }
 
 async function search(query, opts) {
-  const { source, limit, minWidth, max } = opts;
-  const results = (source === 'openverse' ? await openverseSearch(query, { limit }) : await commonsSearch(query, { limit, max }))
+  const { source, limit, minWidth, max, allowFakeIp } = opts;
+  const results = (source === 'openverse' ? await openverseSearch(query, { limit, allowFakeIp }) : await commonsSearch(query, { limit, max, allowFakeIp }))
     .filter(r => /^image\/(jpeg|png|webp)$/.test(r.mime) && freeLicense(r.license) && (!r.width || r.width >= minWidth))
     .slice(0, limit);
   if (!results.length) {
@@ -333,15 +379,19 @@ export function validateOpenverseId(rawId) {
 }
 
 async function get(ref, dir, opts) {
-  const { nameFlag, max, usage } = opts;
+  const { nameFlag, max, usage, allowFakeIp } = opts;
   if (!ref || !dir) usage();
   let item;
-  if (ref.startsWith('commons:')) [item] = await commonsInfo([ref.slice(8)], max);
-  else if (ref.startsWith('openverse:')) {
+  let trustedSource = false;
+  if (ref.startsWith('commons:')) {
+    trustedSource = true;
+    [item] = await commonsInfo([ref.slice(8)], max, allowFakeIp);
+  } else if (ref.startsWith('openverse:')) {
+    trustedSource = true;
     const id = validateOpenverseId(ref.slice(10));
-    item = openverseItem(await fetchRetry(`${OPENVERSE}${encodeURIComponent(id)}/`));
+    item = openverseItem(await fetchRetry(`${OPENVERSE}${encodeURIComponent(id)}/`, { allowFakeIp, trustedSource: true }));
   } else if (/^https?:\/\//i.test(ref)) {
-    const u = await assertSafeUrl(ref);
+    const u = await assertSafeUrl(ref, lookup, { allowFakeIp });
     item = { ref, title: '', file: u.href, license: '', author: '', page: u.href, source: u.host };
   }
   if (!item?.file) throw new Error(`not found: ${ref}`);
@@ -353,7 +403,7 @@ async function get(ref, dir, opts) {
   let path = join(imgDir, `${stem}.${ext}`);
   for (let n = 2; existsSync(path); n++) path = join(imgDir, `${stem}-${n}.${ext}`);
   const tmp = `${path}.part`;
-  writeFileSync(tmp, await fetchRetry(item.file, { json: false }));
+  writeFileSync(tmp, await fetchRetry(item.file, { json: false, allowFakeIp, trustedSource }));
   renameSync(tmp, path);
   let size = dimensions(path) ?? (item.fileWidth ? [item.fileWidth, item.fileHeight] : null);
   if (size && size[0] > max && shrink(path, size[0], max)) size = dimensions(path) ?? size;
@@ -525,8 +575,8 @@ export function importImage(sourceFile, dir, opts = {}) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
-  const USAGE_TEXT = 'usage: node images.mjs search "<query>" [--source commons|openverse] [--limit 8] [--min-width 1000]\n'
-    + '       node images.mjs get <ref|url> <artifact-dir> [--name <file-stem>] [--max 1600]\n'
+  const USAGE_TEXT = 'usage: node images.mjs search "<query>" [--source commons|openverse] [--limit 8] [--min-width 1000] [--allow-fake-ip]\n'
+    + '       node images.mjs get <ref|url> <artifact-dir> [--name <file-stem>] [--max 1600] [--allow-fake-ip]\n'
     + '       node images.mjs import <source-file> <artifact-dir> [--name <stem>] [--max 1600] [--format jpg|webp|keep] [--source generated]';
   if (args[0] === '--help' || args[0] === '-h' || args[0] === 'help' || args.includes('--help') || args.includes('-h')) {
     console.log(USAGE_TEXT);
@@ -545,6 +595,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     }
     return args.splice(i, 2)[1];
   };
+  const boolFlag = name => {
+    const i = args.indexOf(name);
+    if (i < 0) return false;
+    args.splice(i, 1);
+    return true;
+  };
+  const allowFakeIp = boolFlag('--allow-fake-ip') || isFakeIpEnvEnabled();
   const sourceFlag = flag('--source', null);
   const limit = Number(flag('--limit', 8));
   const minWidth = Number(flag('--min-width', 1000));
@@ -566,8 +623,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     usage();
   }
   try {
-    if (command === 'search' && rest[0]) await search(rest.join(' '), { source, limit, minWidth, max });
-    else if (command === 'get') await get(rest[0], rest[1], { nameFlag, max, usage });
+    if (command === 'search' && rest[0]) await search(rest.join(' '), { source, limit, minWidth, max, allowFakeIp });
+    else if (command === 'get') await get(rest[0], rest[1], { nameFlag, max, usage, allowFakeIp });
     else if (command === 'import') {
       if (!rest[0] || !rest[1] || rest.length > 2) usage();
       importImage(rest[0], rest[1], { nameFlag, max, format: formatFlag, source });

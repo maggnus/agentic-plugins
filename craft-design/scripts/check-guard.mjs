@@ -340,6 +340,9 @@ try {
  const agyBlocked=result=>result.decision==='deny';
  const agyAllowed=result=>result.decision==='allow';
  assert.ok(agyBlocked(guard(agyCmd(`node ${script} begin --no-guard --state ${agyState}`),options)),'antigravity: --no-guard rejected when host guard is active');
+ assert.ok(agyBlocked(guard(agyCmd(`node ${script} --no-guard begin --state ${agyState}`),options)),'antigravity: leading --no-guard rejected when host guard is active');
+ assert.ok(agyBlocked(guard(agyCmd(`node ${script} begin --state ${agyState} --no-guard`),options)),'antigravity: trailing --no-guard rejected when host guard is active');
+ assert.ok(attemptsGuide(`node ${script} --no-guard begin --state ${agyState} | head -5`,agyDir,skillRoot),'attemptsGuide catches piped leading --no-guard begin');
  assert.ok(agyAllowed(guard(agyCmd(`node ${script} begin --state ${agyState}`),options)),'antigravity: begin allowed and observed');
  writeFileSync(agyState,JSON.stringify({...state,phase:'reading',acknowledged:0,pending:'receipt',plan:null}));
  const agyPacket=join(agyDir,'.craft-guide-packet.md');
@@ -413,12 +416,32 @@ try {
  const symCancel=spawnSync(process.execPath,[linkedScript,'cancel','--state',linkedState,'--reason','done'],{cwd:dir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
  assert.equal(symCancel.status,0,symCancel.stderr);
 
- // Generic --no-guard mode works without host guard proof
+ // Generic --no-guard mode works without host guard proof in any argument position
  const noGuardState=join(agyDir,'no-guard-state.json');
- const noGuardBegin=spawnSync(process.execPath,[script,'begin','--no-guard','--state',noGuardState],{cwd:agyDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+ const noGuardBegin=spawnSync(process.execPath,[script,'begin','--state',noGuardState,'--no-guard'],{cwd:agyDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
  assert.equal(noGuardBegin.status,0,noGuardBegin.stderr);
  assert.ok(noGuardBegin.stdout.includes('--no-guard'),'no-guard mode propagates --no-guard in Next command');
- const noGuardCancel=spawnSync(process.execPath,[script,'cancel','--no-guard','--state',noGuardState,'--reason','test'],{cwd:agyDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+ const noGuardStatusTrailing=spawnSync(process.execPath,[script,'status','--state',noGuardState,'--no-guard'],{cwd:agyDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+ assert.equal(noGuardStatusTrailing.status,0,noGuardStatusTrailing.stderr);
+ const noGuardLeadingEntry=spawnSync(process.execPath,[script,'--no-guard','entry','--id','nocturnal-tactile'],{cwd:agyDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+ assert.equal(noGuardLeadingEntry.status,0,noGuardLeadingEntry.stderr);
+ assert.match(noGuardLeadingEntry.stdout,/nocturnal-tactile/,'leading --no-guard entry --id direction succeeds');
+ const noGuardCancel=spawnSync(process.execPath,[script,'cancel','--state',noGuardState,'--reason','test','--no-guard'],{cwd:agyDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
  assert.equal(noGuardCancel.status,0,noGuardCancel.stderr);
+ // Fast 2-call guard flow: decide --ack-base <receipt> allowed during reading phase.
+ const fastDir=mkdtempSync(join(dir,'fast-ack-')),fastState=join(fastDir,'.craft-guide.json');
+ const fastCmd=CommandLine=>({conversationId:'fast-ack-conv',cwd:fastDir,hookEventName:'PreToolUse',toolCall:{id:'tc-fast',name:'run_command',args:{CommandLine}}});
+ assert.ok(agyAllowed(guard(fastCmd(`node ${script} begin --state ${fastState}`),options)),'fast-ack: begin allowed');
+ const fastBegin=spawnSync(process.execPath,[script,'begin','--state',fastState],{cwd:fastDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+ assert.equal(fastBegin.status,0,fastBegin.stderr);
+ const fastPacket=readFileSync(join(fastDir,'.craft-guide-packet.md'),'utf8');
+ const fastReceipt=fastPacket.match(/Receipt: ([0-9a-f-]+)/)?.[1];
+ assert.ok(fastReceipt,'fast-ack: receipt present in packet file');
+ const fastPlanJson=JSON.stringify({visualPath:'direct',reason:'Fast ack-base guard test',tools:{generation:{status:'unavailable',evidence:'none'},viewing:{status:'available',evidence:'shot.mjs'}},visualContract:{source:'project-brand',brandSource:'brand.css'},use:['inspection']});
+ assert.ok(agyAllowed(guard(fastCmd(`node ${script} decide --state ${fastState} --ack-base ${fastReceipt} --json '${fastPlanJson}'`),options)),'fast-ack: decide --ack-base allowed during reading phase');
+ const fastDecide=spawnSync(process.execPath,[script,'decide','--state',fastState,'--ack-base',fastReceipt,'--json',fastPlanJson],{cwd:fastDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+ assert.equal(fastDecide.status,0,fastDecide.stderr);
+ assert.match(fastDecide.stdout,/READY\./,'fast-ack: observed begin -> decide --ack-base reaches READY in 2 calls');
+ assert.ok(agyAllowed(guard({conversationId:'fast-ack-conv',cwd:fastDir,hookEventName:'PreToolUse',toolCall:{id:'tc-fast-w',name:'write_file',args:{Path:join(fastDir,'index.html'),Content:'<p>ok</p>'}}},options)),'fast-ack: authoring unlocked immediately after 2-call READY');
  console.log('guard: pipelines, redirection, wrappers, premature writes, receipt reads, Codex packet shell reads, managed temp packets, symlinked skillRoot, route selection, printed Next and library reading in client event forms (Claude, Codex, Antigravity), --no-guard generic mode, unrelated work and session isolation passed');
 }finally{rmSync(dir,{recursive:true,force:true});}
