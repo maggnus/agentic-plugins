@@ -13,6 +13,7 @@ export const PAGE_BYTES = 64000;
 export const PACKET_FILENAME = '.craft-guide-packet.md';
 export const PACKET_STDOUT_THRESHOLD = 14000;
 export const PACKET_FILE_THRESHOLD_BYTES = PACKET_STDOUT_THRESHOLD;
+export const FAST_DETAIL_INLINE_BYTES = 28000;
 const COMPACT_CARD_MAX_BYTES = 1800;
 export const VALID_REGIMES = ['editorial', 'instrument', 'publication'];
 const SPLIT_AUTO_ALL_BYTES = 32768;
@@ -328,10 +329,8 @@ export function sectionsForEntry(row, entrySections = undefined, { root = skillR
   const hasSections = existsSync(sectionsDir) && statSync(sectionsDir).isDirectory();
   if (!hasSections) {
     if (entrySections !== undefined && entrySections !== null) {
-      if (entrySections !== 'all' && entrySections !== 'core') {
-        if (Array.isArray(warnings)) {
-          warnings.push(`entrySections ignored for "${row.id}" (not a split skill; ENTRY.md is delivered whole).`);
-        }
+      if (Array.isArray(warnings)) {
+        warnings.push(`entrySections ignored for "${row.id}" (not a split skill; ENTRY.md is delivered whole).`);
       }
     }
     return [];
@@ -1236,7 +1235,12 @@ function runMain(argv) {
         console.log(readyOutput(state, path));
         return;
       }
-      if (detailPages.length === 1 && Buffer.byteLength(detailPages[0].body, 'utf8') <= PACKET_STDOUT_THRESHOLD && effectiveMode !== 'packet-file') {
+      const singleDetailBytes = detailPages.length === 1 ? Buffer.byteLength(detailPages[0].body, 'utf8') : Infinity;
+      const fastTwoCallFinalize = Boolean(ackBase) && detailPages.length === 1;
+      const inlineSingleDetail = detailPages.length === 1 && effectiveMode !== 'packet-file' && (
+        fastTwoCallFinalize ? singleDetailBytes <= FAST_DETAIL_INLINE_BYTES : singleDetailBytes <= PACKET_STDOUT_THRESHOLD
+      );
+      if (inlineSingleDetail) {
         state.acknowledged = guide.pages.length;
         state.pending = null;
         state.phase = 'ready';
@@ -1244,6 +1248,27 @@ function runMain(argv) {
         removePacketFile(path);
         console.log(detailPages[0].body);
         console.log('\n' + readyOutput(state, path));
+        return;
+      }
+      if (fastTwoCallFinalize) {
+        state.acknowledged = guide.pages.length;
+        state.pending = null;
+        state.phase = 'ready';
+        save(path, state);
+        const fullReadyText = `${detailPages[0].body}\n\n${readyOutput(state, path)}`;
+        const pFile = writePacketFile(path, fullReadyText);
+        if (effectiveMode === 'inline') {
+          console.log(`${packetNotice(pFile)}\n${fullReadyText}\n${packetNotice(pFile)}`);
+        } else {
+          const totalBytes = Buffer.byteLength(fullReadyText, 'utf8');
+          const lines = [
+            `READY. | CRAFT GUIDE ${guide.pages.length}/${guide.pages.length} | detail packet delivered`,
+            `Packet file: ${pFile} (${totalBytes} bytes)`,
+            `Sources: ${detailPages[0].source.split('+').join(', ')}`,
+            'Action: Read the full detail packet file above via read_file before writing code; guide is already READY (no extra next call needed).',
+          ];
+          console.log(lines.join('\n'));
+        }
         return;
       }
       state.acknowledged = guide.baseCount;

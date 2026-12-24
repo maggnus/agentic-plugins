@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { inspectHtml, runTokensCheck, exportTokens, importTokens } from '../skills/craft-design/scripts/tokens.mjs';
+import { inspectHtml, runTokensCheck, exportTokens, importTokens, computeVisualDigest } from '../skills/craft-design/scripts/tokens.mjs';
 import { capabilities, validatePlan, curriculum } from '../skills/craft-design/scripts/craft-guide.mjs';
 import { findBrowser, launchBrowser, collectLocalAssets, resolveLocalAssetPath } from '../skills/craft-design/scripts/cdp.mjs';
 import { parseShotArgs, runShot } from '../skills/craft-design/scripts/shot.mjs';
@@ -810,17 +810,41 @@ try {
         mkdirSync(modChapDir, { recursive: true });
         writeFileSync(join(modChapDir, 'tokens.css'), `/* tokens:start */\n${chapterThemeBase}\n/* tokens:end */\n`);
         writeFileSync(join(modChapDir, 'styles.css'), `body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}
-          .chapter-paper{--bg:#f1efe8;--fg:#12100e;--surface:#ffffff;--accent:#8a5e1a;background:var(--bg);color:var(--fg);padding:24px}
-          .chapter-paper .card{background:var(--surface);border:1px solid var(--accent);padding:16px}
-          .chapter-light{--bg:#f1efe8;--fg:#12100e;--surface:#ffffff;background:var(--bg);color:var(--fg);padding:24px}
-          .on-dark{--bg:#12100e;--fg:#f1efe8;--surface:#1c1916;background:var(--bg);color:var(--fg);padding:24px}
-          .band-brass{--bg:#c69a52;--fg:#12100e;--accent:#12100e;background:var(--bg);color:var(--fg);padding:24px}
+          section.on-dark,.chapter.on-dark{--bg:#12100e;--fg:#f1efe8;--surface:#1c1916;background:var(--bg);color:var(--fg);padding:24px}
+          section.chapter-paper{--bg:#f1efe8;--fg:#12100e;--surface:#ffffff;--accent:#8a5e1a;background:var(--bg);color:var(--fg);padding:24px}
+          section.chapter-paper .card{background:var(--surface);border:1px solid var(--accent);padding:16px}
+          main > section.chapter-light{--bg:#f1efe8;--fg:#12100e;--surface:#ffffff;background:var(--bg);color:var(--fg);padding:24px}
+          .chapter.band-ink{--bg:#c69a52;--fg:#12100e;--accent:#12100e;background:var(--bg);color:var(--fg);padding:24px}
           .lead{color:var(--ink-paper)}.pill{background:var(--paper-bg);color:var(--ink-paper)}a{color:var(--accent)}`);
         const modChapHtml = join(modChapDir, 'index.html');
-        writeFileSync(modChapHtml, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="./tokens.css"><link rel="stylesheet" href="./styles.css"></head><body><main><section class="on-dark"><h1>Salon</h1><a href="#p">Visit</a></section><section class="chapter-paper"><div class="card"><h2 class="lead">Spread</h2></div></section><section class="chapter-light"><span class="pill">Tag</span><a href="#l">Read</a></section><section class="band-brass"><h2>Band</h2></section></main></body></html>`);
+        writeFileSync(modChapHtml, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="./tokens.css"><link rel="stylesheet" href="./styles.css"></head><body><main><section class="chapter on-dark"><h1>Salon</h1><a href="#p">Visit</a></section><section class="chapter-paper"><div class="card"><h2 class="lead">Spread</h2></div></section><section class="chapter-light"><span class="pill">Tag</span><a href="#l">Read</a></section><section class="chapter band-ink"><h2>Band</h2></section></main></body></html>`);
         const modChapRes = await runTokensCheck({ file: modChapHtml, widths: [1440], strict: true, json: true, logger: silentLogger }, sharedBrowser);
-        assert.equal(modChapRes.exitCode, 0, 'linked styles.css contrast chapters pass cleanly: ' + JSON.stringify(modChapRes.report.findings));
+        assert.equal(modChapRes.exitCode, 0, 'B3: compound contrast chapter selectors (section.on-dark, .chapter.on-dark, section.chapter-paper, .chapter.band-ink) pass cleanly: ' + JSON.stringify(modChapRes.report.findings));
         assert.ok(!modChapRes.report.findings.some(f => f.code === 'possible-duplicate'));
+
+        // B3: Inline compound selectors inside tokens:start..end + var() override below tokens:end also pass cleanly.
+        const compoundInlineTheme = `${chapterThemeBase}
+          section.on-dark,.chapter.on-dark{--bg:#12100e;--fg:#f1efe8;--surface:#1c1916}
+          section.chapter-paper{--bg:#f1efe8;--fg:#12100e;--surface:#ffffff;--accent:#8a5e1a}
+          .chapter.band-ink{--bg:#c69a52;--fg:#12100e;--accent:#12100e}`;
+        const compoundInlineCss = `body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body)}
+          section.on-dark,section.chapter-paper,main > section.chapter-light,.chapter.band-ink{background:var(--bg);color:var(--fg);padding:24px}
+          main > section.chapter-light{--bg:var(--paper-bg);--fg:var(--ink-paper);--surface:var(--paper-surface);--accent:var(--paper-accent)}
+          section.chapter-paper .card{background:var(--surface);border:1px solid var(--accent);padding:16px}
+          .lead{color:var(--ink-paper)}.pill{background:var(--paper-bg);color:var(--ink-paper)}a{color:var(--accent)}`;
+        const compoundInlineHtml = wrap(
+          compoundInlineTheme,
+          compoundInlineCss,
+          `<main>
+            <section class="chapter on-dark"><h1>Salon</h1><a href="#p">Visit</a></section>
+            <section class="chapter-paper"><div class="card"><h2 class="lead">Spread</h2></div></section>
+            <section class="chapter-light"><span class="pill">Tag</span><a href="#l">Read</a></section>
+            <section class="chapter band-ink"><h2>Band</h2></section>
+          </main>`
+        );
+        const compoundInlineRes = await runTokens(compoundInlineHtml, { widths: [1440] });
+        assert.equal(compoundInlineRes.status, 0, 'B3: inline compound contrast selectors pass with 0 possible-duplicate: ' + compoundInlineRes.stdout);
+        assert.ok(!compoundInlineRes.data.findings.some(f => f.code === 'possible-duplicate'));
 
         // Copied literal color outside contrast chapter overrides still fails with possible-duplicate/literal!
         const badDupChapHtml = chapterInlineHtml.replace('</style>', '.copied-bad{color:#c69a52}</style>').replace('</main>', '<p class="copied-bad">Copied accent</p></main>');
@@ -1489,6 +1513,123 @@ try {
 
         // Restore original fixture for subsequent full verify tests.
         writeFileSync(html, flatSectionsHtml);
+      }
+
+      // B4 regression: --project-css (both --stage sketch --project-css and full tokens/verify --project-css)
+      // MUST catch undefined-token in linked local CSS while resolving valid shared project tokens cleanly.
+      {
+        const b4Dir = join(work, 'b4-proj-css');
+        mkdirSync(join(b4Dir, 'shared'), { recursive: true });
+        mkdirSync(join(b4Dir, 'page'), { recursive: true });
+        writeFileSync(join(b4Dir, 'shared/tokens.css'), ':root{--bg:#ffffff;--fg:#111111;--accent:#1d4ed8;--font-body:sans-serif}\n');
+        const b4LinkedCss = join(b4Dir, 'page/linked.css');
+        const b4Page = join(b4Dir, 'page/index.html');
+        writeFileSync(b4LinkedCss, 'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:24px}\nh1{color:var(--mistake)}\n');
+        const b4Html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="../shared/tokens.css"><link rel="stylesheet" href="./linked.css"></head><body><main><h1>Project CSS Test</h1><p>Content</p></main></body></html>';
+        writeFileSync(b4Page, b4Html);
+
+        const b4Static = inspectHtml(b4Html, { sourceFile: b4Page, projectCss: true });
+        assert.ok(b4Static.warnings.some(w => w.code === 'undefined-token' && w.message.includes('--mistake')), 'B4: inspectHtml(--project-css) catches undefined --mistake in linked.css');
+
+        const runB4Verify = async (extraArgs) => {
+          let raw = '';
+          const origLog = console.log;
+          console.log = v => { raw = String(v); };
+          try {
+            const status = await verify([b4Page, '--state', state, '--width', '1440', '--wait', '0', ...extraArgs]);
+            return { status, data: JSON.parse(raw) };
+          } finally { console.log = origLog; }
+        };
+        const b4SketchFail = await runB4Verify(['--stage', 'sketch', '--project-css']);
+        assert.equal(b4SketchFail.status, 1, 'B4: --stage sketch --project-css fails with exit 1 on undefined --mistake in linked.css');
+        assert.ok(b4SketchFail.data.topFindings.some(f => f.code === 'undefined-token' && f.message.includes('--mistake')), 'B4: sketch topFindings reports --mistake');
+
+        const b4FullFail = await runB4Verify(['--only', 'tokens', '--project-css']);
+        assert.equal(b4FullFail.status, 1, 'B4: --only tokens --project-css fails with exit 1 on undefined --mistake in linked.css');
+        assert.ok(b4FullFail.data.topFindings.some(f => f.code === 'undefined-token' && f.message.includes('--mistake')), 'B4: full tokens topFindings reports --mistake');
+
+        // Fixing --mistake -> --accent (from ../shared/tokens.css) passes both sketch and full --project-css cleanly.
+        writeFileSync(b4LinkedCss, 'body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);padding:24px}\nh1{color:var(--accent)}\n');
+        const b4SketchOk = await runB4Verify(['--stage', 'sketch', '--project-css']);
+        assert.equal(b4SketchOk.status, 0, 'B4: fixed linked.css passes --stage sketch --project-css: ' + JSON.stringify(b4SketchOk.data));
+        const b4FullOk = await runB4Verify(['--only', 'tokens', '--project-css']);
+        assert.equal(b4FullOk.status, 0, 'B4: fixed linked.css passes --only tokens --project-css: ' + JSON.stringify(b4FullOk.data));
+      }
+
+      // B6 regression: incremental confirmation for --only tokens on a multi-strip page:
+      // 1) Full run with 1 unused-token fails tokens (exit 1) but has clean render (renderErrors=0, unresolvedReviews=0).
+      // 2) Removing the unused token changes sourceSha256 while keeping visualDigest identical -> --only tokens returns
+      //    exit 0, passed=true, incrementalConfirmed=true, visualVerifiedFrom=<prevFullSummary>, no full recapture required.
+      // 3) Editing a visible color or copy changes visualDigest -> --only tokens returns incrementalConfirmed=false and requests full verify.
+      // 4) If the prior full run had renderErrors>0 -> deleting unused-token still returns incrementalConfirmed=false.
+      {
+        const b6Dir = join(work, 'b6-incremental');
+        mkdirSync(b6Dir, { recursive: true });
+        const b6State = join(b6Dir, '.craft-guide.json');
+        writeFileSync(b6State, readFileSync(state, 'utf8'));
+        const b6Page = join(b6Dir, 'landing.html');
+        const makeB6Html = ({ extraUnused = '', accent = '#1d4ed8', heading = 'Chess Hall', brokenImg = false } = {}) =>
+          `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>/* tokens:start */
+          :root { --bg: #faf9f6; --fg: #14171a; --surface: #ffffff; --accent: ${accent}; --font-body: Arial, sans-serif; --text-base: 16px; --text-hero: 36px;${extraUnused ? '\n          ' + extraUnused : ''} }
+          /* tokens:end */
+          *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:var(--text-base);line-height:1.5}
+          section{min-height:780px;padding:32px;background:var(--surface);border-bottom:1px solid var(--fg)}
+          h1{color:var(--accent);font-size:var(--text-hero);margin:0 0 12px}</style></head>
+          <body><main>
+            <section><h1>${heading}</h1><p>Act 1 editorial spread.</p>${brokenImg ? '<img src="missing.png" width="80" height="80" alt="Missing fixture">' : ''}</section>
+            <section><h2>Act 2</h2><p>Board gallery and evening tables.</p></section>
+            <section><h2>Act 3</h2><p>Match schedule and archive.</p></section>
+          </main></body></html>`;
+        const runB6 = async (extraArgs = []) => {
+          let raw = '';
+          const origLog = console.log;
+          console.log = v => { raw = String(v); };
+          try {
+            const status = await verify([b6Page, '--state', b6State, '--width', '1440,390', '--wait', '0', ...extraArgs]);
+            const data = JSON.parse(raw);
+            return { status, data, summary: JSON.parse(readFileSync(data.report, 'utf8')) };
+          } finally { console.log = origLog; }
+        };
+
+        // Step 1: Full run with 1 unused-token (clean multi-strip render, 1 token warning).
+        writeFileSync(b6Page, makeB6Html({ extraUnused: '--unused-old-gold: #b88d44;' }));
+        const vdBefore = computeVisualDigest(b6Page);
+        const b6Full1 = await runB6(['--stage', 'full']);
+        assert.equal(b6Full1.status, 1, 'B6 step 1: full run fails only on unused-token');
+        assert.equal(b6Full1.data.counts.renderErrors, 0);
+        assert.equal(b6Full1.data.counts.unresolvedReviews, 0);
+        assert.equal(b6Full1.data.counts.tokenWarnings, 1);
+        assert.ok(b6Full1.data.frames[0].stripCount >= 2, 'B6 step 1: multi-strip page captured');
+        assert.equal(b6Full1.summary.visualDigest, vdBefore);
+
+        // Step 2: Delete ONLY the unused token -> visualDigest stays identical, sourceSha256 changes.
+        writeFileSync(b6Page, makeB6Html({ extraUnused: '' }));
+        assert.equal(computeVisualDigest(b6Page), vdBefore, 'B6: deleting unused-token preserves visualDigest');
+        const b6Inc = await runB6(['--only', 'tokens']);
+        assert.equal(b6Inc.status, 0, 'B6 step 2: --only tokens passes cleanly: ' + JSON.stringify(b6Inc.data));
+        assert.equal(b6Inc.data.passed, true);
+        assert.equal(b6Inc.data.incrementalConfirmed, true, 'B6 step 2: incrementalConfirmed is true after unused-token removal');
+        assert.equal(b6Inc.data.visualVerifiedFrom, b6Full1.data.report, 'B6 step 2: visualVerifiedFrom points to clean full summary.json');
+        assert.match(b6Inc.data.next, /no full screenshot recapture required/i, 'B6 step 2: next does not demand recapturing all PNGs');
+
+        // Step 3: Change a visible color -> visualDigest changes -> --only tokens must NOT confirm visually.
+        writeFileSync(b6Page, makeB6Html({ accent: '#0f766e' }));
+        assert.notEqual(computeVisualDigest(b6Page), vdBefore, 'B6: changing visible accent color changes visualDigest');
+        const b6ColorEdit = await runB6(['--only', 'tokens']);
+        assert.equal(b6ColorEdit.status, 0);
+        assert.equal(b6ColorEdit.data.incrementalConfirmed, false, 'B6 step 3: visible color change disables incrementalConfirmed');
+        assert.equal(b6ColorEdit.data.visualVerifiedFrom, undefined);
+        assert.match(b6ColorEdit.data.next, /run full verify\.mjs/i, 'B6 step 3: visible edit requires full verify.mjs');
+
+        // Step 4: Prior full run with renderErrors > 0 must never confirm incrementally even if only unused-token is removed.
+        writeFileSync(b6Page, makeB6Html({ extraUnused: '--unused-old-gold: #b88d44;', brokenImg: true }));
+        const b6FullDirty = await runB6(['--stage', 'full']);
+        assert.equal(b6FullDirty.status, 1);
+        assert.ok(b6FullDirty.data.counts.renderErrors > 0, 'B6 step 4: dirty full run has renderErrors > 0');
+        writeFileSync(b6Page, makeB6Html({ extraUnused: '', brokenImg: true }));
+        const b6DirtyInc = await runB6(['--only', 'tokens']);
+        assert.equal(b6DirtyInc.status, 0, 'B6 step 4: --only tokens exits 0 on tokens-only pass: ' + JSON.stringify(b6DirtyInc.data));
+        assert.equal(b6DirtyInc.data.incrementalConfirmed, false, 'B6 step 4: dirty full render cannot incrementally confirm');
       }
 
       // (b) --stage full: overview-1440.png, svg-colors -> advisory (non-blocking), planned-chapter-missing -> advisory (non-blocking).

@@ -14,7 +14,7 @@ import { exportTokens, importTokens, inspectHtml, runTokensCheck, themeRange } f
 import { findBrowser, launchBrowser } from '../skills/craft-design/scripts/cdp.mjs';
 import { parseShotArgs, runShot } from '../skills/craft-design/scripts/shot.mjs';
 import { parseCraftRequires, parseCoreSections } from '../skills/craft-design/scripts/craft-guide.mjs';
-import { applyCoreSectionsOverride, applyCraftRequiresOverride, applyEntryOverlay, rebuildCatalog, rebrandTree, unsplitEntry } from './sync-library.mjs';
+import { applyCoreSectionsOverride, applyCraftRequiresOverride, applyEntryOverlay, applyFrontmatterOverrides, rebuildCatalog, rebrandTree, unsplitEntry } from './sync-library.mjs';
 
 const plugin = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repo = join(plugin, '..');
@@ -228,6 +228,14 @@ for (const overlayId of ['dashboard', 'mobile-app', 'taste-skill', 'saas-landing
 }
 assert.equal(config.splitThresholdBytes, 32000, 'sync.config.json splitThresholdBytes raised to 32000');
 assert.deepEqual(config.coreSections?.['taste-skill'], ['01', '02'], 'sync.config.json declares taste-skill coreSections');
+assert.ok(config.frontmatterOverrides?.['taste-skill']?.triggers?.includes('react tailwind landing'), 'C1: sync.config.json persists taste-skill frontmatterOverrides');
+{
+  const upstreamTaste = '---\nname: design-taste-frontend\ndescription: |\n  Generic upstream landing description.\ntriggers:\n  - "generic"\ncraft:\n  mode: prototype\n---\n# Body\n';
+  const once = applyFrontmatterOverrides(upstreamTaste, config.frontmatterOverrides['taste-skill']);
+  const twice = applyFrontmatterOverrides(once, config.frontmatterOverrides['taste-skill']);
+  assert.equal(once, twice, 'C1: applyFrontmatterOverrides is idempotent');
+  assert.ok(once.includes('editorial-landing') && once.includes('"react tailwind landing"'), 'C1: applyFrontmatterOverrides replaces upstream description & triggers');
+}
 assert.equal(existsSync(join(library, 'skills/emil-design-eng/sections')), false, 'emil-design-eng merged back into whole ENTRY.md without sections/');
 const emilMerged = read(join(library, 'skills/emil-design-eng/ENTRY.md'));
 assert.ok(Buffer.byteLength(emilMerged) > 25000 && emilMerged.includes('# Design Engineering') && emilMerged.includes('## Review Checklist'), 'emil-design-eng ENTRY.md contains full merged content');

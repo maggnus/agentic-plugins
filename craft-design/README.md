@@ -63,11 +63,14 @@ See [visual concepts](skills/craft-design/references/visual-concepts.md).
 Only one skill is registered: [SKILL.md](skills/craft-design/SKILL.md), a compact router.
 Before authoring a new artifact, `craft-guide.mjs` delivers the capability map, concise
 charter, and craft rules (`capability-map + charter.md + charter-craft.md`) in **1 compact
-base packet** (`<= 36 KB`), without duplicating base references into detail packets. Whenever
-a packet exceeds `7.5 KB`, `craft-guide.mjs` writes full rules (including `Receipt:`) to
+base packet** (`<= 64 KB`), without duplicating base references into detail packets. The
+fast 2-call startup (`begin` → `decide --ack-base <receipt>`) acknowledges the base packet,
+delivers a single-page detail bundle (`<= 28 KB` inline, or via `.craft-guide-packet.md`),
+and transitions directly to `READY`. Whenever a packet exceeds `14 KB` (or `--packet-file`
+is active), `craft-guide.mjs` writes full rules (including `Receipt:`) to
 `.craft-guide-packet.md` beside the state file by default and prints a compact card to stdout
-(`--inline` opts back into full stdout), avoiding host stdout truncation. Each `next` call
-acknowledges the receipt inside the packet. Conditional guides
+(`--inline` opts back into full stdout), avoiding host stdout truncation. Classic multi-step
+`next --receipt` delivery remains supported. Conditional guides
 (`references/visual-concepts.md`, `references/conventions.md`) load after `decide` only
 when the chosen route/entry requires them; split skills can pull only needed sections via
 `entrySections` or `read --path skills/<id>/sections/ --pick 01,02`, and

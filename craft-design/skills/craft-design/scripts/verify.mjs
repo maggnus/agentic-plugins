@@ -5,7 +5,7 @@ import { basename, extname, dirname, resolve, join, relative, sep } from 'node:p
 import { fileURLToPath } from 'node:url';
 import { requireReady } from './craft-guide.mjs';
 import { launchBrowser, sha256, exitClean, computeSourceDigest, collectLocalAssets } from './cdp.mjs';
-import { runTokensCheck, inspectHtml } from './tokens.mjs';
+import { runTokensCheck, inspectHtml, computeVisualDigest } from './tokens.mjs';
 import { parseShotArgs, runShot, renderOverviewSheet } from './shot.mjs';
 
 export const VERIFY_STDOUT_BUDGET_BYTES = 6500;
@@ -241,8 +241,9 @@ function parseVerifyContext(argv) {
 
   const startedAtMs = Date.now();
   const rawKey = basename(source, extname(source)).replace(/[^\w.]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'artifact';
+  const baseKey = rawKey + (suffix ? '-' + hash(suffix).slice(0, 6) : '');
   const stageSuffix = stage === 'full' ? '' : stage === 'tokens-only' ? '-tokens' : `-${stage}`;
-  const safeKey = rawKey + (suffix ? '-' + hash(suffix).slice(0, 6) : '') + stageSuffix;
+  const safeKey = baseKey + stageSuffix;
   const verifyRoot = join(dirname(statePath), '.craft-verification');
   mkdirSync(verifyRoot, { recursive: true });
   const preExistingDirs = new Set(
@@ -254,6 +255,7 @@ function parseVerifyContext(argv) {
   const scriptRoot = dirname(fileURLToPath(import.meta.url));
   const initialDigest = computeSourceDigest(source, { projectCss });
   const before = initialDigest.sourceSha256;
+  const visualDigest = computeVisualDigest(source, { projectCss });
 
   let resolutionsData = null, resolutionsError = null;
   if (resolutionsPath) {
@@ -268,7 +270,7 @@ function parseVerifyContext(argv) {
   return {
     args, statePath, state, regime, regimeArgs, source, suffix, targetSpec, stage, only, keepHistory, modeVal, modeArgs,
     widths, widthList, inspectArgs, projectCss, projectCssArgs, explicitTheme, themeArgs,
-    startedAtMs, safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before,
+    startedAtMs, baseKey, safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before, visualDigest,
     resolutionsPath, resolutionsData, resolutionsError,
   };
 }
@@ -963,10 +965,52 @@ function checkPlannedChapterDrift(guideState, compositionProfile, desktopWidth, 
   }
 }
 
+function findCleanFullRunForIncremental(ctx, guideState, visualDigest) {
+  if (ctx.stage !== 'tokens-only' || !visualDigest || !existsSync(ctx.verifyRoot)) return null;
+  const fullPrefix = `${ctx.baseKey}--`;
+  const wantFit = ctx.inspectArgs.includes('--fit');
+  const wantTheme = ctx.explicitTheme ?? null;
+  const candidates = [];
+  for (const entry of readdirSync(ctx.verifyRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    if (!entry.name.startsWith(fullPrefix)) continue;
+    if (entry.name.slice(fullPrefix.length).includes('--')) continue;
+    const summaryPath = join(ctx.verifyRoot, entry.name, 'summary.json');
+    if (!existsSync(summaryPath)) continue;
+    try {
+      const mtimeMs = statSync(summaryPath).mtimeMs;
+      candidates.push({ summaryPath, runDir: join(ctx.verifyRoot, entry.name), mtimeMs });
+    } catch {}
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const cand of candidates) {
+    let prev;
+    try { prev = JSON.parse(readFileSync(cand.summaryPath, 'utf8')); } catch { continue; }
+    if (prev?.schemaVersion !== 2) continue;
+    if (prev.stage !== 'full') continue;
+    if (prev.source !== ctx.source) continue;
+    if (prev.sourceUnchanged !== true) continue;
+    if (prev.guideEdition !== guideState.edition) continue;
+    if (!prev.visualDigest || prev.visualDigest !== visualDigest) continue;
+    if ((prev.explicitTheme ?? null) !== wantTheme) continue;
+    if (Boolean(prev.fitMode) !== wantFit) continue;
+    if (prev.counts?.renderErrors !== 0 || prev.counts?.unresolvedReviews !== 0 || prev.counts?.checkFailures !== 0) continue;
+    if (!Array.isArray(prev.frames) || !prev.frames.length) continue;
+    const allWidthsCovered = ctx.widthList.every(w => {
+      const fr = prev.frames.find(f => f.width === w);
+      return Boolean(fr && fr.errors === 0 && fr.screenshot && existsSync(fr.screenshot));
+    });
+    if (!allWidthsCovered) continue;
+    if (prev.overview && !existsSync(prev.overview)) continue;
+    return { summaryPath: cand.summaryPath, runDir: cand.runDir, prev };
+  }
+  return null;
+}
+
 function finalizeReport(ctx, state, { captureOutput = false } = {}) {
   const {
     args, statePath, state: guideState, source, targetSpec, stage, keepHistory, widthList,
-    safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before,
+    safeKey, verifyRoot, preExistingDirs, directory, scriptRoot, initialDigest, before, visualDigest,
     resolutionsData, resolutionsError, projectCss,
   } = ctx;
   const {
@@ -1117,10 +1161,18 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
   const noGuardFlag = guideState?.unguarded ? ' --no-guard' : '';
   const inspectionReadHint = ` For troubleshooting, flags, and --resolutions schema, read references/inspection.md via: node ${quote(join(scriptRoot, 'craft-guide.mjs'))}${noGuardFlag} read --path references/inspection.md`;
 
-  const desktopOverview = overview && overview !== overviewMobile ? overview : (overview && !overviewMobile ? overview : null);
+  const incrementalMatch = stage === 'tokens-only' && passed
+    ? findCleanFullRunForIncremental(ctx, guideState, visualDigest)
+    : null;
+  const incrementalConfirmed = Boolean(incrementalMatch);
+  const visualVerifiedFrom = incrementalMatch?.summaryPath ?? null;
+  const effectiveOverview = overview ?? (incrementalMatch?.prev?.overview && existsSync(incrementalMatch.prev.overview) ? incrementalMatch.prev.overview : null);
+  const effectiveOverviewMobile = overviewMobile ?? (incrementalMatch?.prev?.overviewMobile && existsSync(incrementalMatch.prev.overviewMobile) ? incrementalMatch.prev.overviewMobile : null);
+
+  const desktopOverview = effectiveOverview && effectiveOverview !== effectiveOverviewMobile ? effectiveOverview : (effectiveOverview && !effectiveOverviewMobile ? effectiveOverview : null);
   const overviewsMap = {
     ...(desktopOverview ? { desktop: desktopOverview } : {}),
-    ...(overviewMobile ? { mobile: overviewMobile } : {}),
+    ...(effectiveOverviewMobile ? { mobile: effectiveOverviewMobile } : {}),
     ...(overviewDarkDesktop ? { darkDesktop: overviewDarkDesktop } : {}),
     ...(overviewDarkMobile ? { darkMobile: overviewDarkMobile } : {}),
     ...(overviewLightDesktop ? { lightDesktop: overviewLightDesktop } : {}),
@@ -1133,7 +1185,7 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
 
   const baselineOpenNames = [];
   if (desktopOverview) baselineOpenNames.push(basename(desktopOverview));
-  if (overviewMobile) baselineOpenNames.push(basename(overviewMobile));
+  if (effectiveOverviewMobile) baselineOpenNames.push(basename(effectiveOverviewMobile));
   for (const fr of frames) {
     const firstPng = fr.strips?.[0]?.screenshot ?? fr.screenshot;
     if (firstPng) {
@@ -1153,7 +1205,9 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
     ? `Unresolved review findings block acceptance (passed: false, exit 1). Open ${baselineLabel}${extraOverviewNote}${flaggedNote}, fix confirmed defects or supply valid --resolutions FILE, then re-run.` + inspectionReadHint
     : passed
       ? (stage === 'tokens-only'
-        ? 'Token-only check passed; run full verify.mjs (--width 1440,390 --full) and view final PNGs before delivery.'
+        ? (incrementalConfirmed
+          ? `Incremental token-only check confirmed: only unused custom-property declarations changed since the clean full render (${basename(incrementalMatch.runDir)}/summary.json); no full screenshot recapture required.`
+          : 'Token-only check passed; run full verify.mjs (--width 1440,390 --full) and view final PNGs before delivery.')
         : stage === 'sketch'
           ? `Sketch pass complete. Open ${baselineLabel} to critique composition, chapter rhythm, imagery, and whitespaceStats before detailing, then run full verify.mjs without --stage sketch.`
           : stage === 'calibrate'
@@ -1166,11 +1220,16 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
     stage,
     source,
     sourceSha256: before,
+    visualDigest,
+    explicitTheme: ctx.explicitTheme ?? null,
+    fitMode: ctx.inspectArgs.includes('--fit'),
     ...(initialDigest.assetsSha256 ? { assetsSha256: initialDigest.assetsSha256 } : {}),
     guideEdition: guideState.edition,
     route: guideState.plan.visualPath,
-    ...(overview ? { overview } : {}),
-    ...(overviewMobile ? { overviewMobile } : {}),
+    ...(stage === 'tokens-only' ? { incrementalConfirmed } : {}),
+    ...(visualVerifiedFrom ? { visualVerifiedFrom } : {}),
+    ...(effectiveOverview ? { overview: effectiveOverview } : {}),
+    ...(effectiveOverviewMobile ? { overviewMobile: effectiveOverviewMobile } : {}),
     ...(overviews ? { overviews } : {}),
     flaggedStrips,
     ...(flaggedStripDetails.length ? { flaggedStripDetails } : {}),
@@ -1196,7 +1255,9 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
     coverage: {
       content: args.includes('--contract') ? 'explicit expectations only' : 'not checked: compare required facts across every frame',
       screenshots: stage === 'tokens-only'
-        ? 'not captured (--only tokens mode)'
+        ? (incrementalConfirmed
+          ? `incrementally confirmed from clean full render (${basename(incrementalMatch.runDir)}/summary.json; visualDigest unchanged)`
+          : 'not captured (--only tokens mode)')
         : frames.some(f => f.capture.internalScrollRegions > 0)
           ? 'document canvas only; internal scroll regions require separate captures'
           : frames.length === widthList.length && frames.every(f => f.capture.fullDocument)
@@ -1283,8 +1344,10 @@ function finalizeReport(ctx, state, { captureOutput = false } = {}) {
     ...(resolutionsError ? { resolutionsError } : {}),
     ...(stage === 'calibrate' && deferredInCalibrate.length ? { deferredInCalibrateCount: deferredInCalibrate.length } : {}),
     ...(stage === 'sketch' && skippedInSketch.length ? { skippedInSketch } : {}),
-    ...(overview ? { overview } : {}),
-    ...(overviewMobile ? { overviewMobile } : {}),
+    ...(stage === 'tokens-only' ? { incrementalConfirmed } : {}),
+    ...(visualVerifiedFrom ? { visualVerifiedFrom } : {}),
+    ...(effectiveOverview ? { overview: effectiveOverview } : {}),
+    ...(effectiveOverviewMobile ? { overviewMobile: effectiveOverviewMobile } : {}),
     ...(overviews ? { overviews } : {}),
     flaggedStrips,
     ...(compositionSummary ? { compositionSummary } : {}),

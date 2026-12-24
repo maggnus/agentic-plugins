@@ -3,6 +3,7 @@ name: design-taste-frontend
 description: |
   React, Next.js, and Tailwind anti-slop frontend skill for interactive web apps, component redesigns, and design-taste audits. Use when React/Next.js/Tailwind or explicit design-taste dials are requested (for standalone HTML/CSS/JS landings, use editorial-landing).
 triggers:
+  - "react tailwind landing"
   - "react landing"
   - "nextjs frontend"
   - "tailwind ui"

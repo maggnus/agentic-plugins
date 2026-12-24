@@ -419,6 +419,39 @@ export function applyCoreSectionsOverride(entryText, sections) {
   return `---${nl}${lines.join(nl)}${nl}---${fmMatch[2]}${body}`;
 }
 
+export function applyFrontmatterOverrides(entryText, override) {
+  if (!override || typeof override !== 'object') return entryText;
+  const fmMatch = entryText.match(/^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/);
+  if (!fmMatch) return entryText;
+  const nl = entryText.includes('\r\n') ? '\r\n' : '\n';
+  const lines = fmMatch[1].split(/\r?\n/);
+  const body = entryText.slice(fmMatch[0].length);
+  const replaceTopLevelKey = (key, replacementLines) => {
+    const start = lines.findIndex(line => new RegExp(`^${key}:\\s*`).test(line));
+    if (start === -1) {
+      lines.push(...replacementLines);
+      return;
+    }
+    let end = start + 1;
+    while (end < lines.length) {
+      const l = lines[end];
+      if (l.trim() !== '' && !/^\s/.test(l)) break;
+      end++;
+    }
+    while (end > start + 1 && lines[end - 1].trim() === '') end--;
+    lines.splice(start, end - start, ...replacementLines);
+  };
+  if (typeof override.description === 'string' && override.description.trim()) {
+    const descLines = override.description.trim().split(/\r?\n/).map(l => `  ${l}`);
+    replaceTopLevelKey('description', ['description: |', ...descLines]);
+  }
+  if (Array.isArray(override.triggers) && override.triggers.length) {
+    const trigLines = override.triggers.map(t => `  - ${JSON.stringify(String(t))}`);
+    replaceTopLevelKey('triggers', ['triggers:', ...trigLines]);
+  }
+  return `---${nl}${lines.join(nl)}${nl}---${fmMatch[2]}${body}`;
+}
+
 export function unsplitEntry(dir, entryText, thresholdBytes = config.splitThresholdBytes) {
   const sectionsDir = join(dir, 'sections');
   if (!existsSync(sectionsDir) || !statSync(sectionsDir).isDirectory()) return entryText;
@@ -740,6 +773,10 @@ export function rebuildCatalog(root = libraryRoot, { overlaysDir = overlaysRoot,
     if (coreSecs?.length) {
       updated = applyCoreSectionsOverride(updated, coreSecs);
     }
+    const fmOverride = config.frontmatterOverrides?.[id];
+    if (fmOverride) {
+      updated = applyFrontmatterOverrides(updated, fmOverride);
+    }
     if (updated !== original) writeFileSync(entryPath, updated);
     rows.push(buildSkillCatalogRow(id, entryPath, craftDir, entryMap.get(id) ?? ''));
   }
@@ -863,6 +900,7 @@ export function syncFromUpstream(upstreamRoot) {
       text = rebrandText(text, `skills/${id}/ENTRY.md`);
       text = applyCraftRequiresOverride(text, config.craftRequiresOverrides?.[id]);
       text = applyCoreSectionsOverride(text, config.coreSections?.[id]);
+      text = applyFrontmatterOverrides(text, config.frontmatterOverrides?.[id]);
       if (Buffer.byteLength(text) > config.splitThresholdBytes) text = splitEntry(target, text);
       writeFileSync(entryPath, text);
       downscaleImages(target, warnings);

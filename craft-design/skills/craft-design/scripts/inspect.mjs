@@ -694,9 +694,26 @@ export function measureLayout({ fit = false, width = innerWidth, height = innerH
         const txt = (el.textContent || '').trim();
         return href.startsWith('#') || /skip|sr-only|visually-hidden/i.test(cls) || /\b(?:skip|jump)\s+to\b/i.test(txt);
       })();
-      const denseGridHost = !el.matches('[role="tab"], input:not([type="button"]):not([type="submit"]), select, textarea')
-        ? (el.closest('[role="grid"], [data-craft-dense-grid]') || el.closest('[role="gridcell"]'))
-        : null;
+      const isDisallowedGridControl = Boolean(
+        el.matches('[role="tab"], input:not([type="button"]):not([type="submit"]), select, textarea') ||
+        el.closest('[role="columnheader"], [role="rowheader"], [role="toolbar"], [role="menubar"], [role="tablist"], thead, th')
+      );
+      let denseGridHost = null;
+      if (!isDisallowedGridControl) {
+        if (el.matches('[role="gridcell"]')) {
+          denseGridHost = el.closest('[role="grid"], [data-craft-dense-grid]') || el;
+        } else {
+          const denseAttr = el.closest('[data-craft-dense-grid]');
+          if (denseAttr) {
+            const p = el.parentElement;
+            const isDirectCell = p === denseAttr || (
+              p && p.parentElement === denseAttr &&
+              !p.matches('header, footer, nav, [role="toolbar"], [role="menubar"], [role="columnheader"], [role="rowheader"], [role="tablist"], thead, th')
+            );
+            if (isDirectCell) denseGridHost = denseAttr;
+          }
+        }
+      }
       if (!isInlineProseLink && !isOffscreenSkipLink && innerWidth <= 768 && (targetRect.width < 44 || targetRect.height < 44)) {
         if (denseGridHost) {
           const existing = denseGridSmallTargets.get(denseGridHost);
@@ -2228,28 +2245,42 @@ export async function checkFocusStates(send, report) {
         });
         const fs = stRes.result?.value;
         if (!fs) continue;
-        // Parse centered outer non-inset box-shadow layers (Chromium serializes color first: "rgb(...) 0px 0px 0px 4px").
-        const outerRings = [];
-        const focusShadowChanged = (fs.boxShadow || 'none') !== (p.restBoxShadow || 'none');
-        if (fs.boxShadow && fs.boxShadow !== 'none' && focusShadowChanged) {
-          const parts = fs.boxShadow.split(/,(?![^(]*\))/);
-          for (const raw of parts) {
-            if (/\binset\b/i.test(raw)) continue;
-            const colMatch = raw.match(/rgba?\([^)]+\)/i);
+        // Parse box-shadow layers and isolate ONLY layers added or changed on focus (never credit a pre-existing rest shadow).
+        const parseShadowLayers = rawShadow => {
+          if (!rawShadow || rawShadow === 'none') return [];
+          return rawShadow.split(/,(?![^(]*\))/).map(raw => {
+            const trimmed = raw.trim();
+            const inset = /\binset\b/i.test(trimmed);
+            const colMatch = trimmed.match(/rgba?\([^)]+\)/i);
             const col = colMatch ? parseColor(colMatch[0]) : null;
-            const rest = raw.replace(/rgba?\([^)]+\)/ig, '').trim();
+            const rest = trimmed.replace(/rgba?\([^)]+\)/ig, '').replace(/\binset\b/ig, '').trim();
             const px = [...rest.matchAll(/(-?[\d.]+)px/g)].map(m => Number(m[1]));
             const ox = px[0] ?? 0;
             const oy = px[1] ?? 0;
             const blur = px[2] ?? 0;
             const spread = px[3] ?? 0;
-            if (col && col[3] >= 0.25 && Math.abs(ox) <= 1 && Math.abs(oy) <= 1 && spread >= 1.5 && blur <= 3) {
-              outerRings.push({ col, spread, blur, crisp: blur <= 1 && col[3] >= 0.65 });
-            }
-          }
+            const normKey = `${inset ? 'in' : 'out'}|${col ? col.map(v => Math.round(v * 1000) / 1000).join(',') : 'none'}|${ox}|${oy}|${blur}|${spread}`;
+            return { inset, col, ox, oy, blur, spread, normKey };
+          });
+        };
+        const restCounts = new Map();
+        for (const layer of parseShadowLayers(p.restBoxShadow)) {
+          restCounts.set(layer.normKey, (restCounts.get(layer.normKey) ?? 0) + 1);
         }
+        const addedShadowLayers = [];
+        for (const layer of parseShadowLayers(fs.boxShadow)) {
+          const prevCount = restCounts.get(layer.normKey) ?? 0;
+          if (prevCount > 0) {
+            restCounts.set(layer.normKey, prevCount - 1);
+            continue;
+          }
+          addedShadowLayers.push(layer);
+        }
+        const outerRings = addedShadowLayers
+          .filter(l => !l.inset && l.col && l.col[3] >= 0.05 && Math.abs(l.ox) <= 1 && Math.abs(l.oy) <= 1 && l.spread >= 1.5 && l.blur <= 3)
+          .map(l => ({ col: l.col, spread: l.spread, blur: l.blur, crisp: l.blur <= 1 }));
         const outlineCol = parseColor(fs.outlineColor);
-        const explicitOutline = fs.outlineStyle && !['none', 'auto'].includes(fs.outlineStyle) && fs.outlineWidth >= 1.5 && outlineCol && outlineCol[3] >= 0.25;
+        const explicitOutline = fs.outlineStyle && !['none', 'auto'].includes(fs.outlineStyle) && fs.outlineWidth >= 1.5 && outlineCol && outlineCol[3] >= 0.05;
         if (p.isUnderline && underlineHits < 3 && (outerRings.length > 0 || explicitOutline)) {
           report.findings.push({
             code: 'underline-focus-box',
@@ -2262,21 +2293,21 @@ export async function checkFocusStates(send, report) {
           });
           underlineHits++;
         }
-        // Check visible solid focus indicator contrast against solid painted section background (WCAG 1.4.11 >= 3:1).
-        // Soft translucent/blurred box-shadow halos (alpha < 0.65 or blur > 1) and complex photo/gradient grounds are excluded,
-        // and any passing outline or inner crisp ring satisfies contrast even when paired with an outer halo.
+        // Check visible focus indicator contrast against solid painted section background (WCAG 1.4.11 >= 3:1).
+        // Translucent outlines and crisp newly-added box-shadow rings are always composited against parentBg and checked;
+        // soft blurred glow halos (blur > 1) are excluded unless paired with an outline/crisp ring, and any passing focus indicator satisfies contrast.
         if (!p.complexBg && contrastHits < 4) {
           const allIndicators = [];
-          const crispIndicators = [];
-          if (explicitOutline && outlineCol[3] >= 0.45) {
+          const requiredIndicators = [];
+          if (explicitOutline) {
             allIndicators.push(outlineCol);
-            if (outlineCol[3] >= 0.65) crispIndicators.push(outlineCol);
+            requiredIndicators.push(outlineCol);
           }
           for (const ring of outerRings) {
-            if (ring.col[3] >= 0.45) allIndicators.push(ring.col);
-            if (ring.crisp) crispIndicators.push(ring.col);
+            allIndicators.push(ring.col);
+            if (ring.crisp) requiredIndicators.push(ring.col);
           }
-          if (crispIndicators.length > 0) {
+          if (requiredIndicators.length > 0) {
             const bestAny = allIndicators.reduce((best, col) => {
               const painted = overRgb(col, p.parentBg);
               const cr = ratio(painted, p.parentBg);

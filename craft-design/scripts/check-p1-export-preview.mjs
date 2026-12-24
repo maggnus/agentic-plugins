@@ -686,6 +686,31 @@ h1 { font-size: clamp(56px, 8vw, 132px); }
       const haloFocusIssues = haloRep.findings.filter(f => f.code === 'focus-ring-low-contrast');
       assert.equal(haloFocusIssues.length, 0, 'soft box-shadow halos, crisp+halo pairs, and photo-hero focus rings emit 0 false focus-ring-low-contrast: ' + JSON.stringify(haloFocusIssues));
 
+      // B2 regression: translucent low-contrast outline (rgba(220,220,220,.55) on white) and weak focus ring added atop
+      // a pre-existing dark rest box-shadow MUST be caught, while a valid >= 3:1 box-shadow focus halo passes cleanly.
+      writeFileSync(join(craftDir, 'focus-b2.html'), `<!doctype html><html><head><style>
+        * { box-sizing: border-box; }
+        body { margin: 0; font-family: system-ui, sans-serif; background: #ffffff; color: #111111; padding: 32px; display: flex; gap: 16px; flex-wrap: wrap; }
+        button { min-height: 44px; padding: 0 20px; border-radius: 6px; border: 1px solid #111111; background: #111111; color: #ffffff; cursor: pointer; }
+        #b2-translucent-outline:focus-visible { outline: 3px solid rgba(220, 220, 220, 0.55); outline-offset: 2px; }
+        #b2-rest-shadow-weak-ring { box-shadow: 0 0 0 2px #000000; }
+        #b2-rest-shadow-weak-ring:focus-visible { outline: none; box-shadow: 0 0 0 2px #000000, 0 0 0 5px #eeeeee; }
+        #b2-rest-shadow-weak-outline { box-shadow: 0 0 0 2px #000000; }
+        #b2-rest-shadow-weak-outline:focus-visible { outline: 2px solid #eeeeee; outline-offset: 2px; }
+        #b2-valid-shadow-ring:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(24, 58, 44, 0.85); }
+      </style></head><body>
+        <button id="b2-translucent-outline" type="button">Translucent weak outline</button>
+        <button id="b2-rest-shadow-weak-ring" type="button">Rest shadow + weak focus ring</button>
+        <button id="b2-rest-shadow-weak-outline" type="button">Rest shadow + weak outline</button>
+        <button id="b2-valid-shadow-ring" type="button">Valid contrast shadow ring</button>
+      </body></html>`);
+      const b2Rep = await inspectOne(join(craftDir, 'focus-b2.html'));
+      const b2FocusSels = b2Rep.findings.filter(f => f.code === 'focus-ring-low-contrast').map(f => f.selector);
+      assert.ok(b2FocusSels.includes('#b2-translucent-outline'), 'B2(a): translucent rgba(220,220,220,.55) outline on white is caught: ' + JSON.stringify(b2FocusSels));
+      assert.ok(b2FocusSels.includes('#b2-rest-shadow-weak-ring'), 'B2(b1): weak #eee focus ring added atop constant black rest shadow is caught: ' + JSON.stringify(b2FocusSels));
+      assert.ok(b2FocusSels.includes('#b2-rest-shadow-weak-outline'), 'B2(b2): weak #eee outline atop constant black rest shadow is caught: ' + JSON.stringify(b2FocusSels));
+      assert.ok(!b2FocusSels.includes('#b2-valid-shadow-ring'), 'B2: valid >= 3:1 box-shadow focus halo passes without false positive');
+
       // Verify preview.mjs disables undeclared themes and emulates @media (prefers-color-scheme: dark).
       const prevProc2 = spawn(process.execPath, [join(scriptsDir, 'preview.mjs'), craftDir, '--port', '4292'], { stdio: ['ignore', 'pipe', 'pipe'] });
       let prevUrl2 = null;

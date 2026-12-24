@@ -211,7 +211,8 @@ assert.ok(!r.stdout.includes('USAGE.md'),'status omits absent USAGE.md for libra
  assert.match(singleLargeDone,/READY\./,'single large detail packet reaches READY after receipt');
  assert.equal(existsSync(singleLargePacket),false,'single large detail packet cleans up .craft-guide-packet.md on READY');
 
- // 1c) Fast 2-call startup: begin -> decide --ack-base <receipt> skips intermediate next call; wrong receipt fails closed.
+ // 1c) B5: Fast 2-call startup: begin -> decide --ack-base <receipt> lands DIRECTLY in READY in exactly 2 calls (NO next call!),
+ // including editorial-landing (~18-22 KB single detail packet) and --no-guard / --packet-file variants; wrong receipt fails closed.
  {
   const ackDir=join(dir,'fast-ack-start');mkdirSync(ackDir,{recursive:true});
   const ackState=join(ackDir,'.craft-guide.json');
@@ -228,12 +229,42 @@ assert.ok(!r.stdout.includes('USAGE.md'),'status omits absent USAGE.md for libra
   assert.equal(run('decide','--state',ackState,'--json',JSON.stringify(ackPlan)).status,2,'decide without --ack-base still rejects unacknowledged base reading phase');
   pr=run('decide','--state',ackState,'--ack-base',ackReceipt,'--json',JSON.stringify(ackPlan));
   assert.equal(pr.status,0,pr.stderr);
-  const ackGuide=curriculum(JSON.parse(readFileSync(ackState,'utf8')).extra);
+  const ackSaved=JSON.parse(readFileSync(ackState,'utf8'));
+  const ackGuide=curriculum(ackSaved.extra);
   assert.equal(ackGuide.pages.length-ackGuide.baseCount,1,'editorial-landing detail bundle fits into 1 compact detail packet at PAGE_BYTES=64000');
-  const ackDone=finishPackets(ackState,pr.stdout);
-  assert.match(ackDone,/READY\./,'2-call begin -> decide --ack-base flow reaches READY cleanly');
+  assert.equal(ackSaved.phase,'ready','B5: begin -> decide --ack-base reaches phase=ready directly in 2 calls (no 3rd next call)');
+  assert.equal(ackSaved.pending,null,'B5: no pending receipt remains after 2-call decide --ack-base');
   assert.equal(requireReady(ackState).phase,'ready');
-  assert.equal(existsSync(ackPacket),false,'2-call flow cleans up .craft-guide-packet.md on READY');
+  assert.match(pr.stdout,/Editorial Landing/,'B5: 2-call decide stdout delivers editorial-landing ENTRY.md body directly');
+  assert.match(pr.stdout,/READY\./,'B5: 2-call decide stdout ends with READY.');
+  assert.equal(existsSync(ackPacket),false,'B5: 2-call inline READY cleans up .craft-guide-packet.md');
+
+  // Same 2-call flow in hookless --no-guard mode.
+  const ngAckDir=join(dir,'fast-ack-noguard');mkdirSync(ngAckDir,{recursive:true});
+  const ngAckState=join(ngAckDir,'.craft-guide.json');
+  const ngB=spawnSync(process.execPath,[script,'begin','--state',ngAckState,'--query','chess club landing','--no-guard'],{encoding:'utf8'});
+  assert.equal(ngB.status,0,ngB.stderr);
+  const ngRec=readFullOut(ngAckState,ngB.stdout).match(/Receipt: ([0-9a-f-]+)/)?.[1];
+  assert.ok(ngRec,'--no-guard base packet has receipt');
+  const ngD=spawnSync(process.execPath,[script,'decide','--state',ngAckState,'--ack-base',ngRec,'--json',JSON.stringify(ackPlan),'--no-guard'],{encoding:'utf8'});
+  assert.equal(ngD.status,0,ngD.stderr);
+  assert.equal(JSON.parse(readFileSync(ngAckState,'utf8')).phase,'ready','B5: --no-guard begin -> decide --ack-base reaches READY in 2 calls');
+  assert.match(ngD.stdout,/READY\./);
+
+  // Same 2-call flow with --packet-file (or >28 KB single-page detail packet): still READY in 2 calls with detail written to packet file.
+  const pfAckDir=join(dir,'fast-ack-pf');mkdirSync(pfAckDir,{recursive:true});
+  const pfAckState=join(pfAckDir,'.craft-guide.json');
+  const pfAckPacket=packetFilePath(pfAckState);
+  const pfB=run('begin','--state',pfAckState,'--packet-file');
+  assert.equal(pfB.status,0,pfB.stderr);
+  const pfRec=readFileSync(pfAckPacket,'utf8').match(/Receipt: ([0-9a-f-]+)/)?.[1];
+  assert.ok(pfRec);
+  const pfD=run('decide','--state',pfAckState,'--ack-base',pfRec,'--json',JSON.stringify(ackPlan));
+  assert.equal(pfD.status,0,pfD.stderr);
+  assert.equal(JSON.parse(readFileSync(pfAckState,'utf8')).phase,'ready','B5: --packet-file begin -> decide --ack-base reaches READY in 2 calls');
+  assert.match(pfD.stdout,/READY\./);
+  assert.ok(Buffer.byteLength(pfD.stdout,'utf8')<=1800,'--packet-file 2-call READY emits compact stdout card');
+  assert.ok(readFileSync(pfAckPacket,'utf8').includes('Editorial Landing'),'--packet-file 2-call READY writes full detail packet to .craft-guide-packet.md');
  }
 
  // 2) cancel automatically removes .craft-guide-packet.md and rejects --packet-file.
@@ -679,19 +710,23 @@ assert.equal(validatePlan({...plan,entryId:'taste-skill',entrySections:'all'}).f
 assert.throws(()=>validatePlan({...plan,entryId:'taste-skill',entrySections:['99']}),/Unknown section/,'unknown entrySections prefix rejected');
 assert.throws(()=>validatePlan({...plan,entryId:'taste-skill',entrySections:[]}),/entrySections/,'empty entrySections array rejected');
 assert.throws(()=>validatePlan({...plan,entryId:'taste-skill',entrySections:'banana'}),/entrySections/,'invalid entrySections string rejected');
-// Non-split entries (editorial-landing, saas-landing) emit soft warning instead of crashing when entrySections is supplied.
+// C3: Non-split entries (editorial-landing, saas-landing) emit a unified soft warning for ALL entrySections values (["01","02"], "core", "all") and exit 0.
 {
- const warnList=[];
- const nonSplitExtra=validatePlan({...plan,entryId:'editorial-landing',entrySections:['01','02']},{warnings:warnList});
- assert.ok(nonSplitExtra.includes('library/skills/editorial-landing/ENTRY.md'),'non-split editorial-landing succeeds with entrySections');
- assert.equal(warnList.length,1,'non-split entrySections records 1 soft warning');
- assert.match(warnList[0],/entrySections ignored.*editorial-landing/);
- const nsState=join(dir,'non-split-sec-state.json');
- r=run('begin','--state',nsState);assert.equal(r.status,0,r.stderr);
- finishPackets(nsState,r.stdout);
- const nsDec=run('decide','--state',nsState,'--json',JSON.stringify({...quickPlan,entryId:'editorial-landing',entrySections:['01','02']}));
- assert.equal(nsDec.status,0,`decide with entrySections on non-split skill exits 0: ${nsDec.stderr}`);
- assert.match(nsDec.stderr,/guide note: entrySections ignored/,'decide prints soft guide note to stderr for non-split entrySections');
+ for(const val of [['01','02'],'core','all']){
+  const warnList=[];
+  const nonSplitExtra=validatePlan({...plan,entryId:'editorial-landing',entrySections:val},{warnings:warnList});
+  assert.ok(nonSplitExtra.includes('library/skills/editorial-landing/ENTRY.md'),`non-split editorial-landing succeeds with entrySections=${JSON.stringify(val)}`);
+  assert.equal(warnList.length,1,`C3: non-split entrySections=${JSON.stringify(val)} records 1 soft warning`);
+  assert.match(warnList[0],/entrySections ignored.*editorial-landing/);
+ }
+ for(const val of [['01','02'],'core','all']){
+  const nsState=join(dir,`non-split-sec-${typeof val==='string'?val:'arr'}.json`);
+  r=run('begin','--state',nsState);assert.equal(r.status,0,r.stderr);
+  finishPackets(nsState,r.stdout);
+  const nsDec=run('decide','--state',nsState,'--json',JSON.stringify({...quickPlan,entryId:'editorial-landing',entrySections:val}));
+  assert.equal(nsDec.status,0,`C3: decide with entrySections=${JSON.stringify(val)} on non-split skill exits 0: ${nsDec.stderr}`);
+  assert.match(nsDec.stderr,/guide note: entrySections ignored/,`C3: decide prints soft guide note to stderr for entrySections=${JSON.stringify(val)}`);
+ }
 }
 
 // End-to-end editorial run with taste-skill: regime saved, overlay + core sections delivered, total packets <= 4!

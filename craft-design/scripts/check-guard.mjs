@@ -428,20 +428,35 @@ try {
  assert.match(noGuardLeadingEntry.stdout,/nocturnal-tactile/,'leading --no-guard entry --id direction succeeds');
  const noGuardCancel=spawnSync(process.execPath,[script,'cancel','--state',noGuardState,'--reason','test','--no-guard'],{cwd:agyDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
  assert.equal(noGuardCancel.status,0,noGuardCancel.stderr);
- // Fast 2-call guard flow: decide --ack-base <receipt> allowed during reading phase.
- const fastDir=mkdtempSync(join(dir,'fast-ack-')),fastState=join(fastDir,'.craft-guide.json');
- const fastCmd=CommandLine=>({conversationId:'fast-ack-conv',cwd:fastDir,hookEventName:'PreToolUse',toolCall:{id:'tc-fast',name:'run_command',args:{CommandLine}}});
- assert.ok(agyAllowed(guard(fastCmd(`node ${script} begin --state ${fastState}`),options)),'fast-ack: begin allowed');
- const fastBegin=spawnSync(process.execPath,[script,'begin','--state',fastState],{cwd:fastDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
- assert.equal(fastBegin.status,0,fastBegin.stderr);
- const fastPacket=readFileSync(join(fastDir,'.craft-guide-packet.md'),'utf8');
- const fastReceipt=fastPacket.match(/Receipt: ([0-9a-f-]+)/)?.[1];
- assert.ok(fastReceipt,'fast-ack: receipt present in packet file');
- const fastPlanJson=JSON.stringify({visualPath:'direct',reason:'Fast ack-base guard test',tools:{generation:{status:'unavailable',evidence:'none'},viewing:{status:'available',evidence:'shot.mjs'}},visualContract:{source:'project-brand',brandSource:'brand.css'},use:['inspection']});
- assert.ok(agyAllowed(guard(fastCmd(`node ${script} decide --state ${fastState} --ack-base ${fastReceipt} --json '${fastPlanJson}'`),options)),'fast-ack: decide --ack-base allowed during reading phase');
- const fastDecide=spawnSync(process.execPath,[script,'decide','--state',fastState,'--ack-base',fastReceipt,'--json',fastPlanJson],{cwd:fastDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
- assert.equal(fastDecide.status,0,fastDecide.stderr);
- assert.match(fastDecide.stdout,/READY\./,'fast-ack: observed begin -> decide --ack-base reaches READY in 2 calls');
- assert.ok(agyAllowed(guard({conversationId:'fast-ack-conv',cwd:fastDir,hookEventName:'PreToolUse',toolCall:{id:'tc-fast-w',name:'write_file',args:{Path:join(fastDir,'index.html'),Content:'<p>ok</p>'}}},options)),'fast-ack: authoring unlocked immediately after 2-call READY');
+ // B5: Fast 2-call guard flow across ALL host formats (Claude Code, Codex, Antigravity) with editorial-landing (~18-22 KB detail bundle).
+ const edLandingPlanJson=JSON.stringify({regime:'editorial',visualPath:'direct',reason:'Fast 2-call editorial-landing test',tools:{generation:{status:'unavailable',evidence:'none'},viewing:{status:'available',evidence:'shot.mjs'}},visualContract:{source:'custom-spec',palette:'Walnut #12100E, ivory #F1EFEA, brass #B88D44',tonalPlan:'Nocturnal hero + warm paper editorial spread',typography:'Cormorant Garamond + Manrope',inspiredBy:'directions.md#nocturnal-tactile'},entryId:'editorial-landing',use:['library','tokens','inspection','preview']});
+ for(const [hostName,makeEv,makeWriteEv,isOk] of [
+  ['antigravity',
+   (c,d)=>({conversationId:'fast-agy',cwd:d,hookEventName:'PreToolUse',toolCall:{id:'tc-f',name:'run_command',args:{CommandLine:c}}}),
+   d=>({conversationId:'fast-agy',cwd:d,hookEventName:'PreToolUse',toolCall:{id:'tc-w',name:'write_file',args:{Path:join(d,'index.html'),Content:'<p>ok</p>'}}}),
+   res=>res.decision==='allow'],
+  ['claude',
+   (c,d)=>({session_id:'fast-claude',cwd:d,tool_name:'Bash',tool_input:{command:c}}),
+   d=>({session_id:'fast-claude',cwd:d,tool_name:'Write',tool_input:{file_path:join(d,'index.html'),content:'<p>ok</p>'}}),
+   res=>!blocked(res)],
+  ['codex',
+   (c,d)=>({session_id:'fast-codex',hook_event_name:'PreToolUse',cwd:d,tool_name:'Bash',tool_input:{command:c}}),
+   d=>({session_id:'fast-codex',hook_event_name:'PreToolUse',cwd:d,tool_name:'Bash',tool_input:{command:'echo ok > index.html'}}),
+   res=>!blocked(res)],
+ ]){
+  const fastDir=mkdtempSync(join(dir,`fast-ack-${hostName}-`)),fastState=join(fastDir,'.craft-guide.json');
+  assert.ok(isOk(guard(makeEv(`node ${script} begin --state ${fastState} --query 'chess club landing'`,fastDir),options)),`${hostName}: begin allowed`);
+  const fastBegin=spawnSync(process.execPath,[script,'begin','--state',fastState,'--query','chess club landing'],{cwd:fastDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+  assert.equal(fastBegin.status,0,`${hostName} begin: ${fastBegin.stderr}`);
+  const fastPacket=readFileSync(join(fastDir,'.craft-guide-packet.md'),'utf8');
+  const fastReceipt=fastPacket.match(/Receipt: ([0-9a-f-]+)/)?.[1];
+  assert.ok(fastReceipt,`${hostName}: receipt present in packet file`);
+  assert.ok(isOk(guard(makeEv(`node ${script} decide --state ${fastState} --ack-base ${fastReceipt} --json '${edLandingPlanJson}'`,fastDir),options)),`${hostName}: decide --ack-base allowed during reading phase`);
+  const fastDecide=spawnSync(process.execPath,[script,'decide','--state',fastState,'--ack-base',fastReceipt,'--json',edLandingPlanJson],{cwd:fastDir,encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+  assert.equal(fastDecide.status,0,`${hostName} decide: ${fastDecide.stderr}`);
+  assert.equal(JSON.parse(readFileSync(fastState,'utf8')).phase,'ready',`${hostName}: editorial-landing reaches phase=ready in exactly 2 calls`);
+  assert.match(fastDecide.stdout,/READY\./,`${hostName}: 2-call decide prints READY.`);
+  assert.ok(isOk(guard(makeWriteEv(fastDir),options)),`${hostName}: authoring unlocked immediately after 2-call READY`);
+ }
  console.log('guard: pipelines, redirection, wrappers, premature writes, receipt reads, Codex packet shell reads, managed temp packets, symlinked skillRoot, route selection, printed Next and library reading in client event forms (Claude, Codex, Antigravity), --no-guard generic mode, unrelated work and session isolation passed');
 }finally{rmSync(dir,{recursive:true,force:true});}

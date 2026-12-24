@@ -196,8 +196,10 @@ function declarations(css, offset, selector = '', inline = false) {
         const prop = uncomment(css.slice(pos, colon)).trim();
         if (colon < stop && /^(?:--[\w-]+|[a-z-]+)$/i.test(prop)) {
           const leading = uncomment(css.slice(pos, colon)).search(/\S/);
+          const rawEnd = offset + stop + (css[stop] === ';' ? 1 : 0);
           out.push({ prop: prop.startsWith('--') ? prop : prop.toLowerCase(), value: css.slice(colon + 1, stop).trim(),
-            start: offset + pos + Math.max(0, leading), selector: scope || (inline ? '[style]' : '(stylesheet)'), ignored });
+            start: offset + pos + Math.max(0, leading), rawStart: offset + pos, rawEnd,
+            selector: scope || (inline ? '[style]' : '(stylesheet)'), ignored });
         }
         pos = stop + 1;
       }
@@ -676,7 +678,7 @@ export function inspectHtml(html, options = {}) {
     }
     if (/^font$/.test(d.prop) && !tokenExpression(d.value, d.prop)) warn('literal', 'font shorthand contains values outside the theme', d.start, d.selector, creativeRegime ? 'advisory' : undefined);
   }
-  if (!projectCss && localCssDecls.length) {
+  if (localCssDecls.length) {
     const cssContentByRel = new Map(localCssFiles.map(f => [f.relPath, f.content]));
     for (const d of localCssDecls) {
       if (d.ignored) continue;
@@ -883,7 +885,7 @@ export function inspectHtml(html, options = {}) {
     return /^(?::root|:host|html)$/i.test(s)
       || /^(?:(?::root|html)\s*)?\[data-theme(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\]]+))?\]$/i.test(s);
   };
-  const CONTRAST_CHAPTER_SELECTOR = /(?:^|[\s>+~,(])(?:\.(?:on-dark|chapter-paper|chapter-light|band-[a-z0-9_-]+))(?=$|[\s>+~,:.[#)])/i;
+  const CONTRAST_CHAPTER_SELECTOR = /(?:\.(?:on-dark|on-light|chapter-[a-z0-9_-]+|band-[a-z0-9_-]+)|\[data-theme(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\]]+))?\])(?=$|[\s>+~,:.[#)])/i;
   const CHAPTER_THEME_TOKEN_RE = /^--(?:bg|fg|surface|accent|muted|border|ink|paper|card)(?:-|$)/i;
   const isContrastChapterOverride = d => {
     if (!d.prop.startsWith('--')) return false;
@@ -943,6 +945,159 @@ export function inspectHtml(html, options = {}) {
     localCssByUrl,
     projectCssTheme,
   };
+}
+
+// Normalize a CSS chunk after removing declarations of unused custom properties:
+// strips CSS comments outside strings and collapses insignificant whitespace outside strings,
+// while preserving string literals, selectors, active properties, and all used token values byte-for-byte.
+function normalizeVisualCss(css, unusedRanges = []) {
+  const ranges = [...unusedRanges].sort((a, b) => a[0] - b[0]);
+  let stripped = '';
+  let cursor = 0;
+  for (const [s, e] of ranges) {
+    if (s < cursor) continue;
+    stripped += css.slice(cursor, s);
+    cursor = Math.max(cursor, e);
+  }
+  stripped += css.slice(cursor);
+
+  let out = '';
+  let i = 0;
+  let pendingSpace = false;
+  while (i < stripped.length) {
+    const ch = stripped[i];
+    if (ch === '"' || ch === "'") {
+      if (pendingSpace && out && !/[{}:;,(\s]$/.test(out)) out += ' ';
+      pendingSpace = false;
+      const q = ch;
+      out += ch;
+      i++;
+      while (i < stripped.length) {
+        const c = stripped[i];
+        out += c;
+        i++;
+        if (c === '\\' && i < stripped.length) {
+          out += stripped[i];
+          i++;
+        } else if (c === q) {
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === '/' && stripped[i + 1] === '*') {
+      const end = stripped.indexOf('*/', i + 2);
+      i = end < 0 ? stripped.length : end + 2;
+      pendingSpace = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      pendingSpace = true;
+      i++;
+      continue;
+    }
+    if (/[{};,]/.test(ch)) {
+      pendingSpace = false;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (pendingSpace && out && !/[{};,(]$/.test(out)) out += ' ';
+    pendingSpace = false;
+    out += ch;
+    i++;
+  }
+  return out.replace(/;}/g, '}').trim();
+}
+
+// Compute a deterministic SHA-256 digest of everything visually meaningful in an artifact
+// (HTML markup, text, inline styles, scripts, local JS assets, and CSS with unused `--*` declarations omitted).
+// Deleting or cleaning up strictly unused custom properties preserves the exact same visualDigest;
+// any change to markup, copy, used tokens, CSS rules, or scripts changes visualDigest immediately.
+export function computeVisualDigest(sourceFile, { projectCss = false } = {}) {
+  const abs = resolve(sourceFile);
+  const html = readFileSync(abs, 'utf8');
+  const parts = htmlParts(html);
+  const assets = collectLocalAssets(abs, html, { projectCss });
+
+  const htmlStyleDecls = parts.styles.flatMap(s => declarations(s.css, s.start));
+  const inlineDecls = parts.inline.flatMap(s => declarations(s.value, s.start, s.selector, true).map(d => ({ ...d, start: s.start, svg: s.svg })));
+  const cssEntries = assets.cssFiles.map(f => ({
+    relPath: f.relPath,
+    content: f.content,
+    decls: declarations(f.content, 0),
+  }));
+  const allDecls = [...htmlStyleDecls, ...inlineDecls, ...cssEntries.flatMap(c => c.decls)];
+
+  const usedNames = new Set();
+  for (const d of allDecls) {
+    if (!d.prop.startsWith('--')) {
+      for (const name of refs(d.value)) usedNames.add(name);
+    }
+  }
+  for (const a of parts.svgColors) {
+    for (const name of refs(a.value)) usedNames.add(name);
+  }
+  const allCssText = [
+    ...parts.styles.map(s => s.css),
+    ...cssEntries.map(c => c.content),
+  ].join('\n');
+  for (const m of allCssText.matchAll(/@property\s+(--[\w-]+)/gi)) {
+    usedNames.add(m[1]);
+  }
+  // Conservatively treat any `--name` token string present in inline <script> or linked .js as used.
+  const allJsTexts = [
+    ...parts.scripts,
+    ...assets.jsFiles.map(j => readFileSync(j.path, 'utf8')),
+  ];
+  for (const js of allJsTexts) {
+    for (const m of js.matchAll(/--[a-zA-Z][\w-]*/g)) usedNames.add(m[0]);
+  }
+  for (let prev = -1; prev !== usedNames.size;) {
+    prev = usedNames.size;
+    for (const d of allDecls) {
+      if (d.prop.startsWith('--') && usedNames.has(d.prop)) {
+        for (const name of refs(d.value)) usedNames.add(name);
+      }
+    }
+  }
+
+  // Rebuild HTML with each <style> block normalized (omitting strictly unused `--*` declarations).
+  let normHtml = '';
+  let htmlPos = 0;
+  for (const st of parts.styles) {
+    const stStart = st.start;
+    const stEnd = st.start + st.css.length;
+    normHtml += html.slice(htmlPos, stStart);
+    const stDecls = declarations(st.css, 0);
+    const unusedRanges = stDecls
+      .filter(d => d.prop.startsWith('--') && !usedNames.has(d.prop))
+      .map(d => [d.rawStart, d.rawEnd]);
+    normHtml += normalizeVisualCss(st.css, unusedRanges);
+    htmlPos = stEnd;
+  }
+  normHtml += html.slice(htmlPos);
+
+  const hashParts = [
+    `html:${createHash('sha256').update(normHtml, 'utf8').digest('hex')}`,
+  ];
+  const seenCss = new Set();
+  for (const c of [...cssEntries].sort((a, b) => a.relPath.localeCompare(b.relPath))) {
+    if (seenCss.has(c.relPath)) continue;
+    seenCss.add(c.relPath);
+    const unusedRanges = c.decls
+      .filter(d => d.prop.startsWith('--') && !usedNames.has(d.prop))
+      .map(d => [d.rawStart, d.rawEnd]);
+    const normCss = normalizeVisualCss(c.content, unusedRanges);
+    hashParts.push(`css:${c.relPath}:${createHash('sha256').update(normCss, 'utf8').digest('hex')}`);
+  }
+  const seenJs = new Set();
+  for (const j of [...assets.jsFiles].sort((a, b) => a.relPath.localeCompare(b.relPath))) {
+    if (seenJs.has(j.relPath)) continue;
+    seenJs.add(j.relPath);
+    hashParts.push(`js:${j.relPath}:${createHash('sha256').update(readFileSync(j.path)).digest('hex')}`);
+  }
+  return createHash('sha256').update(hashParts.join('\n'), 'utf8').digest('hex');
 }
 
 // Serialized into the page, so keep this function self-contained.
