@@ -1,3 +1,17 @@
+## [17.7.0](https://github.com/maggnus/agentic-plugins/compare/v17.6.1...v17.7.0) (2026-12-25)
+
+### Features
+
+* **craft-design:** improve art direction taste, TUN proxy media fetch, 2-step guide startup, and verification ergonomics ([983b524](https://github.com/maggnus/agentic-plugins/commit/983b52469cd8e9e856da080c8e651334845d0c85))
+
+### Bug Fixes
+
+* **craft-design:** enforce 3-hash fail-closed incremental tokens confirmation (B11-B13) and sync capabilities.json (C5) ([7bbb355](https://github.com/maggnus/agentic-plugins/commit/7bbb3550934da9dd47c37d26cf95b0fa9585ac28))
+* **craft-design:** harden 2-call packet delivery, fail-closed visualDigest, renderSpec/artifact checks, and contrast chapter matcher (B7-B10, C4) ([29f7327](https://github.com/maggnus/agentic-plugins/commit/29f7327dd5fea6af060be423f7b3887e896623be))
+* **craft-design:** resolve R1 review blockers B1-B6 and polish C1-C3 ([93f20e2](https://github.com/maggnus/agentic-plugins/commit/93f20e2d4c5efbc36e0c13b2e499869dd8f6f2ad))
+* **craft-design:** scan normalized CSS refs and skip raw bytes for symlinked CSS in visualDigest (B16) ([c20c851](https://github.com/maggnus/agentic-plugins/commit/c20c851c5f2926a926fdcdf002444653403655c6))
+* **craft-design:** track hidden asset dirs, symlinks, and all verify flags in incremental confirmation (B14-B15, C6) ([2693dd3](https://github.com/maggnus/agentic-plugins/commit/2693dd3fbf19c15e03f9e4c5d421d34eae9e0f67))
+
 ## [17.6.1](https://github.com/maggnus/agentic-plugins/compare/v17.6.0...v17.6.1) (2026-12-19)
 
 ### Bug Fixes
