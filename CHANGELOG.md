@@ -1,3 +1,9 @@
+## [17.8.0](https://github.com/maggnus/agentic-plugins/compare/v17.7.0...v17.8.0) (2026-12-31)
+
+### Features
+
+* **rad-ai:** add compact view format, timing fields, human-blocked icon, and Project status footer ([d863d6f](https://github.com/maggnus/agentic-plugins/commit/d863d6fe2991633bb05a47ca2034a35184fcea8c))
+
 ## [17.7.0](https://github.com/maggnus/agentic-plugins/compare/v17.6.1...v17.7.0) (2026-12-25)
 
 ### Features
