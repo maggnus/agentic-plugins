@@ -1,3 +1,9 @@
+## [17.8.1](https://github.com/maggnus/agentic-plugins/compare/v17.8.0...v17.8.1) (2026-12-31)
+
+### Bug Fixes
+
+* **rad-ai:** show stage play icon only when subtasks are actively running ([7a30265](https://github.com/maggnus/agentic-plugins/commit/7a30265ae53c15f4943bec17cab4ff08b342d755))
+
 ## [17.8.0](https://github.com/maggnus/agentic-plugins/compare/v17.7.0...v17.8.0) (2026-12-31)
 
 ### Features
