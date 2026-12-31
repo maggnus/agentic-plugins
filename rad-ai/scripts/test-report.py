@@ -78,13 +78,13 @@ def make_return(*findings, round=1, outcome="T1", stage="W5", risk="significant"
 class ReportTests(unittest.TestCase):
     def test_status_is_derived_not_cached(self):
         value = snapshot()
-        self.assertEqual(report.status_line(value), "W5 (57%) ✅ 20 📋 11 ⚙️ 3 ⛔ 1 🙋 1")
+        self.assertEqual(report.status_line(value), "W5 (57%) ✅ 20 📋 11 ▶️ 3 ⛔ 1 🙋 1")
         value["tasks"][20]["state"] = "done"
         value["decisions"][0]["state"] = "resolved"
-        self.assertEqual(report.status_line(value), "W5 (60%) ✅ 21 📋 11 ⚙️ 2 ⛔ 1 🙋 0")
+        self.assertEqual(report.status_line(value), "W5 (60%) ✅ 21 📋 11 ▶️ 2 ⛔ 1 🙋 0")
         value["tasks"][0]["state"] = "active"
         value["tasks"].append({"id": "T36", "state": "ready"})
-        self.assertEqual(report.status_line(value), "W5 (56%) ✅ 20 📋 12 ⚙️ 3 ⛔ 1 🙋 0")
+        self.assertEqual(report.status_line(value), "W5 (56%) ✅ 20 📋 12 ▶️ 3 ⛔ 1 🙋 0")
 
     def test_status_accounting_successors_and_contradictory_done_B7_C1(self):
         # Valid technical successor inheriting attempts and budget
@@ -99,7 +99,7 @@ class ReportTests(unittest.TestCase):
             ],
             "decisions": [],
         }
-        self.assertEqual(report.status_line(succ), "W5 (50%) ✅ 1 📋 0 ⚙️ 1 🙋 0")
+        self.assertEqual(report.status_line(succ), "W5 (50%) ✅ 1 📋 0 ▶️ 1 🙋 0")
 
         # Valid done outcome with passing embedded review
         done_valid = {
@@ -107,7 +107,7 @@ class ReportTests(unittest.TestCase):
             "tasks": [{"id": "T1", "state": "done", "review": make_accept()}],
             "decisions": [],
         }
-        self.assertEqual(report.status_line(done_valid), "W5 (100%) ✅ 1 📋 0 ⚙️ 0 🙋 0")
+        self.assertEqual(report.status_line(done_valid), "W5 (100%) ✅ 1 📋 0 ▶️ 0 🙋 0")
 
         blocking = {"id": "F1", "kind": "blocking", "state": "open", "requirement": "r", "reproduction": "x"}
         bad_cases = {
@@ -225,7 +225,7 @@ class ReportTests(unittest.TestCase):
                 ],
                 "decisions": [],
             }),
-            "W5 (100%) ✅ 2 📋 0 ⚙️ 0 🙋 0",
+            "W5 (100%) ✅ 2 📋 0 ▶️ 0 🙋 0",
         )
 
         # C6 & C9: exact Decimal parsing via parse_float=Decimal (0.3 accepted; 0.29999999999999999 rejected!)
@@ -240,7 +240,7 @@ class ReportTests(unittest.TestCase):
             ],
             "decisions": [],
         }
-        self.assertEqual(report.status_line(dec_ok), "W5 (0%) ✅ 0 📋 0 ⚙️ 1 🙋 0")
+        self.assertEqual(report.status_line(dec_ok), "W5 (0%) ✅ 0 📋 0 ▶️ 1 🙋 0")
         c9_raw = (
             '{"stage":"W5","tasks":['
             '{"id":"T1","state":"cancelled","budget_spent":0.1},'
@@ -271,7 +271,7 @@ class ReportTests(unittest.TestCase):
             self.assertIn("stage mismatch", mismatch.stderr)
             matched = subprocess.run([sys.executable, str(SCRIPT), "status", str(stage_file), "--stage", "W1"],
                                      capture_output=True, text=True)
-            self.assertEqual((matched.returncode, matched.stdout.strip()), (0, "W1 (0%) ✅ 0 📋 0 ⚙️ 0 🙋 0"))
+            self.assertEqual((matched.returncode, matched.stdout.strip()), (0, "W1 (0%) ✅ 0 📋 0 ▶️ 0 🙋 0"))
 
             # B7 in outcomes directory: green nested review + top-level open finding rejected
             outcomes = Path(directory) / "mixed_outcomes"
@@ -339,7 +339,7 @@ class ReportTests(unittest.TestCase):
             res_ok = subprocess.run([sys.executable, str(SCRIPT), "status", str(outcomes)],
                                     capture_output=True, text=True)
             self.assertEqual((res_ok.returncode, res_ok.stdout.strip()),
-                             (0, "W2 (100%) ✅ 1 📋 0 ⚙️ 0 🙋 1"))
+                             (0, "W2 (100%) ✅ 1 📋 0 ▶️ 0 🙋 1"))
 
     def test_blocked_tasks_and_half_up_rounding(self):
         tasks = [
@@ -350,12 +350,12 @@ class ReportTests(unittest.TestCase):
         ]
         self.assertEqual(
             report.status_line({"stage": "W5", "tasks": tasks, "decisions": []}),
-            "W5 (25%) ✅ 1 📋 1 ⚙️ 0 ⛔ 2 🙋 0",
+            "W5 (25%) ✅ 1 📋 1 ▶️ 0 ⛔ 2 🙋 0",
         )
         self.assertNotIn("⛔", report.status_line({"stage": "W5", "tasks": tasks[:1], "decisions": []}))
         self.assertEqual(
             report.status_line({"stage": "W0", "tasks": [], "decisions": []}),
-            "W0 (0%) ✅ 0 📋 0 ⚙️ 0 🙋 0",
+            "W0 (0%) ✅ 0 📋 0 ▶️ 0 🙋 0",
         )
         for count in range(1, 71):
             for done in range(count + 1):
@@ -1054,7 +1054,7 @@ class ReportTests(unittest.TestCase):
             self.assertIn("- **Stage 2 (`S2`)** — `25%` (`1/4`, ⛔ `1`, 🙋 `1`)", tree)
             # Successor S2-01a inherits title/note from superseded S2-01 in roadmap
             self.assertIn("  - ✅ `S2-01a` — ExecutionPort and OMS (E01)", tree)
-            self.assertIn(f"  - ⚙️ `S2-02` — Portfolio | journal (E02, RETURN R1 `{SHA1[:8]}`)", tree)
+            self.assertIn(f"  - ▶️ `S2-02` — Portfolio | journal (E02, RETURN R1 `{SHA1[:8]}`)", tree)
             self.assertIn("    - ⛔ `S2-02a` — Replay fixture (blocked)", tree)
             self.assertIn("  - 📋 _Hot-path optimization pass_", tree)
             self.assertIn("  - 📋 `S2-03` — RiskGuard (E03)", tree)
@@ -1063,7 +1063,7 @@ class ReportTests(unittest.TestCase):
             table = report.view_markdown(rad, fmt="table")
             self.assertIn("# Project Status", table)
             self.assertIn("## Stage 2 (`S2`) — `25%` (`1/4`, ⛔ `1`, 🙋 `1`)", table)
-            self.assertIn(r"| ⚙️ | `S2-02` | Portfolio \| journal | `RETURN R1` | E02 |", table)
+            self.assertIn(r"| ▶️ | `S2-02` | Portfolio \| journal | `RETURN R1` | E02 |", table)
             self.assertIn("| ⛔ | ↳ `S2-02a` | Replay fixture | `blocked` |  |", table)
             self.assertIn("| 📋 | — | _Hot-path optimization pass_ | `milestone` |  |", table)
 
@@ -1267,7 +1267,7 @@ class ReportTests(unittest.TestCase):
                 "stage": "S1", "id": "x`y|z", "title": r"two\\|slashes", "state": "ready",
             }), encoding="utf-8")
             table_f4 = report.view_markdown(rad_f4, fmt="table")
-            self.assertIn(r"| ⚙️ | `A\|B` | Анализ \\\| графа & C:\path | `active` | foo\\\|bar |", table_f4)
+            self.assertIn(r"| ▶️ | `A\|B` | Анализ \\\| графа & C:\path | `active` | foo\\\|bar |", table_f4)
             self.assertIn(r"| 📋 | ``x`y\|z`` | two\\\\\|slashes | `ready` |  |", table_f4)
 
             # C1: invalid commit on abbreviated review and round without verdict rejected identically across status & view
@@ -1321,6 +1321,135 @@ class ReportTests(unittest.TestCase):
             }), encoding="utf-8")
             tree_c3 = report.view_markdown(rad_c3_succ, fmt="tree")
             self.assertIn("    - 📋 `C1a` — Child", tree_c3)
+
+    def test_view_compact_full_timings_human_and_depends_on(self):
+        from datetime import datetime, timezone, timedelta
+
+        tz8 = timezone(timedelta(hours=8))
+        now = datetime(2026, 12, 31, 14, 30, 0, tzinfo=tz8)
+        with tempfile.TemporaryDirectory() as directory:
+            rad = Path(directory) / "rad"
+            for sub in ("Z_DONE/outcomes", "A_ACTIVE/outcomes", "B_HUMAN/outcomes", "C_READY/outcomes"):
+                (rad / sub).mkdir(parents=True)
+
+            # Completed stage (should collapse to 1 line unless --full)
+            (rad / "Z_DONE/outcomes/Z1.json").write_text(json.dumps({
+                "stage": "Z_DONE", "id": "Z1", "state": "done", "attempts": 2,
+                "title": "Done one",
+                "started_at": "2026-12-30T10:00:00+08:00",
+                "merged_at": "2026-12-30T11:30:00+08:00",
+                "duration_secs": 5400,
+                "review": make_accept(outcome="Z1", stage="Z_DONE", round=2),
+            }), encoding="utf-8")
+            (rad / "Z_DONE/outcomes/Z2.json").write_text(json.dumps({
+                "stage": "Z_DONE", "id": "Z2", "state": "done", "attempts": 1,
+                "title": "Done two",
+                "merged_at": "2026-12-30T12:15:00+08:00",
+                "review": make_accept(outcome="Z2", stage="Z_DONE", round=1),
+            }), encoding="utf-8")
+
+            # Active stage with depends_on topological order + completed parent hiding children unless --full
+            (rad / "A_ACTIVE/outcomes/A_LATE.json").write_text(json.dumps({
+                "stage": "A_ACTIVE", "id": "A_LATE", "state": "ready",
+                "title": "Depends on first",
+                "contract": {"depends_on": ["A_FIRST"]},
+            }), encoding="utf-8")
+            (rad / "A_ACTIVE/outcomes/A_FIRST.json").write_text(json.dumps({
+                "stage": "A_ACTIVE", "id": "A_FIRST", "state": "done", "attempts": 3,
+                "title": "Parent done",
+                "started_at": "2026-12-31T06:00:00+08:00",
+                "merged_at": "2026-12-31T09:18:00+08:00",
+                "duration_secs": 11880,
+                "review": make_accept(outcome="A_FIRST", stage="A_ACTIVE", round=3),
+            }), encoding="utf-8")
+            (rad / "A_ACTIVE/outcomes/A_CHILD.json").write_text(json.dumps({
+                "stage": "A_ACTIVE", "id": "A_CHILD", "parent": "A_FIRST", "state": "done", "attempts": 1,
+                "title": "Hidden child unless full",
+                "merged_at": "2026-12-31T08:00:00+08:00",
+                "review": make_accept(outcome="A_CHILD", stage="A_ACTIVE", round=1),
+            }), encoding="utf-8")
+            (rad / "A_ACTIVE/outcomes/A_RUN.json").write_text(json.dumps({
+                "stage": "A_ACTIVE", "id": "A_RUN", "state": "active", "attempts": 0,
+                "title": "In flight",
+                "started_at": "2026-12-31T12:00:00+08:00",
+                "contract": {"depends_on": ["A_FIRST"]},
+            }), encoding="utf-8")
+
+            # Human-blocked stage (icon must be 🙋 and count toward human)
+            (rad / "B_HUMAN/outcomes/H1.json").write_text(json.dumps({
+                "stage": "B_HUMAN", "id": "H1", "state": "blocked", "blocked_by": "human",
+                "title": "Waiting on owner",
+            }), encoding="utf-8")
+            (rad / "B_HUMAN/outcomes/T1.json").write_text(json.dumps({
+                "stage": "B_HUMAN", "id": "T1", "state": "blocked", "blocked_by": "missing key",
+                "title": "Tech blocker",
+            }), encoding="utf-8")
+
+            # Pending stage
+            (rad / "C_READY/outcomes/C1.json").write_text(json.dumps({
+                "stage": "C_READY", "id": "C1", "state": "ready", "title": "Queued",
+            }), encoding="utf-8")
+
+            compact = report.view_markdown(rad, fmt="compact", full=False, now=now)
+            lines = compact.splitlines()
+            # Stage order: done -> active -> human -> ready
+            self.assertEqual(lines[0], "- ✅ Z_DONE (2/2, 100%) 30/12 12:15 (2h15m)")
+            self.assertNotIn("Z1", compact)
+            self.assertNotIn("Z2", compact)
+            self.assertIn("- ▶️ A_ACTIVE (2/4, 50%) (8h30m)", compact)
+            self.assertIn("  - ✅ A_FIRST — Parent done — R3, 31/12 09:18 (3h18m)", compact)
+            self.assertNotIn("A_CHILD", compact)
+            self.assertIn("  - ▶️ A_RUN — In flight — R1 (2h30m)", compact)
+            self.assertLess(compact.index("A_FIRST"), compact.index("A_LATE"))
+            self.assertIn("- 🙋 B_HUMAN (0/2, 0%, 🙋 1, ⛔ 1)", compact)
+            self.assertIn("  - 🙋 H1 — Waiting on owner", compact)
+            self.assertIn("  - ⛔ T1 — Tech blocker — missing key", compact)
+            self.assertIn("- 📋 C_READY (0/1, 0%)", compact)
+            self.assertEqual(lines[-1], "Project status (44%) ✅ 4 📋 2 ▶️ 1 ⛔ 1 🙋 1")
+
+            # Status line also counts blocked_by="human" under 🙋 rather than ⛔
+            st_line = report.status_line(report.normalize_stage_inputs([str(rad / "B_HUMAN/outcomes")]))
+            self.assertEqual(st_line, "B_HUMAN (0%) ✅ 0 📋 0 ▶️ 0 ⛔ 1 🙋 1")
+
+            # --full expands completed stage Z_DONE and completed parent A_FIRST's child A_CHILD
+            full_out = report.view_markdown(rad, fmt="compact", full=True, now=now)
+            self.assertIn("  - ✅ Z1 — Done one — R2, 30/12 11:30 (1h30m)", full_out)
+            # Z2 has no started_at / duration_secs -> must NOT fabricate duration
+            self.assertIn("  - ✅ Z2 — Done two — R1, 30/12 12:15", full_out)
+            self.assertIn("    - ✅ A_CHILD — Hidden child unless full — R1, 31/12 08:00", full_out)
+
+            # CLI smoke for --format compact, --full, and invalid --full on status
+            r_cmp = subprocess.run(
+                [sys.executable, str(SCRIPT), "view", str(rad), "--format", "compact"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r_cmp.returncode, 0, r_cmp.stderr)
+            self.assertNotIn("Z1", r_cmp.stdout)
+            r_full = subprocess.run(
+                [sys.executable, str(SCRIPT), "view", str(rad), "--format", "compact", "--full"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r_full.returncode, 0, r_full.stderr)
+            self.assertIn("Z1", r_full.stdout)
+            r_bad_full = subprocess.run(
+                [sys.executable, str(SCRIPT), "status", str(rad / "Z_DONE/outcomes"), "--full"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r_bad_full.returncode, 2)
+
+            # Validation: blocked_by rejected when state != blocked, merged_at < started_at rejected
+            (rad / "C_READY/outcomes/C1.json").write_text(json.dumps({
+                "stage": "C_READY", "id": "C1", "state": "ready", "blocked_by": "human",
+            }), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                report.view_markdown(rad, fmt="compact")
+            (rad / "C_READY/outcomes/C1.json").write_text(json.dumps({
+                "stage": "C_READY", "id": "C1", "state": "done",
+                "started_at": "2026-12-31T10:00:00+08:00",
+                "merged_at": "2026-12-31T09:00:00+08:00",
+            }), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                report.view_markdown(rad, fmt="compact")
 
 
 if __name__ == "__main__":

@@ -382,7 +382,7 @@ def check(root: Path) -> list[str]:
                         ("verdict review-r2.json", rep.verdict_line(r2, [r1]), "ACCEPT R2 (blocking 0, corrections 0)"),
                         ("complete review-r2.json", rep.closure_line(r2, [r1], acc), "COMPLETE R2"),
                         ("acceptance acceptance.json", rep.acceptance_line(acc, [acc_base]), "W1 acceptance 1/1"),
-                        ("status outcomes", rep.status_line(stage_data), "W1 (50%) ✅ 1 📋 0 ⚙️ 1 🙋 1"),
+                        ("status outcomes", rep.status_line(stage_data), "W1 (50%) ✅ 1 📋 0 ▶️ 1 🙋 1"),
                     ]
                     for label, actual, expected_out in example_checks:
                         if actual != expected_out:

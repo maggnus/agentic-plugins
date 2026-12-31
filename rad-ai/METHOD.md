@@ -150,7 +150,7 @@ declaring `required_criteria` require `--acceptance`; newly opened `R2+`
 (`STATUS.md`) or tabular (`WORK.md`) stage views directly from `docs/rad/`
 records and an optional `roadmap.json` without duplicating mutable state.
 
-Stage status is derived on demand as `<index> (p%) ✅ D 📋 W ⚙️ A [⛔ K] 🙋 B`
+Stage status is derived on demand as `<index> (p%) ✅ D 📋 W ▶️ A [⛔ K] 🙋 B`
 (rounding halves up; `0%` when empty; `D + W + A + K = N`), aggregating either a
 stage snapshot or `outcomes/*.json` directly.
 

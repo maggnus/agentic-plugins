@@ -2,8 +2,10 @@
 """Validate and format RAD AI status, verdict, completion, acceptance, snapshot and roadmap view records."""
 
 import argparse
+from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
+import heapq
 import json
 import os
 from pathlib import Path
@@ -28,12 +30,15 @@ EMBEDDED_REVIEW_FIELDS = {
 TASK_FIELDS = (
     "id", "state", "title", "parent", "note", "root_id", "supersedes", "cancelled_by",
     "attempts", "prior_attempts", "budget_spent", "prior_budget_spent",
+    "started_at", "merged_at", "duration_secs", "blocked_by", "depends_on",
     "review", *sorted(EMBEDDED_REVIEW_FIELDS),
 )
 
 CLI_EPILOG = """Examples:
   report.py snapshot . --path src --path tests
   report.py status docs/rad/outcomes --stage W1
+  report.py view docs/rad --format compact
+  report.py view docs/rad --format compact --full
   report.py view docs/rad --format tree --write STATUS.md
   report.py view docs/rad --format table --write WORK.md
   report.py verdict review-r1.json
@@ -212,6 +217,10 @@ def normalize_stage_inputs(sources, explicit_stage=None):
                 decisions.extend(record["decisions"])
             continue
         task = {k: record[k] for k in TASK_FIELDS if k in record}
+        if "depends_on" not in task and isinstance(record.get("contract"), dict):
+            contract_deps = record["contract"].get("depends_on")
+            if contract_deps is not None:
+                task["depends_on"] = contract_deps
         tasks.append(task)
         if "decisions" in record:
             if not isinstance(record["decisions"], list):
@@ -398,6 +407,9 @@ def _validate_and_summarize_stage(snapshot):
                 f"cancelled task {key} requires a successor via `supersedes` or `cancelled_by: \"owner\"`"
             )
 
+    for key, task in tasks_by_id.items():
+        _validate_task_optional_fields(key, task)
+
     for key, decision in decisions_by_id.items():
         if decision.get("state") not in {"open", "resolved"} or type(decision.get("requires_human")) is not bool:
             raise ValueError(f"decision {key} requires open/resolved state and boolean requires_human")
@@ -406,9 +418,10 @@ def _validate_and_summarize_stage(snapshot):
     total = len(eligible)
     done = sum(task["state"] == "done" for task in eligible)
     active = sum(task["state"] in {"active", "review"} for task in eligible)
-    blocked = sum(task["state"] == "blocked" for task in eligible)
-    waiting = total - done - active - blocked
-    human = sum(d["state"] == "open" and d["requires_human"] for d in decisions_by_id.values())
+    human_tasks = sum(task["state"] == "blocked" and task.get("blocked_by") == "human" for task in eligible)
+    blocked = sum(task["state"] == "blocked" and task.get("blocked_by") != "human" for task in eligible)
+    waiting = total - done - active - blocked - human_tasks
+    human = sum(d["state"] == "open" and d["requires_human"] for d in decisions_by_id.values()) + human_tasks
     percent = (200 * done + total) // (2 * total) if total else 0
     return {
         "stage": stage,
@@ -420,6 +433,7 @@ def _validate_and_summarize_stage(snapshot):
         "done": done,
         "active": active,
         "blocked": blocked,
+        "human_tasks": human_tasks,
         "waiting": waiting,
         "human": human,
         "percent": percent,
@@ -431,7 +445,7 @@ def status_line(snapshot) -> str:
     stop = f" ⛔ {summary['blocked']}" if summary["blocked"] else ""
     return (
         f"{summary['stage']} ({summary['percent']}%) "
-        f"✅ {summary['done']} 📋 {summary['waiting']} ⚙️ {summary['active']}{stop} 🙋 {summary['human']}"
+        f"✅ {summary['done']} 📋 {summary['waiting']} ▶️ {summary['active']}{stop} 🙋 {summary['human']}"
     )
 
 
@@ -1343,8 +1357,142 @@ def _md_code_cell(value: str) -> str:
     return f"{fence}{escaped}{fence}"
 
 
-def _state_icon(state: str) -> str:
-    return {"done": "✅", "active": "⚙️", "review": "⚙️", "blocked": "⛔", "ready": "📋"}[state]
+def _parse_iso_dt(value, label: str) -> datetime:
+    raw = text(value, label)
+    norm = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
+    try:
+        dt = datetime.fromisoformat(norm)
+    except ValueError as err:
+        raise ValueError(f"{label} must be a valid ISO-8601 timestamp with timezone: {raw!r}") from err
+    if dt.tzinfo is None:
+        raise ValueError(f"{label} must include an explicit timezone offset or 'Z': {raw!r}")
+    return dt
+
+
+def _validate_task_optional_fields(key: str, task: dict):
+    started_dt = None
+    merged_dt = None
+    if "started_at" in task:
+        started_dt = _parse_iso_dt(task["started_at"], f"started_at of {key}")
+    if "merged_at" in task:
+        merged_dt = _parse_iso_dt(task["merged_at"], f"merged_at of {key}")
+    if started_dt is not None and merged_dt is not None and merged_dt < started_dt:
+        raise ValueError(f"task {key}: merged_at precedes started_at")
+    if "duration_secs" in task:
+        dur = task["duration_secs"]
+        if type(dur) is not int or dur < 0:
+            raise ValueError(f"task {key}: duration_secs must be a nonnegative integer")
+    if "blocked_by" in task:
+        text(task["blocked_by"], f"blocked_by of {key}")
+        if task["state"] != "blocked":
+            raise ValueError(f"task {key}: blocked_by is only valid when state is 'blocked'")
+    if "depends_on" in task:
+        deps = task["depends_on"]
+        if not isinstance(deps, list):
+            raise ValueError(f"task {key}: depends_on must be a list of IDs")
+        for idx, dep in enumerate(deps):
+            text(dep, f"depends_on[{idx}] of {key}")
+
+
+def _state_icon(state: str, blocked_by=None) -> str:
+    if state == "blocked" and blocked_by == "human":
+        return "🙋"
+    return {"done": "✅", "active": "▶️", "review": "▶️", "blocked": "⛔", "ready": "📋"}[state]
+
+
+def _task_icon(task: dict) -> str:
+    return _state_icon(task["state"], task.get("blocked_by"))
+
+
+def _format_duration(seconds: int) -> str:
+    if seconds < 60:
+        return "<1m"
+    total_mins = seconds // 60
+    if total_mins < 60:
+        return f"{total_mins}m"
+    total_hours, mins = divmod(total_mins, 60)
+    if total_hours < 24:
+        return f"{total_hours}h{mins:02d}m" if mins else f"{total_hours}h"
+    days, hours = divmod(total_hours, 24)
+    return f"{days}d{hours}h" if hours else f"{days}d"
+
+
+def _format_short_merged(dt: datetime, now: datetime) -> str:
+    if dt.year == now.year:
+        return dt.strftime("%d/%m %H:%M")
+    return dt.strftime("%d/%m/%Y %H:%M")
+
+
+def _task_done_round(task: dict):
+    emb = _embedded_review_of(task)
+    if emb is not None and isinstance(emb.get("round"), int) and emb["round"] > 0:
+        return emb["round"]
+    att = task.get("attempts")
+    if type(att) is int and att > 0:
+        return att
+    return None
+
+
+def _task_active_round(task: dict) -> int:
+    emb = _embedded_review_of(task)
+    if emb is not None and isinstance(emb.get("round"), int) and emb["round"] > 0:
+        if task["state"] == "active" and emb.get("verdict") == "RETURN":
+            return emb["round"] + 1
+        return emb["round"]
+    att = task.get("attempts")
+    if type(att) is int and att > 0:
+        return att + 1 if task["state"] == "active" else att
+    return 1
+
+
+def _task_merged_dt(task: dict):
+    if "merged_at" not in task:
+        return None
+    return _parse_iso_dt(task["merged_at"], f"merged_at of {task['id']}")
+
+
+def _task_started_dt(task: dict):
+    if "started_at" not in task:
+        return None
+    return _parse_iso_dt(task["started_at"], f"started_at of {task['id']}")
+
+
+def _task_duration_secs(task: dict):
+    if "duration_secs" in task:
+        return task["duration_secs"]
+    started = _task_started_dt(task)
+    merged = _task_merged_dt(task)
+    if started is not None and merged is not None:
+        return max(0, int((merged - started).total_seconds()))
+    return None
+
+
+def _topo_sort_ids(ids: set, tasks_by_id: dict) -> list[str]:
+    if not ids:
+        return []
+    indegree = {tid: 0 for tid in ids}
+    dependents = {tid: [] for tid in ids}
+    for tid in ids:
+        seen_deps = set()
+        for dep in tasks_by_id[tid].get("depends_on", []):
+            if dep in ids and dep != tid and dep not in seen_deps:
+                seen_deps.add(dep)
+                indegree[tid] += 1
+                dependents[dep].append(tid)
+    heap = [(_natural_key(tid), tid) for tid, deg in indegree.items() if deg == 0]
+    heapq.heapify(heap)
+    result = []
+    while heap:
+        _, tid = heapq.heappop(heap)
+        result.append(tid)
+        for nxt in dependents[tid]:
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                heapq.heappush(heap, (_natural_key(nxt), nxt))
+    if len(result) < len(ids):
+        remaining = sorted(ids - set(result), key=_natural_key)
+        result.extend(remaining)
+    return result
 
 
 def _short_rev_label(rev: str) -> str:
@@ -1613,7 +1761,7 @@ def _load_view_stages(source_path: Path):
             return None, [{
                 "id": summary["stage"], "title": None, "note": None,
                 "summary": summary, "acceptance": None, "planned_entries": [],
-            }]
+            }], False
     else:
         root = target
         roadmap_path = root / "roadmap.json"
@@ -1636,12 +1784,12 @@ def _load_view_stages(source_path: Path):
                 raise ValueError(f"{roadmap_path}: duplicate stage ID {stage_obj['id']}")
             seen_ids.add(stage_obj["id"])
             stages.append(stage_obj)
-        return doc_title, stages
+        return doc_title, stages, True
 
     # Directory without roadmap.json: try single stage first
     single_data, single_acc = _load_dir_stage(root, root)
     if single_data is not None:
-        return None, [_finalize_discovered_stage(single_data, single_acc)]
+        return None, [_finalize_discovered_stage(single_data, single_acc)], False
 
     # Multi-stage directory discovery (subdirectories containing outcomes/ or stage JSONs)
     stages = []
@@ -1662,7 +1810,7 @@ def _load_view_stages(source_path: Path):
 
     if not stages:
         raise ValueError(f"no stage records or roadmap.json found in {source_path}")
-    return None, stages
+    return None, stages, False
 
 
 def _ordered_stage_rows(stage_obj: dict) -> list[dict]:
@@ -1692,7 +1840,7 @@ def _ordered_stage_rows(stage_obj: dict) -> list[dict]:
                         flat_entries.append({"kind": "outcome", "task": tasks_by_id[succ_id]})
                         placed.add(succ_id)
 
-    for tid in sorted(eligible_ids - placed, key=_natural_key):
+    for tid in _topo_sort_ids(eligible_ids - placed, tasks_by_id):
         flat_entries.append({"kind": "outcome", "task": tasks_by_id[tid]})
 
     children_of = {}
@@ -1774,7 +1922,183 @@ def _task_review_cell(task: dict) -> str:
     return f"`{task['state']}`"
 
 
-def _format_tree_view(doc_title, stages: list[dict]) -> str:
+def _stage_is_complete(stage_obj: dict, rows: list[dict]) -> bool:
+    s = stage_obj["summary"]
+    has_open_milestone = any(r["kind"] == "milestone" and r["state"] != "done" for r in rows)
+    return (
+        s["total"] > 0
+        and s["done"] == s["total"]
+        and s["blocked"] == 0
+        and s["human"] == 0
+        and not has_open_milestone
+        and _acceptance_all_passed(stage_obj["acceptance"])
+    )
+
+
+def _stage_icon(stage_obj: dict, rows: list[dict]) -> str:
+    s = stage_obj["summary"]
+    if _stage_is_complete(stage_obj, rows):
+        return "✅"
+    if s["active"] > 0:
+        return "▶️"
+    if s["human"] > 0:
+        return "🙋"
+    if s["blocked"] > 0:
+        return "⛔"
+    if s["done"] > 0:
+        return "▶️"
+    return "📋"
+
+
+def _stage_latest_merged_dt(stage_obj: dict):
+    dts = [dt for t in stage_obj["summary"]["eligible"] if (dt := _task_merged_dt(t)) is not None]
+    return max(dts) if dts else None
+
+
+def _stage_earliest_started_dt(stage_obj: dict):
+    dts = [dt for t in stage_obj["summary"]["eligible"] if (dt := _task_started_dt(t)) is not None]
+    return min(dts) if dts else None
+
+
+def _stage_duration_secs(stage_obj: dict, is_done: bool, now: datetime):
+    earliest = _stage_earliest_started_dt(stage_obj)
+    if earliest is None:
+        return None
+    if is_done:
+        latest = _stage_latest_merged_dt(stage_obj)
+        if latest is not None and latest >= earliest:
+            return int((latest - earliest).total_seconds())
+        return None
+    return max(0, int((now - earliest).total_seconds()))
+
+
+def _stage_compact_sort_key(stage_obj: dict):
+    rows = _ordered_stage_rows(stage_obj)
+    icon = _stage_icon(stage_obj, rows)
+    rank = {"✅": 0, "▶️": 1, "🙋": 2, "⛔": 3, "📋": 4}[icon]
+    if rank == 0:
+        dt = _stage_latest_merged_dt(stage_obj)
+        ts_key = (0, dt.timestamp()) if dt is not None else (1, 0.0)
+        return (rank, ts_key, _natural_key(stage_obj["id"]))
+    return (rank, (0, 0.0), _natural_key(stage_obj["id"]))
+
+
+def _task_compact_meta(task: dict, now: datetime) -> str:
+    state = task["state"]
+    if state == "done":
+        head = []
+        rnd = _task_done_round(task)
+        if rnd is not None:
+            head.append(f"R{rnd}")
+        merged = _task_merged_dt(task)
+        if merged is not None:
+            head.append(_format_short_merged(merged, now))
+        dur = _task_duration_secs(task)
+        dur_part = f"({_format_duration(dur)})" if dur is not None else ""
+        emb = _embedded_review_of(task)
+        self_part = "self" if (emb is not None and emb.get("verdict") == "SELF-CHECKED") else ""
+        body = ", ".join(head)
+        if body and dur_part:
+            body = f"{body} {dur_part}"
+        elif dur_part:
+            body = dur_part
+        if self_part:
+            body = f"{body}, {self_part}" if body else self_part
+        return f" — {body}" if body else ""
+    if state in {"active", "review"}:
+        rnd = _task_active_round(task)
+        label = f"R{rnd} review" if state == "review" else f"R{rnd}"
+        started = _task_started_dt(task)
+        if started is not None:
+            elapsed = max(0, int((now - started).total_seconds()))
+            return f" — {label} ({_format_duration(elapsed)})"
+        return f" — {label}"
+    if state == "blocked":
+        blocked_by = task.get("blocked_by")
+        if blocked_by and blocked_by != "human":
+            return f" — {blocked_by}"
+        if "note" in task:
+            return f" — {task['note']}"
+    return ""
+
+
+def _project_status_line(stages: list[dict]) -> str:
+    total = sum(st["summary"]["total"] for st in stages)
+    done = sum(st["summary"]["done"] for st in stages)
+    waiting = sum(st["summary"]["waiting"] for st in stages)
+    active = sum(st["summary"]["active"] for st in stages)
+    blocked = sum(st["summary"]["blocked"] for st in stages)
+    human = sum(st["summary"]["human"] for st in stages)
+    percent = (200 * done + total) // (2 * total) if total else 0
+    stop = f" ⛔ {blocked}" if blocked else ""
+    return f"Project status ({percent}%) ✅ {done} 📋 {waiting} ▶️ {active}{stop} 🙋 {human}"
+
+
+def _format_compact_view(doc_title, stages: list[dict], *, full: bool = False,
+                         has_roadmap: bool = False, now=None) -> str:
+    now_dt = now if now is not None else datetime.now(timezone.utc).astimezone()
+    ordered_stages = stages if has_roadmap else sorted(stages, key=_stage_compact_sort_key)
+    lines = []
+    if doc_title:
+        lines.append(f"# {doc_title}")
+        lines.append("")
+    for stage_obj in ordered_stages:
+        s = stage_obj["summary"]
+        rows = _ordered_stage_rows(stage_obj)
+        icon = _stage_icon(stage_obj, rows)
+        title_part = f" — {stage_obj['title']}" if stage_obj["title"] else ""
+        if s["total"] == 0 and not rows and s["human"] == 0 and stage_obj["acceptance"] is None:
+            suffix = f" — {stage_obj['note']}" if stage_obj["note"] else ""
+            lines.append(f"- {icon} {stage_obj['id']}{title_part}{suffix}")
+            continue
+
+        is_done = _stage_is_complete(stage_obj, rows)
+        header_bits = [f"{s['done']}/{s['total']}", f"{s['percent']}%"]
+        if not is_done:
+            if s["human"]:
+                header_bits.append(f"🙋 {s['human']}")
+            if s["blocked"]:
+                header_bits.append(f"⛔ {s['blocked']}")
+        tail_parts = []
+        if is_done:
+            latest_merged = _stage_latest_merged_dt(stage_obj)
+            if latest_merged is not None:
+                tail_parts.append(_format_short_merged(latest_merged, now_dt))
+        stage_dur = _stage_duration_secs(stage_obj, is_done, now_dt)
+        if stage_dur is not None:
+            tail_parts.append(f"({_format_duration(stage_dur)})")
+        tail = f" {' '.join(tail_parts)}" if tail_parts else ""
+        lines.append(f"- {icon} {stage_obj['id']}{title_part} ({', '.join(header_bits)}){tail}")
+        if is_done and not full:
+            continue
+
+        skip_below_depth = None
+        for row in rows:
+            depth = row["depth"]
+            if skip_below_depth is not None:
+                if depth > skip_below_depth:
+                    continue
+                skip_below_depth = None
+            indent = "  " * (depth + 1)
+            if row["kind"] == "milestone":
+                micon = _state_icon(row["state"])
+                note_part = f" ({row['note']})" if row["note"] else ""
+                lines.append(f"{indent}- {micon} {row['title']}{note_part}")
+            else:
+                task = row["task"]
+                ticon = _task_icon(task)
+                t_title = f" — {task['title']}" if "title" in task else ""
+                meta = _task_compact_meta(task, now_dt)
+                lines.append(f"{indent}- {ticon} {task['id']}{t_title}{meta}")
+                if task["state"] == "done" and not full:
+                    skip_below_depth = depth
+    if ordered_stages:
+        lines.append("")
+        lines.append(_project_status_line(ordered_stages))
+    return "\n".join(lines)
+
+
+def _format_tree_view(doc_title, stages: list[dict], *, full: bool = False) -> str:
     lines = []
     if doc_title:
         lines.append(f"# {doc_title}")
@@ -1791,7 +2115,8 @@ def _format_tree_view(doc_title, stages: list[dict]) -> str:
         lines.append(f"- **{label}** — `{s['percent']}%` ({_stage_stats_text(stage_obj)})")
         has_open_milestone = any(r["kind"] == "milestone" and r["state"] != "done" for r in rows)
         if (
-            s["total"] > 1
+            not full
+            and s["total"] > 1
             and s["done"] == s["total"]
             and s["blocked"] == 0
             and s["human"] == 0
@@ -1812,7 +2137,7 @@ def _format_tree_view(doc_title, stages: list[dict]) -> str:
                 lines.append(f"{indent}- {icon} _{row['title']}_{note_part}")
             else:
                 task = row["task"]
-                icon = _state_icon(task["state"])
+                icon = _task_icon(task)
                 title_part = f" — {task['title']}" if "title" in task else ""
                 meta_part = _task_tree_meta(task)
                 lines.append(f"{indent}- {icon} `{task['id']}`{title_part}{meta_part}")
@@ -1846,7 +2171,7 @@ def _format_table_view(doc_title, stages: list[dict]) -> str:
                 lines.append(f"| {icon} | — | {title} | `milestone` | {note} |")
             else:
                 task = row["task"]
-                icon = _state_icon(task["state"])
+                icon = _task_icon(task)
                 tid = f"{prefix}{_md_code_cell(task['id'])}"
                 title = _escape_md_cell(task.get("title", ""))
                 rev_cell = _escape_md_cell(_task_review_cell(task))
@@ -1855,11 +2180,15 @@ def _format_table_view(doc_title, stages: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def view_markdown(source_path: Path, fmt: str = "tree") -> str:
-    if fmt not in {"tree", "table"}:
-        raise ValueError(f"unsupported view format: {fmt!r} (expected 'tree' or 'table')")
-    doc_title, stages = _load_view_stages(source_path)
-    return _format_tree_view(doc_title, stages) if fmt == "tree" else _format_table_view(doc_title, stages)
+def view_markdown(source_path: Path, fmt: str = "tree", full: bool = False, now=None) -> str:
+    if fmt not in {"compact", "tree", "table"}:
+        raise ValueError(f"unsupported view format: {fmt!r} (expected 'compact', 'tree' or 'table')")
+    doc_title, stages, has_roadmap = _load_view_stages(source_path)
+    if fmt == "compact":
+        return _format_compact_view(doc_title, stages, full=full, has_roadmap=has_roadmap, now=now)
+    if fmt == "tree":
+        return _format_tree_view(doc_title, stages, full=full)
+    return _format_table_view(doc_title, stages)
 
 
 def main():
@@ -1876,8 +2205,10 @@ def main():
     parser.add_argument("--acceptance", help="complete only: acceptance.json to verify required criteria coverage")
     parser.add_argument("--path", action="append", dest="scoped_paths",
                         help="snapshot only: restrict snapshot digest to specified relative path(s)")
-    parser.add_argument("--format", dest="view_format", choices=("tree", "table"),
-                        help="view only: render indented 'tree' (default, STATUS.md) or markdown 'table' (WORK.md)")
+    parser.add_argument("--format", dest="view_format", choices=("compact", "tree", "table"),
+                        help="view only: render 'compact' one-line list, indented 'tree' (default, STATUS.md), or markdown 'table' (WORK.md)")
+    parser.add_argument("--full", action="store_true",
+                        help="view only: expand completed stages and completed parent outcomes")
     parser.add_argument("--write", dest="write_path",
                         help="view only: write rendered markdown to the specified file path")
     args = parser.parse_args()
@@ -1888,6 +2219,7 @@ def main():
                 or args.acceptance is not None
                 or args.stage is not None
                 or args.view_format is not None
+                or args.full
                 or args.write_path is not None
             ):
                 raise ValueError("snapshot accepts only workspace path and --path")
@@ -1899,11 +2231,11 @@ def main():
 
         if args.kind == "view":
             if args.previous or args.acceptance is not None or args.stage is not None or args.scoped_paths:
-                raise ValueError("view accepts only source path, --format and --write")
+                raise ValueError("view accepts only source path, --format, --full and --write")
             if len(args.sources) > 1:
                 raise ValueError("view accepts at most one source directory or file")
             src = Path(args.sources[0]) if args.sources else Path("docs/rad")
-            rendered = view_markdown(src, fmt=args.view_format or "tree")
+            rendered = view_markdown(src, fmt=args.view_format or "tree", full=args.full)
             if args.write_path is not None:
                 if not args.write_path.strip() or args.write_path.strip() == "-":
                     raise ValueError("--write requires a valid file path")
@@ -1920,8 +2252,8 @@ def main():
 
         if args.scoped_paths:
             raise ValueError("--path applies to snapshot only")
-        if args.view_format is not None or args.write_path is not None:
-            raise ValueError("--format and --write apply to view only")
+        if args.view_format is not None or args.write_path is not None or args.full:
+            raise ValueError("--format, --full and --write apply to view only")
         if args.stage is not None and args.kind != "status":
             raise ValueError("--stage applies to status only")
         if args.acceptance is not None and args.kind != "complete":

@@ -77,7 +77,7 @@ writes only when `view --write` is passed, duplicate JSON keys rejected):
 ```sh
 python3 <rad-ai-skill-dir>/scripts/report.py snapshot [workspace] [--path <rel>]
 python3 <rad-ai-skill-dir>/scripts/report.py status <outcomes-dir-or-snapshot.json> [--stage W5]
-python3 <rad-ai-skill-dir>/scripts/report.py view <docs/rad> [--format tree|table] [--write STATUS.md]
+python3 <rad-ai-skill-dir>/scripts/report.py view <docs/rad> [--format compact|tree|table] [--full] [--write STATUS.md]
 python3 <rad-ai-skill-dir>/scripts/report.py verdict <review.json> [--previous <prev.json> ...]
 python3 <rad-ai-skill-dir>/scripts/report.py complete <review.json> [--previous <prev.json> ...] [--acceptance <acceptance.json>]
 python3 <rad-ai-skill-dir>/scripts/report.py acceptance <current.json> [--previous <base.json> --previous <head.json>]
@@ -100,16 +100,19 @@ Key guarantees:
   requires post-acceptance corrections to close on `final`.
 - **Generated roadmap views (`view`):** validates every stage with the same
   integrity checks as `status` (plus `acceptance.json` when present) and renders
-  either an indented tree collapsing 100%-complete stages (`STATUS.md`) or
-  per-stage Markdown tables (`WORK.md`) from `docs/rad/` and optional
-  `roadmap.json`.
+  a concise nested task list (`--format compact`, with topological `depends_on`
+  ordering, stage percent/duration headers, completed stages/parents collapsed
+  unless `--full`, per-task round/merge-time/duration, `blocked_by: "human"`
+  `🙋` icons, and a trailing `Project status` summary), an indented tree
+  (`--format tree`, `STATUS.md`), or per-stage Markdown tables (`--format table`,
+  `WORK.md`) from `docs/rad/` and optional `roadmap.json`.
 - **Acceptance integrity:** `acceptance` validates chronological `--previous`
   order, typed amendments (`step_fix:` for steps only; `owner_change:` required
   for behavior edits), invalidation of stale `passes: true` after rewording, and
   explicit `0/0 (all removed)` when the owner withdraws every item.
 - **Waived unchecked conditions:** marking an `unchecked` entry `required: false`
   requires an explicit `contract_ref`.
-- **Stage status line:** `<index> (p%) ✅ D 📋 W ⚙️ A [⛔ K] 🙋 B` derived fresh
+- **Stage status line:** `<index> (p%) ✅ D 📋 W ▶️ A [⛔ K] 🙋 B` derived fresh
   from `outcomes/*.json` or a stage snapshot (halves rounded up; `⛔ K` omitted
   when `K = 0`; `🙋 B` always last).
 

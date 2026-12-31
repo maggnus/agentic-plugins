@@ -17,7 +17,7 @@ without relaxing evidence.
 
 | Situation | Action |
 | --- | --- |
-| Question, option review, or status ask | Answer directly; make no edits and start no task |
+| Question, option review, or `task list` / `tasks` / `status` ask | Answer directly (render `report.py view <rad-dir> --format compact [--full]` for task list/status asks); make no edits and start no task |
 | Planning request | End with an actionable plan; write no production code |
 | Consequential unknown changes next decision | Run a minimal experiment first ([experiments](references/experiments.md)) |
 | `local` reversible fix, no uncertainty | 5-line inline contract, targeted checks, `SELF-CHECKED` (no extra files) |
@@ -157,6 +157,14 @@ Store each mutable fact in one place ([contracts](references/contracts.md)):
 - Report full revision IDs (full SHA or `snapshot:<base>+<sha256>`), commands
   with actual/expected exits, unchecked limits and the next step. Record time
   and token usage only when actually available.
+- **Task-list output (`view --format compact`):** render and print
+  `python3 <rad-ai-skill-dir>/scripts/report.py view <rad-dir> --format compact`
+  whenever any outcome closes, and whenever the user asks for `task list`,
+  `tasks`, or `status` (pass `--full` for `task list full` / `tasks full`).
+  Record `started_at` (ISO-8601 with timezone) on activation, `merged_at` and
+  `duration_secs` on close, and `blocked_by: "human"` (`🙋`) when waiting on
+  the owner so `view --format compact` needs zero on-the-fly Git history scans
+  and never fabricates unmeasured durations.
 - Validate multi-session records and render roadmaps with
   `python3 <rad-ai-skill-dir>/scripts/report.py` (`status`, `view`, `verdict`,
   `complete`, `acceptance`, `snapshot`). Multi-round `complete` requires

@@ -165,22 +165,32 @@ level. Run `python3 <rad-ai-skill-dir>/scripts/report.py --help` for command
 usage.
 
 - **`status [snapshot.json | outcomes_dir | file1 file2 ...] [--stage W5]`**:
-  Computes `<stage> (p%) ✅ D 📋 W ⚙️ A [⛔ K] 🙋 B` with exact half-up integer
+  Computes `<stage> (p%) ✅ D 📋 W ▶️ A [⛔ K] 🙋 B` with exact half-up integer
   rounding. Cancelled tasks require either `cancelled_by: "owner"` (excluded
   from denominator) or a technical successor referencing them via `supersedes`
   with the same `root_id`, inheriting accumulated `prior_attempts` and
   `prior_budget_spent` (so replacing an approach never shrinks the denominator
   or resets retries). A task marked `state: "done"` with an embedded `RETURN` /
   `UNVERIFIED` verdict or open `blocking`/`correction` findings is rejected.
-  Outcome JSONs may carry optional display fields `title`, `parent` and `note`.
-- **`view [docs/rad | roadmap.json | stage_dir] [--format tree|table] [--write <file>]`**:
+  Outcome JSONs may carry optional display and timing fields `title`, `parent`,
+  `note`, `started_at` (ISO-8601 with timezone), `merged_at` (ISO-8601 with
+  timezone), `duration_secs` (nonnegative int), `blocked_by` (`"human"` renders
+  `🙋` and counts toward `human`, only valid when `state == "blocked"`), and
+  `depends_on` (or `contract.depends_on`, used for topological ordering).
+- **`view [docs/rad | roadmap.json | stage_dir] [--format compact|tree|table] [--full] [--write <file>]`**:
   Validates every stage with the same integrity checks as `status` (plus
-  `acceptance.json` when present) and renders either an indented hierarchy
-  (`--format tree`, default — collapsing 100%-complete stages, suitable for
-  chat or `STATUS.md`) or per-stage Markdown tables (`--format table`, suitable
-  for `WORK.md`). Supports an optional `roadmap.json` (ordered stages, titles,
-  notes, planned `items` and `kind: "milestone"` entries) or auto-discovers
-  single/multi-stage directories without it.
+  `acceptance.json` when present) and renders one of:
+  - `--format compact`: concise one-line status icons (`✅`/`▶️`/`📋`/`⛔`/`🙋`),
+    topological `depends_on` ordering without `roadmap.json`, stage headers with
+    count/percent/duration, collapsed single-line completed stages and completed
+    parent outcomes (expanded with `--full`), completed round/merge timestamp/
+    duration `— R2, 31/12 09:23 (3h18m)`, active round/elapsed time
+    `— R1 (18m)` computed from `started_at`, and a trailing one-line
+    `Project status (p%) ✅ D 📋 W ▶️ A [⛔ K] 🙋 B` footer;
+  - `--format tree` (default, suitable for `STATUS.md`) or `--format table`
+    (suitable for `WORK.md`). Supports an optional `roadmap.json` (ordered stages,
+    titles, notes, planned `items` and `kind: "milestone"` entries) or
+    auto-discovers single/multi-stage directories without it.
 - **`verdict review.json [--previous prev.json ...]`**:
   Validates `ACCEPT`, `SELF-CHECKED`, `RETURN` or `UNVERIFIED` (rejects `score`).
   - `ACCEPT` requires `reviewer: "independent"`; `SELF-CHECKED` requires
