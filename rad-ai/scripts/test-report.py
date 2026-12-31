@@ -1329,7 +1329,7 @@ class ReportTests(unittest.TestCase):
         now = datetime(2026, 12, 31, 14, 30, 0, tzinfo=tz8)
         with tempfile.TemporaryDirectory() as directory:
             rad = Path(directory) / "rad"
-            for sub in ("Z_DONE/outcomes", "A_ACTIVE/outcomes", "B_HUMAN/outcomes", "C_READY/outcomes"):
+            for sub in ("Z_DONE/outcomes", "A_ACTIVE/outcomes", "B_HUMAN/outcomes", "C_READY/outcomes", "D_PARTIAL/outcomes"):
                 (rad / sub).mkdir(parents=True)
 
             # Completed stage (should collapse to 1 line unless --full)
@@ -1385,9 +1385,17 @@ class ReportTests(unittest.TestCase):
                 "title": "Tech blocker",
             }), encoding="utf-8")
 
-            # Pending stage
+            # Pending stage and partially-done idle stage (both must show 📋, not ▶️)
             (rad / "C_READY/outcomes/C1.json").write_text(json.dumps({
                 "stage": "C_READY", "id": "C1", "state": "ready", "title": "Queued",
+            }), encoding="utf-8")
+            (rad / "D_PARTIAL/outcomes/D1.json").write_text(json.dumps({
+                "stage": "D_PARTIAL", "id": "D1", "state": "done", "attempts": 1,
+                "title": "Done part", "merged_at": "2026-12-31T05:00:00+08:00",
+                "review": make_accept(outcome="D1", stage="D_PARTIAL", round=1),
+            }), encoding="utf-8")
+            (rad / "D_PARTIAL/outcomes/D2.json").write_text(json.dumps({
+                "stage": "D_PARTIAL", "id": "D2", "state": "ready", "title": "Waiting part",
             }), encoding="utf-8")
 
             compact = report.view_markdown(rad, fmt="compact", full=False, now=now)
@@ -1405,7 +1413,8 @@ class ReportTests(unittest.TestCase):
             self.assertIn("  - 🙋 H1 — Waiting on owner", compact)
             self.assertIn("  - ⛔ T1 — Tech blocker — missing key", compact)
             self.assertIn("- 📋 C_READY (0/1, 0%)", compact)
-            self.assertEqual(lines[-1], "Project status (44%) ✅ 4 📋 2 ▶️ 1 ⛔ 1 🙋 1")
+            self.assertIn("- 📋 D_PARTIAL (1/2, 50%)", compact)
+            self.assertEqual(lines[-1], "Project status (45%) ✅ 5 📋 3 ▶️ 1 ⛔ 1 🙋 1")
 
             # Status line also counts blocked_by="human" under 🙋 rather than ⛔
             st_line = report.status_line(report.normalize_stage_inputs([str(rad / "B_HUMAN/outcomes")]))

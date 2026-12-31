@@ -1945,8 +1945,6 @@ def _stage_icon(stage_obj: dict, rows: list[dict]) -> str:
         return "🙋"
     if s["blocked"] > 0:
         return "⛔"
-    if s["done"] > 0:
-        return "▶️"
     return "📋"
 
 
